@@ -16,7 +16,19 @@ macro_rules! generate_comparison {
         let mut input = vec![Complex::<f32>::ZERO; $idx];
         let mut scratch = vec![Complex::ZERO; p.get_inplace_scratch_len()];
 
-        $c.bench_function(&format!("rustfft-{}", $idx), |b| {
+        $c.bench_function(&format!("rustfft-f32-{}", $idx), |b| {
+            b.iter(|| {
+                p.process_with_scratch(&mut input, &mut scratch);
+            })
+        });
+
+        let mut planner = FftPlanner::<f64>::new();
+        let p = planner.plan_fft_forward($idx);
+
+        let mut input = vec![Complex::<f64>::ZERO; $idx];
+        let mut scratch = vec![Complex::ZERO; p.get_inplace_scratch_len()];
+
+        $c.bench_function(&format!("rustfft-f64-{}", $idx), |b| {
             b.iter(|| {
                 p.process_with_scratch(&mut input, &mut scratch);
             })
@@ -24,7 +36,15 @@ macro_rules! generate_comparison {
 
         let input = [Complex::<f32>::ZERO; $idx];
 
-        $c.bench_function(&format!("monarch-{}", $idx), |b| {
+        $c.bench_function(&format!("monarch-f32-{}", $idx), |b| {
+            b.iter(|| {
+                black_box(fft::<$idx, _, _>(black_box(input)));
+            })
+        });
+
+        let input = [Complex::<f64>::ZERO; $idx];
+
+        $c.bench_function(&format!("monarch-f64-{}", $idx), |b| {
             b.iter(|| {
                 black_box(fft::<$idx, _, _>(black_box(input)));
             })
