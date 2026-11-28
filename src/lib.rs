@@ -11,6 +11,12 @@ const MAX_LEN: usize = 10;
 pub fn fft<const N: usize, T: Float + FloatConst + 'static, A: AsRef<[Complex<T>]>>(
     input: A,
 ) -> [Complex<T>; N] {
+    const {
+        assert!(
+            N >= 1 && N <= MAX_LEN,
+            "FFT size must be between 1 and MAX_LEN"
+        );
+    }
     transform::<N, false, T>(input.as_ref())
 }
 
@@ -21,6 +27,12 @@ pub fn fft<const N: usize, T: Float + FloatConst + 'static, A: AsRef<[Complex<T>
 pub fn ifft<const N: usize, T: Float + FloatConst + 'static, A: AsRef<[Complex<T>]>>(
     input: A,
 ) -> [Complex<T>; N] {
+    const {
+        assert!(
+            N >= 1 && N <= MAX_LEN,
+            "FFT size must be between 1 and MAX_LEN"
+        );
+    }
     transform::<N, true, T>(input.as_ref())
 }
 
@@ -30,10 +42,12 @@ pub fn ifft<const N: usize, T: Float + FloatConst + 'static, A: AsRef<[Complex<T
 fn transform<const N: usize, const INVERSE: bool, T: Float + FloatConst + 'static>(
     input: &[Complex<T>],
 ) -> [Complex<T>; N] {
-    assert!(
-        (1..=MAX_LEN).contains(&N),
-        "FFT size must be between 1 and 10"
-    );
+    // const {
+    //     assert!(
+    //         N >= 1 && N <= MAX_LEN,
+    //         "FFT size must be between 1 and MAX_LEN"
+    //     );
+    // }
     assert_eq!(input.len(), N, "input length must match FFT size");
 
     match N {
