@@ -198,16 +198,8 @@ fn fft5<const INVERSE: bool, T: Float + 'static>(
     let raw_odd1 = r_s1 + s_s2;
     let raw_odd2 = r_s2 - s_s1;
 
-    let odd1 = if INVERSE {
-        Complex::new(-raw_odd1.im, raw_odd1.re)
-    } else {
-        Complex::new(raw_odd1.im, -raw_odd1.re)
-    };
-    let odd2 = if INVERSE {
-        Complex::new(-raw_odd2.im, raw_odd2.re)
-    } else {
-        Complex::new(raw_odd2.im, -raw_odd2.re)
-    };
+    let odd1 = rotate_odd::<INVERSE, T>(raw_odd1);
+    let odd2 = rotate_odd::<INVERSE, T>(raw_odd2);
 
     [
         a + p + q,
@@ -257,11 +249,7 @@ fn prime<const N: usize, const HALF: usize, const INVERSE: bool, T: Float + 'sta
             r_idx += 1;
         }
 
-        let odd = if INVERSE {
-            Complex::new(-raw_odd.im, raw_odd.re)
-        } else {
-            Complex::new(raw_odd.im, -raw_odd.re)
-        };
+        let odd = rotate_odd::<INVERSE, T>(raw_odd);
 
         (even + odd, even - odd)
     });
@@ -332,4 +320,13 @@ fn fft9<const I: bool, T: Float + 'static>(input: [Complex<T>; 9]) -> [Complex<T
 #[inline(always)]
 fn fft10<const I: bool, T: Float + 'static>(input: [Complex<T>; 10]) -> [Complex<T>; 10] {
     compose::<10, 2, 5, I, T>(input, fft2, fft5::<I, T>)
+}
+
+#[inline(always)]
+fn rotate_odd<const INVERSE: bool, T: Float>(raw_odd: Complex<T>) -> Complex<T> {
+    if INVERSE {
+        Complex::new(-raw_odd.im, raw_odd.re)
+    } else {
+        Complex::new(raw_odd.im, -raw_odd.re)
+    }
 }
