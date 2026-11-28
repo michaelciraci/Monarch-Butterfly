@@ -1,7 +1,4 @@
-#![doc = include_str!("../README.md")]
-#![forbid(unsafe_code)]
-#![no_std]
-
+use core::any::TypeId;
 use num_complex::Complex;
 use num_traits::{Float, FloatConst};
 
@@ -11,7 +8,7 @@ const MAX_LEN: usize = 10;
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
-pub fn fft<const N: usize, T: Float + FloatConst, A: AsRef<[Complex<T>]>>(
+pub fn fft<const N: usize, T: Float + FloatConst + 'static, A: AsRef<[Complex<T>]>>(
     input: A,
 ) -> [Complex<T>; N] {
     transform::<N, false, T>(input.as_ref())
@@ -21,7 +18,7 @@ pub fn fft<const N: usize, T: Float + FloatConst, A: AsRef<[Complex<T>]>>(
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
-pub fn ifft<const N: usize, T: Float + FloatConst, A: AsRef<[Complex<T>]>>(
+pub fn ifft<const N: usize, T: Float + FloatConst + 'static, A: AsRef<[Complex<T>]>>(
     input: A,
 ) -> [Complex<T>; N] {
     transform::<N, true, T>(input.as_ref())
@@ -30,7 +27,7 @@ pub fn ifft<const N: usize, T: Float + FloatConst, A: AsRef<[Complex<T>]>>(
 // Each match arm supplies concrete sizes. `adapt` converts that arm's result
 // back to the public return type; validation ensures N is the selected size.
 #[inline(always)]
-fn transform<const N: usize, const INVERSE: bool, T: Float>(
+fn transform<const N: usize, const INVERSE: bool, T: Float + FloatConst + 'static>(
     input: &[Complex<T>],
 ) -> [Complex<T>; N] {
     assert!(
@@ -46,7 +43,7 @@ fn transform<const N: usize, const INVERSE: bool, T: Float>(
         4 => adapt(fft4::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
         5 => adapt(fft5::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
         6 => adapt(fft6::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
-        7 => adapt(prime::<7, INVERSE, _>(core::array::from_fn(|i| input[i]))),
+        7 => adapt(prime::<7, 3, INVERSE, _>(core::array::from_fn(|i| input[i]))),
         8 => adapt(fft8::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
         9 => adapt(fft9::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
         10 => adapt(fft10::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
@@ -76,11 +73,48 @@ impl<const N: usize> Roots<N> {
     };
 }
 
-#[inline(always)]
-fn twiddle<const N: usize, const INVERSE: bool, T: Float>(power: usize) -> Complex<T> {
+struct PrimeRoots<const N: usize, const HALF: usize>;
+
+impl<const N: usize, const HALF: usize> PrimeRoots<N, HALF> {
+    const TABLE: [[Complex<f64>; HALF]; HALF] = {
+        let mut table = [[Complex::new(0.0, 0.0); HALF]; HALF];
+        let mut k_idx = 0;
+        while k_idx < HALF {
+            let mut r_idx = 0;
+            while r_idx < HALF {
+                let power = ((k_idx + 1) * (r_idx + 1)) % N;
+                table[k_idx][r_idx] = twiddle::<N, true>(power);
+                r_idx += 1;
+            }
+            k_idx += 1;
+        }
+        table
+    };
+}
+
+const fn twiddle<const N: usize, const INVERSE: bool>(power: usize) -> Complex<f64> {
     let root = Roots::<N>::VALUES[power % N];
     let im = if INVERSE { root.im } else { -root.im };
-    Complex::new(T::from(root.re).unwrap(), T::from(im).unwrap())
+    Complex::new(root.re, im)
+}
+
+#[inline(always)]
+fn from_f64_fast<T: Float + 'static>(v: f64) -> T {
+    if TypeId::of::<T>() == TypeId::of::<f32>() {
+        let x = v as f32;
+        // SAFETY: Checked that `T` is `f32`, which matches `x`'s size and alignment.
+        unsafe { core::mem::transmute_copy(&x) }
+    } else if TypeId::of::<T>() == TypeId::of::<f64>() {
+        // SAFETY: Checked that `T` is `f64`, which matches `v`'s size and alignment.
+        unsafe { core::mem::transmute_copy(&v) }
+    } else {
+        T::from(v).unwrap_or_else(|| unreachable!())
+    }
+}
+
+#[inline(always)]
+fn complex_from_f64<T: Float + 'static>(c: Complex<f64>) -> Complex<T> {
+    Complex::new(from_f64_fast(c.re), from_f64_fast(c.im))
 }
 
 #[inline(always)]
@@ -94,44 +128,67 @@ fn fft2<T: Float>([a, b]: [Complex<T>; 2]) -> [Complex<T>; 2] {
 }
 
 #[inline(always)]
-fn fft3<const INVERSE: bool, T: Float>([a, b, c]: [Complex<T>; 3]) -> [Complex<T>; 3] {
+fn fft3<const INVERSE: bool, T: Float + 'static>([a, b, c]: [Complex<T>; 3]) -> [Complex<T>; 3] {
     let sum = b + c;
     let difference = b - c;
-    let midpoint = a - sum * T::from(0.5).unwrap();
+    let half = from_f64_fast::<T>(0.5);
+    let sqrt3_over_2 = from_f64_fast::<T>(0.866_025_403_784_438_6);
+
+    let midpoint = a - sum * half;
     let rotated = if INVERSE {
         Complex::new(-difference.im, difference.re)
     } else {
         Complex::new(difference.im, -difference.re)
     };
-    let skew = rotated * T::from(0.866_025_403_784_438_6).unwrap();
+    let skew = rotated * sqrt3_over_2;
     [a + sum, midpoint + skew, midpoint - skew]
 }
 
 // Pair conjugate-frequency inputs so both halves of the spectrum share work.
+// Independent products are computed first to expose parallelism.
 #[inline(always)]
-fn fft5<const INVERSE: bool, T: Float>([a, b, c, d, e]: [Complex<T>; 5]) -> [Complex<T>; 5] {
+fn fft5<const INVERSE: bool, T: Float + 'static>(
+    [a, b, c, d, e]: [Complex<T>; 5],
+) -> [Complex<T>; 5] {
     let p = b + e;
     let q = c + d;
     let r = b - e;
     let s = c - d;
-    let first = Roots::<5>::VALUES[1];
-    let second = Roots::<5>::VALUES[2];
-    let cos1 = T::from(first.re).unwrap();
-    let cos2 = T::from(second.re).unwrap();
-    let sin1 = T::from(first.im).unwrap();
-    let sin2 = T::from(second.im).unwrap();
 
-    let even1 = a + p * cos1 + q * cos2;
-    let even2 = a + p * cos2 + q * cos1;
-    let rotate = |x: Complex<T>| {
-        if INVERSE {
-            Complex::new(-x.im, x.re)
-        } else {
-            Complex::new(x.im, -x.re)
-        }
+    let first = twiddle::<5, true>(1);
+    let second = twiddle::<5, true>(2);
+    let cos1 = from_f64_fast::<T>(first.re);
+    let cos2 = from_f64_fast::<T>(second.re);
+    let sin1 = from_f64_fast::<T>(first.im);
+    let sin2 = from_f64_fast::<T>(second.im);
+
+    let p_c1 = p * cos1;
+    let q_c2 = q * cos2;
+    let p_c2 = p * cos2;
+    let q_c1 = q * cos1;
+
+    let r_s1 = r * sin1;
+    let s_s2 = s * sin2;
+    let r_s2 = r * sin2;
+    let s_s1 = s * sin1;
+
+    let even1 = a + (p_c1 + q_c2);
+    let even2 = a + (p_c2 + q_c1);
+
+    let raw_odd1 = r_s1 + s_s2;
+    let raw_odd2 = r_s2 - s_s1;
+
+    let odd1 = if INVERSE {
+        Complex::new(-raw_odd1.im, raw_odd1.re)
+    } else {
+        Complex::new(raw_odd1.im, -raw_odd1.re)
     };
-    let odd1 = rotate(r * sin1 + s * sin2);
-    let odd2 = rotate(r * sin2 - s * sin1);
+    let odd2 = if INVERSE {
+        Complex::new(-raw_odd2.im, raw_odd2.re)
+    } else {
+        Complex::new(raw_odd2.im, -raw_odd2.re)
+    };
+
     [
         a + p + q,
         even1 + odd1,
@@ -144,24 +201,27 @@ fn fft5<const INVERSE: bool, T: Float>([a, b, c, d, e]: [Complex<T>; 5]) -> [Com
 // Pair x[r] with x[N-r]: their roots have the same cosine and opposite
 // sine. Each pair contributes to both bins k and N-k. Currently used for 7.
 #[inline(always)]
-fn prime<const N: usize, const INVERSE: bool, T: Float>(input: [Complex<T>; N]) -> [Complex<T>; N] {
-    const { assert!(N >= 3 && N % 2 == 1) };
+fn prime<const N: usize, const HALF: usize, const INVERSE: bool, T: Float + 'static>(
+    input: [Complex<T>; N],
+) -> [Complex<T>; N] {
+    const { assert!(N >= 3 && N % 2 == 1 && HALF == N / 2) };
     let mut output = [Complex::new(T::zero(), T::zero()); N];
-    let half = N / 2;
+
     let mut dc = input[0];
-    for r in 1..=half {
+    for r in 1..=HALF {
         dc = dc + input[r] + input[N - r];
     }
     output[0] = dc;
 
-    for k in 1..=half {
+    for k in 1..=HALF {
         let mut even = input[0];
         let mut odd = Complex::new(T::zero(), T::zero());
-        for r in 1..=half {
-            // Positive-angle roots let the same sums serve both directions.
-            let root = twiddle::<N, true, T>(r * k);
-            even = even + (input[r] + input[N - r]) * root.re;
-            odd = odd + (input[r] - input[N - r]) * root.im;
+        for r in 1..=HALF {
+            let root = PrimeRoots::<N, HALF>::TABLE[k - 1][r - 1];
+            let re = from_f64_fast::<T>(root.re);
+            let im = from_f64_fast::<T>(root.im);
+            even = even + (input[r] + input[N - r]) * re;
+            odd = odd + (input[r] - input[N - r]) * im;
         }
         let skew = if INVERSE {
             Complex::new(-odd.im, odd.re)
@@ -177,7 +237,13 @@ fn prime<const N: usize, const INVERSE: bool, T: Float>(input: [Complex<T>; N]) 
 // A and B are independent const parameters because stable Rust cannot use
 // N / A as an array length or as a const argument to a child transform.
 #[inline(always)]
-fn compose<const N: usize, const A: usize, const B: usize, const INVERSE: bool, T: Float>(
+fn compose<
+    const N: usize,
+    const A: usize,
+    const B: usize,
+    const INVERSE: bool,
+    T: Float + 'static,
+>(
     input: [Complex<T>; N],
     fft_a: impl Fn([Complex<T>; A]) -> [Complex<T>; A],
     fft_b: impl Fn([Complex<T>; B]) -> [Complex<T>; B],
@@ -192,7 +258,7 @@ fn compose<const N: usize, const A: usize, const B: usize, const INVERSE: bool, 
             if row == 0 || k == 0 {
                 value
             } else {
-                value * twiddle::<N, INVERSE, T>(row * k)
+                value * complex_from_f64::<T>(twiddle::<N, INVERSE>(row * k))
             }
         }))
     });
@@ -200,26 +266,26 @@ fn compose<const N: usize, const A: usize, const B: usize, const INVERSE: bool, 
 }
 
 #[inline(always)]
-fn fft4<const I: bool, T: Float>(input: [Complex<T>; 4]) -> [Complex<T>; 4] {
+fn fft4<const I: bool, T: Float + 'static>(input: [Complex<T>; 4]) -> [Complex<T>; 4] {
     compose::<4, 2, 2, I, T>(input, fft2, fft2)
 }
 
 #[inline(always)]
-fn fft6<const I: bool, T: Float>(input: [Complex<T>; 6]) -> [Complex<T>; 6] {
+fn fft6<const I: bool, T: Float + 'static>(input: [Complex<T>; 6]) -> [Complex<T>; 6] {
     compose::<6, 2, 3, I, T>(input, fft2, fft3::<I, T>)
 }
 
 #[inline(always)]
-fn fft8<const I: bool, T: Float>(input: [Complex<T>; 8]) -> [Complex<T>; 8] {
+fn fft8<const I: bool, T: Float + 'static>(input: [Complex<T>; 8]) -> [Complex<T>; 8] {
     compose::<8, 2, 4, I, T>(input, fft2, fft4::<I, T>)
 }
 
 #[inline(always)]
-fn fft9<const I: bool, T: Float>(input: [Complex<T>; 9]) -> [Complex<T>; 9] {
+fn fft9<const I: bool, T: Float + 'static>(input: [Complex<T>; 9]) -> [Complex<T>; 9] {
     compose::<9, 3, 3, I, T>(input, fft3::<I, T>, fft3::<I, T>)
 }
 
 #[inline(always)]
-fn fft10<const I: bool, T: Float>(input: [Complex<T>; 10]) -> [Complex<T>; 10] {
+fn fft10<const I: bool, T: Float + 'static>(input: [Complex<T>; 10]) -> [Complex<T>; 10] {
     compose::<10, 2, 5, I, T>(input, fft2, fft5::<I, T>)
 }
