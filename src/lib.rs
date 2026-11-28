@@ -36,39 +36,61 @@ pub fn ifft<const N: usize, T: Float + FloatConst + 'static, A: AsRef<[Complex<T
     transform::<N, true, T>(input.as_ref())
 }
 
+#[inline]
+fn transform_array<const N: usize, const INVERSE: bool, T: Float + FloatConst + 'static>(
+    input: [Complex<T>; N],
+) -> [Complex<T>; N] {
+    match N {
+        1 => adapt(fft1(adapt(input))),
+        2 => adapt(fft2(adapt(input))),
+        3 => adapt(prime::<3, 1, INVERSE, T>(adapt(input))),
+        4 => adapt(compose::<4, 2, 2, INVERSE, T>(
+            adapt(input),
+            transform_array::<2, INVERSE, T>,
+            transform_array::<2, INVERSE, T>,
+        )),
+        5 => adapt(prime::<5, 2, INVERSE, T>(adapt(input))),
+        6 => adapt(compose::<6, 2, 3, INVERSE, T>(
+            adapt(input),
+            transform_array::<2, INVERSE, T>,
+            transform_array::<3, INVERSE, T>,
+        )),
+        7 => adapt(prime::<7, 3, INVERSE, T>(adapt(input))),
+        8 => adapt(compose::<8, 2, 4, INVERSE, T>(
+            adapt(input),
+            transform_array::<2, INVERSE, T>,
+            transform_array::<4, INVERSE, T>,
+        )),
+        9 => adapt(compose::<9, 3, 3, INVERSE, T>(
+            adapt(input),
+            transform_array::<3, INVERSE, T>,
+            transform_array::<3, INVERSE, T>,
+        )),
+        10 => adapt(compose::<10, 2, 5, INVERSE, T>(
+            adapt(input),
+            transform_array::<2, INVERSE, T>,
+            transform_array::<5, INVERSE, T>,
+        )),
+        _ => unreachable!(),
+    }
+}
+
 // Each match arm supplies concrete sizes. `adapt` converts that arm's result
 // back to the public return type; validation ensures N is the selected size.
 #[inline(always)]
 fn transform<const N: usize, const INVERSE: bool, T: Float + FloatConst + 'static>(
     input: &[Complex<T>],
 ) -> [Complex<T>; N] {
-    // const {
-    //     assert!(
-    //         N >= 1 && N <= MAX_LEN,
-    //         "FFT size must be between 1 and MAX_LEN"
-    //     );
-    // }
+    const {
+        assert!(
+            N >= 1 && N <= MAX_LEN,
+            "FFT size must be between 1 and MAX_LEN"
+        );
+    }
     assert_eq!(input.len(), N, "input length must match FFT size");
 
-    match N {
-        1 => adapt(fft1(core::array::from_fn(|i| input[i]))),
-        2 => adapt(fft2(core::array::from_fn(|i| input[i]))),
-        3 => adapt(prime::<3, 1, INVERSE, _>(core::array::from_fn(|i| {
-            input[i]
-        }))),
-        4 => adapt(fft4::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
-        5 => adapt(prime::<5, 2, INVERSE, _>(core::array::from_fn(|i| {
-            input[i]
-        }))),
-        6 => adapt(fft6::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
-        7 => adapt(prime::<7, 3, INVERSE, _>(core::array::from_fn(|i| {
-            input[i]
-        }))),
-        8 => adapt(fft8::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
-        9 => adapt(fft9::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
-        10 => adapt(fft10::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
-        _ => unreachable!(),
-    }
+    let array = core::array::from_fn(|i| input[i]);
+    transform_array::<N, INVERSE, T>(array)
 }
 
 #[inline(always)]
@@ -115,9 +137,10 @@ struct Roots<const N: usize>;
 
 impl<const N: usize> Roots<N> {
     const VALUES: [Complex<f64>; N] = {
+        const { assert!(N >= 1, "FFT root table requires N >= 1") };
         let mut roots = [Complex::new(0.0, 0.0); N];
         let mut i = 0;
-        while i < N && N <= MAX_LEN {
+        while i < N {
             let angle = core::f64::consts::TAU * i as f64 / N as f64;
             roots[i] = Complex::new(trig_const::cos(angle), trig_const::sin(angle));
             i += 1;
@@ -151,7 +174,7 @@ impl<const N: usize, const A: usize, const B: usize, const INVERSE: bool>
     ComposeTwiddles<N, A, B, INVERSE>
 {
     const TABLE: [[Complex<f64>; B]; A] = {
-        const { assert!(A > 0 && B > 0 && N == A * B && N <= MAX_LEN) };
+        const { assert!(A > 0 && B > 0 && N == A * B) };
         let mut table = [[Complex::new(1.0, 0.0); B]; A];
         let mut row = 0;
         while row < A {
@@ -175,20 +198,6 @@ const fn twiddle<const N: usize, const INVERSE: bool>(power: usize) -> Complex<f
 }
 
 #[inline(always)]
-fn from_f64_fast<T: Float + 'static>(v: f64) -> T {
-    if TypeId::of::<T>() == TypeId::of::<f32>() {
-        let x = v as f32;
-        // SAFETY: Checked that `T` is `f32`, which matches `x`'s size and alignment.
-        unsafe { core::mem::transmute_copy(&x) }
-    } else if TypeId::of::<T>() == TypeId::of::<f64>() {
-        // SAFETY: Checked that `T` is `f64`, which matches `v`'s size and alignment.
-        unsafe { core::mem::transmute_copy(&v) }
-    } else {
-        T::from(v).unwrap_or_else(|| unreachable!())
-    }
-}
-
-#[inline(always)]
 fn fft1<T: Float>(input: [Complex<T>; 1]) -> [Complex<T>; 1] {
     input
 }
@@ -198,71 +207,6 @@ fn fft2<T: Float>([a, b]: [Complex<T>; 2]) -> [Complex<T>; 2] {
     [a + b, a - b]
 }
 
-#[inline(always)]
-fn fft3<const INVERSE: bool, T: Float + 'static>([a, b, c]: [Complex<T>; 3]) -> [Complex<T>; 3] {
-    let sum = b + c;
-    let difference = b - c;
-    let half = from_f64_fast::<T>(0.5);
-    let sqrt3_over_2 = from_f64_fast::<T>(0.866_025_403_784_438_6);
-
-    let midpoint = a - sum * half;
-    let rotated = if INVERSE {
-        Complex::new(-difference.im, difference.re)
-    } else {
-        Complex::new(difference.im, -difference.re)
-    };
-    let skew = rotated * sqrt3_over_2;
-    [a + sum, midpoint + skew, midpoint - skew]
-}
-
-// Pair conjugate-frequency inputs so both halves of the spectrum share work.
-// Independent products are computed first to expose parallelism.
-#[inline(always)]
-fn fft5<const INVERSE: bool, T: Float + FloatConst + 'static>(
-    [a, b, c, d, e]: [Complex<T>; 5],
-) -> [Complex<T>; 5] {
-    let p = b + e;
-    let q = c + d;
-    let r = b - e;
-    let s = c - d;
-
-    let first = twiddle::<5, true>(1);
-    let second = twiddle::<5, true>(2);
-    let cos1 = from_f64_internal::<T>(first.re);
-    let cos2 = from_f64_internal::<T>(second.re);
-    let sin1 = from_f64_internal::<T>(first.im);
-    let sin2 = from_f64_internal::<T>(second.im);
-
-    let p_c1 = p * cos1;
-    let q_c2 = q * cos2;
-    let p_c2 = p * cos2;
-    let q_c1 = q * cos1;
-
-    let r_s1 = r * sin1;
-    let s_s2 = s * sin2;
-    let r_s2 = r * sin2;
-    let s_s1 = s * sin1;
-
-    let even1 = a + (p_c1 + q_c2);
-    let even2 = a + (p_c2 + q_c1);
-
-    let raw_odd1 = r_s1 + s_s2;
-    let raw_odd2 = r_s2 - s_s1;
-
-    let odd1 = rotate_odd::<INVERSE, T>(raw_odd1);
-    let odd2 = rotate_odd::<INVERSE, T>(raw_odd2);
-
-    [
-        a + p + q,
-        even1 + odd1,
-        even2 + odd2,
-        even2 - odd2,
-        even1 - odd1,
-    ]
-}
-
-// Pair x[r] with x[N-r]: their roots have the same cosine and opposite
-// sine. Each pair contributes to both bins k and N-k. Currently used for 7.
 #[inline(always)]
 fn prime<
     const N: usize,
@@ -358,37 +302,34 @@ fn compose<
 }
 
 #[inline(always)]
-fn fft4<const I: bool, T: Float + FloatConst + 'static>(input: [Complex<T>; 4]) -> [Complex<T>; 4] {
-    compose::<4, 2, 2, I, T>(input, fft2, fft2)
-}
-
-#[inline(always)]
-fn fft6<const I: bool, T: Float + FloatConst + 'static>(input: [Complex<T>; 6]) -> [Complex<T>; 6] {
-    compose::<6, 2, 3, I, T>(input, fft2, fft3::<I, T>)
-}
-
-#[inline(always)]
-fn fft8<const I: bool, T: Float + FloatConst + 'static>(input: [Complex<T>; 8]) -> [Complex<T>; 8] {
-    compose::<8, 2, 4, I, T>(input, fft2, fft4::<I, T>)
-}
-
-#[inline(always)]
-fn fft9<const I: bool, T: Float + FloatConst + 'static>(input: [Complex<T>; 9]) -> [Complex<T>; 9] {
-    compose::<9, 3, 3, I, T>(input, fft3::<I, T>, fft3::<I, T>)
-}
-
-#[inline(always)]
-fn fft10<const I: bool, T: Float + FloatConst + 'static>(
-    input: [Complex<T>; 10],
-) -> [Complex<T>; 10] {
-    compose::<10, 2, 5, I, T>(input, fft2, fft5::<I, T>)
-}
-
-#[inline(always)]
 fn rotate_odd<const INVERSE: bool, T: Float>(raw_odd: Complex<T>) -> Complex<T> {
     if INVERSE {
         Complex::new(-raw_odd.im, raw_odd.re)
     } else {
         Complex::new(raw_odd.im, -raw_odd.re)
     }
+}
+
+const fn smallest_factor(n: usize) -> usize {
+    if n % 2 == 0 {
+        return 2;
+    }
+    if n % 3 == 0 {
+        return 3;
+    }
+    if n % 5 == 0 {
+        return 5;
+    }
+    let mut d = 7;
+    while d * d <= n {
+        if n % d == 0 {
+            return d;
+        }
+        d += 2;
+    }
+    n
+}
+
+const fn is_prime(n: usize) -> bool {
+    n >= 2 && smallest_factor(n) == n
 }
