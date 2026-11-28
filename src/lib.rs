@@ -39,11 +39,17 @@ fn transform<const N: usize, const INVERSE: bool, T: Float + FloatConst + 'stati
     match N {
         1 => adapt(fft1(core::array::from_fn(|i| input[i]))),
         2 => adapt(fft2(core::array::from_fn(|i| input[i]))),
-        3 => adapt(fft3::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
+        3 => adapt(prime::<3, 1, INVERSE, _>(core::array::from_fn(|i| {
+            input[i]
+        }))),
         4 => adapt(fft4::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
-        5 => adapt(fft5::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
+        5 => adapt(prime::<5, 2, INVERSE, _>(core::array::from_fn(|i| {
+            input[i]
+        }))),
         6 => adapt(fft6::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
-        7 => adapt(prime::<7, 3, INVERSE, _>(core::array::from_fn(|i| input[i]))),
+        7 => adapt(prime::<7, 3, INVERSE, _>(core::array::from_fn(|i| {
+            input[i]
+        }))),
         8 => adapt(fft8::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
         9 => adapt(fft9::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
         10 => adapt(fft10::<INVERSE, _>(core::array::from_fn(|i| input[i]))),
@@ -205,33 +211,57 @@ fn prime<const N: usize, const HALF: usize, const INVERSE: bool, T: Float + 'sta
     input: [Complex<T>; N],
 ) -> [Complex<T>; N] {
     const { assert!(N >= 3 && N % 2 == 1 && HALF == N / 2) };
-    let mut output = [Complex::new(T::zero(), T::zero()); N];
 
+    // 1. Form symmetric and antisymmetric pairs once:
+    //    sums[r - 1]  = input[r] + input[N - r]
+    //    diffs[r - 1] = input[r] - input[N - r]
+    let sums: [Complex<T>; HALF] =
+        core::array::from_fn(|r_idx| input[r_idx + 1] + input[N - 1 - r_idx]);
+    let diffs: [Complex<T>; HALF] =
+        core::array::from_fn(|r_idx| input[r_idx + 1] - input[N - 1 - r_idx]);
+
+    // 2. DC bin (k = 0)
     let mut dc = input[0];
-    for r in 1..=HALF {
-        dc = dc + input[r] + input[N - r];
+    let mut i = 0;
+    while i < HALF {
+        dc = dc + sums[i];
+        i += 1;
     }
-    output[0] = dc;
 
-    for k in 1..=HALF {
+    // 3. Positive-frequency half (k = 1..=HALF), mirroring into N - k
+    let halves: [(Complex<T>, Complex<T>); HALF] = core::array::from_fn(|k_idx| {
         let mut even = input[0];
-        let mut odd = Complex::new(T::zero(), T::zero());
-        for r in 1..=HALF {
-            let root = PrimeRoots::<N, HALF>::TABLE[k - 1][r - 1];
+        let mut raw_odd = Complex::new(T::zero(), T::zero());
+
+        let mut r_idx = 0;
+        while r_idx < HALF {
+            let root = PrimeRoots::<N, HALF>::TABLE[k_idx][r_idx];
             let re = from_f64_fast::<T>(root.re);
             let im = from_f64_fast::<T>(root.im);
-            even = even + (input[r] + input[N - r]) * re;
-            odd = odd + (input[r] - input[N - r]) * im;
+            even = even + sums[r_idx] * re;
+            raw_odd = raw_odd + diffs[r_idx] * im;
+            r_idx += 1;
         }
-        let skew = if INVERSE {
-            Complex::new(-odd.im, odd.re)
+
+        let odd = if INVERSE {
+            Complex::new(-raw_odd.im, raw_odd.re)
         } else {
-            Complex::new(odd.im, -odd.re)
+            Complex::new(raw_odd.im, -raw_odd.re)
         };
-        output[k] = even + skew;
-        output[N - k] = even - skew;
-    }
-    output
+
+        (even + odd, even - odd)
+    });
+
+    // 4. Assemble output array in SSA form
+    core::array::from_fn(|k| {
+        if k == 0 {
+            dc
+        } else if k <= HALF {
+            halves[k - 1].0
+        } else {
+            halves[N - 1 - k].1
+        }
+    })
 }
 
 // A and B are independent const parameters because stable Rust cannot use
