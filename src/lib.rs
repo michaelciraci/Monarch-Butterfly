@@ -2,9 +2,9 @@ use core::any::TypeId;
 use num_complex::Complex;
 use num_traits::{Float, FloatConst};
 
-const MAX_LEN: usize = 10;
+const MAX_LEN: usize = 16;
 
-/// Returns the forward FFT of exactly `N` samples, where `1 <= N <= 10`.
+/// Returns the forward FFT of exactly `N` samples, where `1 <= N <= 16`.
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
@@ -20,7 +20,7 @@ pub fn fft<const N: usize, T: Float + FloatConst + 'static, A: AsRef<[Complex<T>
     transform::<N, false, T>(input.as_ref())
 }
 
-/// Returns the unnormalized inverse FFT of exactly `N` samples, where `1 <= N <= 10`.
+/// Returns the unnormalized inverse FFT of exactly `N` samples, where `1 <= N <= 16`.
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
@@ -70,6 +70,28 @@ fn transform_array<const N: usize, const INVERSE: bool, T: Float + FloatConst + 
             adapt(input),
             transform_array::<2, INVERSE, T>,
             transform_array::<5, INVERSE, T>,
+        )),
+        11 => adapt(prime::<11, 5, INVERSE, T>(adapt(input))),
+        12 => adapt(compose::<12, 2, 6, INVERSE, T>(
+            adapt(input),
+            transform_array::<2, INVERSE, T>,
+            transform_array::<6, INVERSE, T>,
+        )),
+        13 => adapt(prime::<13, 6, INVERSE, T>(adapt(input))),
+        14 => adapt(compose::<14, 2, 7, INVERSE, T>(
+            adapt(input),
+            transform_array::<2, INVERSE, T>,
+            transform_array::<7, INVERSE, T>,
+        )),
+        15 => adapt(compose::<15, 3, 5, INVERSE, T>(
+            adapt(input),
+            transform_array::<3, INVERSE, T>,
+            transform_array::<5, INVERSE, T>,
+        )),
+        16 => adapt(compose::<16, 2, 8, INVERSE, T>(
+            adapt(input),
+            transform_array::<2, INVERSE, T>,
+            transform_array::<8, INVERSE, T>,
         )),
         _ => unreachable!(),
     }
