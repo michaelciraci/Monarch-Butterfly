@@ -115,6 +115,8 @@ impl FftScalar for f64 {
     }
 }
 
+type ScalarBackendOf<T> = <T as FftScalar>::Simd;
+
 /// Low-level vector operations used by FFT butterfly kernels.
 ///
 /// This is public only because it appears in the hidden `FftScalar` extension
@@ -131,6 +133,7 @@ pub trait SimdBackend<T: FftScalar> {
     fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector;
     fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector;
     fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector;
+    fn reverse_lanes(value: Self::Vector) -> Self::Vector;
 }
 
 /// One-lane backend used on unsupported architectures and by downstream
@@ -178,6 +181,11 @@ impl<T: FftScalar> SimdBackend<T> for ScalarBackend<T> {
     fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
         [a[0].mul_add(b[0], c[0])]
     }
+
+    #[inline(always)]
+    fn reverse_lanes(value: Self::Vector) -> Self::Vector {
+        value
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -224,6 +232,13 @@ mod simd_backend {
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
             unsafe { vfmaq_f32(c, a, b) }
         }
+        #[inline(always)]
+        fn reverse_lanes(value: Self::Vector) -> Self::Vector {
+            unsafe {
+                let reversed_pairs = vrev64q_f32(value);
+                vextq_f32(reversed_pairs, reversed_pairs, 2)
+            }
+        }
     }
 
     impl SimdBackend<f64> for F64 {
@@ -261,6 +276,10 @@ mod simd_backend {
         #[inline(always)]
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
             unsafe { vfmaq_f64(c, a, b) }
+        }
+        #[inline(always)]
+        fn reverse_lanes(value: Self::Vector) -> Self::Vector {
+            unsafe { vextq_f64(value, value, 1) }
         }
     }
 }
@@ -309,6 +328,10 @@ mod simd_backend {
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
             _mm_add_ps(_mm_mul_ps(a, b), c)
         }
+        #[inline(always)]
+        fn reverse_lanes(value: Self::Vector) -> Self::Vector {
+            _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 1, 2, 3))
+        }
     }
 
     impl SimdBackend<f64> for F64 {
@@ -346,6 +369,10 @@ mod simd_backend {
         #[inline(always)]
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
             _mm_add_pd(_mm_mul_pd(a, b), c)
+        }
+        #[inline(always)]
+        fn reverse_lanes(value: Self::Vector) -> Self::Vector {
+            _mm_shuffle_pd(value, value, 0b01)
         }
     }
 }
@@ -898,6 +925,10 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     #[inline(always)]
     fn apply_complex<T: FftRoots<N>>(input: [Complex<T>; N]) -> [Complex<T>; N] {
         match Self::ALGORITHM {
+            Algorithm::OddButterfly if N > 15 => {
+                PrimeButterfly::<T, N, INVERSE, MAX_FACTORS>::split(Split::from_complex(input))
+                    .into_complex()
+            }
             Algorithm::OddButterfly if N / 2 > 2 => {
                 OddButterfly::<N>::split_complex::<INVERSE, T>(input)
             }
@@ -1399,6 +1430,84 @@ impl<const N: usize> OddButterfly<N> {
         out.im[0] = dc_im;
 
         let mut k = 0;
+        let lanes = ScalarBackendOf::<T>::LANES;
+        let zero_vector = ScalarBackendOf::<T>::splat(zero);
+        while k + lanes <= half {
+            let mut even_re = ScalarBackendOf::<T>::splat(input.re[0]);
+            let mut even_im = ScalarBackendOf::<T>::splat(input.im[0]);
+            let mut odd_re = zero_vector;
+            let mut odd_im = zero_vector;
+            let mut r = 0;
+            while r < half {
+                let mut tw_re = [zero; MAX_SIMD_LANES];
+                let mut tw_im = [zero; MAX_SIMD_LANES];
+                let mut lane = 0;
+                while lane < lanes {
+                    let exponent = ((k + lane + 1) * (r + 1)) % N;
+                    let root = Roots::<N>::VALUES[exponent];
+                    tw_re[lane] = T::from_f64(root.re);
+                    tw_im[lane] = T::from_f64(root.im);
+                    lane += 1;
+                }
+                // SAFETY: all active lanes were initialized above.
+                let (wr, wi) = unsafe {
+                    (
+                        ScalarBackendOf::<T>::load(tw_re.as_ptr()),
+                        ScalarBackendOf::<T>::load(tw_im.as_ptr()),
+                    )
+                };
+                even_re = ScalarBackendOf::<T>::mul_add(
+                    ScalarBackendOf::<T>::splat(sums_re[r]),
+                    wr,
+                    even_re,
+                );
+                even_im = ScalarBackendOf::<T>::mul_add(
+                    ScalarBackendOf::<T>::splat(sums_im[r]),
+                    wr,
+                    even_im,
+                );
+                odd_re = ScalarBackendOf::<T>::mul_add(
+                    ScalarBackendOf::<T>::splat(diffs_re[r]),
+                    wi,
+                    odd_re,
+                );
+                odd_im = ScalarBackendOf::<T>::mul_add(
+                    ScalarBackendOf::<T>::splat(diffs_im[r]),
+                    wi,
+                    odd_im,
+                );
+                r += 1;
+            }
+            let (odd_out_re, odd_out_im) = if INVERSE {
+                (ScalarBackendOf::<T>::sub(zero_vector, odd_im), odd_re)
+            } else {
+                (odd_im, ScalarBackendOf::<T>::sub(zero_vector, odd_re))
+            };
+            let low_re = ScalarBackendOf::<T>::add(even_re, odd_out_re);
+            let low_im = ScalarBackendOf::<T>::add(even_im, odd_out_im);
+            let high_re = ScalarBackendOf::<T>::sub(even_re, odd_out_re);
+            let high_im = ScalarBackendOf::<T>::sub(even_im, odd_out_im);
+            let mut low_re_lanes = [zero; MAX_SIMD_LANES];
+            let mut low_im_lanes = [zero; MAX_SIMD_LANES];
+            let mut high_re_lanes = [zero; MAX_SIMD_LANES];
+            let mut high_im_lanes = [zero; MAX_SIMD_LANES];
+            // SAFETY: each temporary has space for all active lanes.
+            unsafe {
+                ScalarBackendOf::<T>::store(low_re_lanes.as_mut_ptr(), low_re);
+                ScalarBackendOf::<T>::store(low_im_lanes.as_mut_ptr(), low_im);
+                ScalarBackendOf::<T>::store(high_re_lanes.as_mut_ptr(), high_re);
+                ScalarBackendOf::<T>::store(high_im_lanes.as_mut_ptr(), high_im);
+            }
+            let mut lane = 0;
+            while lane < lanes {
+                out.re[k + lane + 1] = low_re_lanes[lane];
+                out.im[k + lane + 1] = low_im_lanes[lane];
+                out.re[N - 1 - (k + lane)] = high_re_lanes[lane];
+                out.im[N - 1 - (k + lane)] = high_im_lanes[lane];
+                lane += 1;
+            }
+            k += lanes;
+        }
         while k < half {
             let mut even_re = input.re[0];
             let mut even_im = input.im[0];
@@ -1965,8 +2074,303 @@ impl<const N: usize, const INVERSE: bool> Radix3PowerOfTwo<N, INVERSE> {
     }
 }
 
-// Mixed-radix Cooley-Tukey. Recursion consumes the const factor plan while
-// both work arrays keep a fixed capacity of `N`.
+// Large odd DFTs use the same symmetric-pair butterfly whether they appear as
+// a standalone transform or as a Cooley-Tukey stage. Its roots are laid out by
+// pair and then by adjacent output frequency so each SIMD batch can load them
+// directly.
+struct PrimeButterfly<T, const N: usize, const INVERSE: bool, const DEPTH: usize>(
+    core::marker::PhantomData<T>,
+);
+
+impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
+    PrimeButterfly<T, N, INVERSE, DEPTH>
+{
+    const RADIX: usize = if DEPTH == MAX_FACTORS {
+        N
+    } else if CooleyTukey::<N, INVERSE>::FACTORIZATION.len > DEPTH {
+        CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[DEPTH]
+    } else {
+        1
+    };
+
+    const TWIDDLE_RE: [T; MAX_ODD_HALF * MAX_ODD_HALF] = {
+        let mut table = [<T as FftRoots<N>>::ROOT_RE[0]; MAX_ODD_HALF * MAX_ODD_HALF];
+        if Self::RADIX > 1 {
+            let root_scale = N / Self::RADIX;
+            let half = Self::RADIX / 2;
+            let mut pair = 0;
+            while pair < half {
+                let mut frequency = 0;
+                while frequency < half {
+                    let exponent = ((frequency + 1) * (pair + 1) * root_scale) % N;
+                    table[pair * half + frequency] = <T as FftRoots<N>>::ROOT_RE[exponent];
+                    frequency += 1;
+                }
+                pair += 1;
+            }
+        }
+        table
+    };
+
+    const TWIDDLE_IM: [T; MAX_ODD_HALF * MAX_ODD_HALF] = {
+        let mut table = [<T as FftRoots<N>>::ROOT_IM[0]; MAX_ODD_HALF * MAX_ODD_HALF];
+        if Self::RADIX > 1 {
+            let root_scale = N / Self::RADIX;
+            let half = Self::RADIX / 2;
+            let mut pair = 0;
+            while pair < half {
+                let mut frequency = 0;
+                while frequency < half {
+                    let exponent = ((frequency + 1) * (pair + 1) * root_scale) % N;
+                    table[pair * half + frequency] = <T as FftRoots<N>>::ROOT_IM[exponent];
+                    frequency += 1;
+                }
+                pair += 1;
+            }
+        }
+        table
+    };
+
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn combine_in_place<B: SimdBackend<T>>(
+        buffer: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+        radix: usize,
+    ) {
+        debug_assert_eq!(radix, Self::RADIX);
+        debug_assert!(radix > 13 && radix % 2 == 1);
+        const { assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES) };
+
+        let lanes = B::LANES;
+        let half = radix / 2;
+        let zero = B::splat(T::zero());
+        let output_re = buffer.re.as_mut_ptr().cast::<T>();
+        let output_im = buffer.im.as_mut_ptr().cast::<T>();
+        let mut pair_sums_re = [T::zero(); MAX_ODD_HALF];
+        let mut pair_sums_im = [T::zero(); MAX_ODD_HALF];
+        let mut pair_diffs_re = [T::zero(); MAX_ODD_HALF];
+        let mut pair_diffs_im = [T::zero(); MAX_ODD_HALF];
+        let x0_re = buffer.read_re(output_start);
+        let x0_im = buffer.read_im(output_start);
+        let mut dc_re = x0_re;
+        let mut dc_im = x0_im;
+        let mut pair = 0;
+        while pair < half {
+            let a = output_start + pair + 1;
+            let b = output_start + radix - pair - 1;
+            pair_sums_re[pair] = buffer.read_re(a) + buffer.read_re(b);
+            pair_sums_im[pair] = buffer.read_im(a) + buffer.read_im(b);
+            pair_diffs_re[pair] = buffer.read_re(a) - buffer.read_re(b);
+            pair_diffs_im[pair] = buffer.read_im(a) - buffer.read_im(b);
+            dc_re = dc_re + pair_sums_re[pair];
+            dc_im = dc_im + pair_sums_im[pair];
+            pair += 1;
+        }
+        buffer.write_re(output_start, dc_re);
+        buffer.write_im(output_start, dc_im);
+
+        let mut k = 0;
+        while k + lanes <= half {
+            let mut even_re = B::splat(x0_re);
+            let mut even_im = B::splat(x0_im);
+            let mut odd_re = zero;
+            let mut odd_im = zero;
+            let mut pair = 0;
+            while pair < half {
+                // SAFETY: k + lanes <= half, so this contiguous twiddle slice
+                // is initialized in the const table.
+                let (wr, wi) = unsafe {
+                    (
+                        B::load(Self::TWIDDLE_RE.as_ptr().add(pair * half + k)),
+                        B::load(Self::TWIDDLE_IM.as_ptr().add(pair * half + k)),
+                    )
+                };
+                even_re = B::mul_add(B::splat(pair_sums_re[pair]), wr, even_re);
+                even_im = B::mul_add(B::splat(pair_sums_im[pair]), wr, even_im);
+                odd_re = B::mul_add(B::splat(pair_diffs_re[pair]), wi, odd_re);
+                odd_im = B::mul_add(B::splat(pair_diffs_im[pair]), wi, odd_im);
+                pair += 1;
+            }
+
+            let (odd_out_re, odd_out_im) = if INVERSE {
+                (B::sub(zero, odd_im), odd_re)
+            } else {
+                (odd_im, B::sub(zero, odd_re))
+            };
+            let low_start = output_start + k + 1;
+            let high_start = output_start + radix - k - lanes;
+            // SAFETY: low output frequencies are contiguous; reverse lanes
+            // orders the paired high frequencies contiguously too.
+            unsafe {
+                B::store(output_re.add(low_start), B::add(even_re, odd_out_re));
+                B::store(output_im.add(low_start), B::add(even_im, odd_out_im));
+                B::store(
+                    output_re.add(high_start),
+                    B::reverse_lanes(B::sub(even_re, odd_out_re)),
+                );
+                B::store(
+                    output_im.add(high_start),
+                    B::reverse_lanes(B::sub(even_im, odd_out_im)),
+                );
+            }
+            k += lanes;
+        }
+
+        while k < half {
+            let mut even_re = x0_re;
+            let mut even_im = x0_im;
+            let mut odd_re = T::zero();
+            let mut odd_im = T::zero();
+            let mut pair = 0;
+            while pair < half {
+                let twiddle = pair * half + k;
+                even_re = pair_sums_re[pair].mul_add(Self::TWIDDLE_RE[twiddle], even_re);
+                even_im = pair_sums_im[pair].mul_add(Self::TWIDDLE_RE[twiddle], even_im);
+                odd_re = pair_diffs_re[pair].mul_add(Self::TWIDDLE_IM[twiddle], odd_re);
+                odd_im = pair_diffs_im[pair].mul_add(Self::TWIDDLE_IM[twiddle], odd_im);
+                pair += 1;
+            }
+            let (odd_out_re, odd_out_im) = if INVERSE {
+                (-odd_im, odd_re)
+            } else {
+                (odd_im, -odd_re)
+            };
+            let frequency = k + 1;
+            buffer.write_re(output_start + frequency, even_re + odd_out_re);
+            buffer.write_im(output_start + frequency, even_im + odd_out_im);
+            buffer.write_re(output_start + radix - frequency, even_re - odd_out_re);
+            buffer.write_im(output_start + radix - frequency, even_im - odd_out_im);
+            k += 1;
+        }
+    }
+
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn combine_out_of_place<B: SimdBackend<T>>(
+        scratch: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+        radix: usize,
+    ) {
+        debug_assert_eq!(radix, Self::RADIX);
+        debug_assert!(radix > 13 && radix % 2 == 1);
+        const { assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES) };
+
+        let lanes = B::LANES;
+        let half = radix / 2;
+        let zero = B::splat(T::zero());
+        let output_re = output.re.as_mut_ptr().cast::<T>();
+        let output_im = output.im.as_mut_ptr().cast::<T>();
+        let mut pair_sums_re = [T::zero(); MAX_ODD_HALF];
+        let mut pair_sums_im = [T::zero(); MAX_ODD_HALF];
+        let mut pair_diffs_re = [T::zero(); MAX_ODD_HALF];
+        let mut pair_diffs_im = [T::zero(); MAX_ODD_HALF];
+        let x0_re = scratch.read_re(output_start);
+        let x0_im = scratch.read_im(output_start);
+        let mut dc_re = x0_re;
+        let mut dc_im = x0_im;
+        let mut pair = 0;
+        while pair < half {
+            let a = output_start + pair + 1;
+            let b = output_start + radix - pair - 1;
+            pair_sums_re[pair] = scratch.read_re(a) + scratch.read_re(b);
+            pair_sums_im[pair] = scratch.read_im(a) + scratch.read_im(b);
+            pair_diffs_re[pair] = scratch.read_re(a) - scratch.read_re(b);
+            pair_diffs_im[pair] = scratch.read_im(a) - scratch.read_im(b);
+            dc_re = dc_re + pair_sums_re[pair];
+            dc_im = dc_im + pair_sums_im[pair];
+            pair += 1;
+        }
+        output.write_re(output_start, dc_re);
+        output.write_im(output_start, dc_im);
+
+        let mut k = 0;
+        while k + lanes <= half {
+            let mut even_re = B::splat(x0_re);
+            let mut even_im = B::splat(x0_im);
+            let mut odd_re = zero;
+            let mut odd_im = zero;
+            let mut pair = 0;
+            while pair < half {
+                // SAFETY: k + lanes <= half, so this contiguous twiddle slice
+                // is initialized in the const table.
+                let (wr, wi) = unsafe {
+                    (
+                        B::load(Self::TWIDDLE_RE.as_ptr().add(pair * half + k)),
+                        B::load(Self::TWIDDLE_IM.as_ptr().add(pair * half + k)),
+                    )
+                };
+                even_re = B::mul_add(B::splat(pair_sums_re[pair]), wr, even_re);
+                even_im = B::mul_add(B::splat(pair_sums_im[pair]), wr, even_im);
+                odd_re = B::mul_add(B::splat(pair_diffs_re[pair]), wi, odd_re);
+                odd_im = B::mul_add(B::splat(pair_diffs_im[pair]), wi, odd_im);
+                pair += 1;
+            }
+
+            let (odd_out_re, odd_out_im) = if INVERSE {
+                (B::sub(zero, odd_im), odd_re)
+            } else {
+                (odd_im, B::sub(zero, odd_re))
+            };
+            let low_start = output_start + k + 1;
+            let high_start = output_start + radix - k - lanes;
+            // SAFETY: low output frequencies are contiguous; reverse lanes
+            // orders the paired high frequencies contiguously too.
+            unsafe {
+                B::store(output_re.add(low_start), B::add(even_re, odd_out_re));
+                B::store(output_im.add(low_start), B::add(even_im, odd_out_im));
+                B::store(
+                    output_re.add(high_start),
+                    B::reverse_lanes(B::sub(even_re, odd_out_re)),
+                );
+                B::store(
+                    output_im.add(high_start),
+                    B::reverse_lanes(B::sub(even_im, odd_out_im)),
+                );
+            }
+            k += lanes;
+        }
+
+        while k < half {
+            let mut even_re = x0_re;
+            let mut even_im = x0_im;
+            let mut odd_re = T::zero();
+            let mut odd_im = T::zero();
+            let mut pair = 0;
+            while pair < half {
+                let twiddle = pair * half + k;
+                even_re = pair_sums_re[pair].mul_add(Self::TWIDDLE_RE[twiddle], even_re);
+                even_im = pair_sums_im[pair].mul_add(Self::TWIDDLE_RE[twiddle], even_im);
+                odd_re = pair_diffs_re[pair].mul_add(Self::TWIDDLE_IM[twiddle], odd_re);
+                odd_im = pair_diffs_im[pair].mul_add(Self::TWIDDLE_IM[twiddle], odd_im);
+                pair += 1;
+            }
+            let (odd_out_re, odd_out_im) = if INVERSE {
+                (-odd_im, odd_re)
+            } else {
+                (odd_im, -odd_re)
+            };
+            let frequency = k + 1;
+            output.write_re(output_start + frequency, even_re + odd_out_re);
+            output.write_im(output_start + frequency, even_im + odd_out_im);
+            output.write_re(output_start + radix - frequency, even_re - odd_out_re);
+            output.write_im(output_start + radix - frequency, even_im - odd_out_im);
+            k += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn split(input: Split<T, N>) -> Split<T, N> {
+        let scratch = CooleyBuffer::from_split(input);
+        let mut output = CooleyBuffer::uninit();
+        Self::combine_out_of_place::<T::Simd>(&scratch, &mut output, 0, N);
+        output.into_split()
+    }
+}
+
+// Mixed-radix Cooley-Tukey. Recursion consumes the const factor plan and
+// combines each completed stage in place in one fixed-capacity output buffer.
 struct CooleyTukey<const N: usize, const INVERSE: bool>;
 
 macro_rules! cooley_stage {
@@ -1974,17 +2378,16 @@ macro_rules! cooley_stage {
         #[inline]
         #[allow(clippy::too_many_arguments)]
         fn $method<T: FftRoots<N>>(
-            input: &CooleyBuffer<T, N>,
+            input: &Split<T, N>,
             input_start: usize,
             input_stride: usize,
             output_start: usize,
             output: &mut CooleyBuffer<T, N>,
-            scratch: &mut CooleyBuffer<T, N>,
         ) {
             let plan = Self::FACTORIZATION;
             if plan.len <= $depth {
-                output.write_re(output_start, input.read_re(input_start));
-                output.write_im(output_start, input.read_im(input_start));
+                output.write_re(output_start, input.re[input_start]);
+                output.write_im(output_start, input.im[input_start]);
                 return;
             }
 
@@ -1994,90 +2397,25 @@ macro_rules! cooley_stage {
             let root_scale = N / len;
 
             macro_rules! branch {
-                ($branch:literal, $radix:ident, $input:ident, $input_start:ident,
-                         $input_stride:ident, $sub_len:ident, $scratch:ident, $output:ident) => {
-                    if $branch < $radix {
+                ($branch:literal) => {
+                    if $branch < radix {
                         Self::$next(
-                            $input,
-                            $input_start + $branch * $input_stride,
-                            $input_stride * $radix,
-                            output_start + $branch * $sub_len,
-                            $scratch,
-                            $output,
+                            input,
+                            input_start + $branch * input_stride,
+                            input_stride * radix,
+                            output_start + $branch * sub_len,
+                            output,
                         );
                     }
                 };
             }
-            branch!(
-                0,
-                radix,
-                input,
-                input_start,
-                input_stride,
-                sub_len,
-                scratch,
-                output
-            );
-            branch!(
-                1,
-                radix,
-                input,
-                input_start,
-                input_stride,
-                sub_len,
-                scratch,
-                output
-            );
-            branch!(
-                2,
-                radix,
-                input,
-                input_start,
-                input_stride,
-                sub_len,
-                scratch,
-                output
-            );
-            branch!(
-                3,
-                radix,
-                input,
-                input_start,
-                input_stride,
-                sub_len,
-                scratch,
-                output
-            );
-            branch!(
-                4,
-                radix,
-                input,
-                input_start,
-                input_stride,
-                sub_len,
-                scratch,
-                output
-            );
-            branch!(
-                5,
-                radix,
-                input,
-                input_start,
-                input_stride,
-                sub_len,
-                scratch,
-                output
-            );
-            branch!(
-                6,
-                radix,
-                input,
-                input_start,
-                input_stride,
-                sub_len,
-                scratch,
-                output
-            );
+            branch!(0);
+            branch!(1);
+            branch!(2);
+            branch!(3);
+            branch!(4);
+            branch!(5);
+            branch!(6);
 
             let mut branch_index = 7;
             while branch_index < radix {
@@ -2086,31 +2424,27 @@ macro_rules! cooley_stage {
                     input_start + branch_index * input_stride,
                     input_stride * radix,
                     output_start + branch_index * sub_len,
-                    scratch,
                     output,
                 );
                 branch_index += 1;
             }
 
             if radix == 2 {
-                Self::combine_radix2_range::<T, T::Simd>(
-                    scratch,
+                Self::combine_radix2_range_in_place::<T, T::Simd>(
                     output,
                     output_start,
                     sub_len,
                     root_scale,
                 );
             } else if radix == 3 {
-                Self::combine_radix3_range::<T, T::Simd>(
-                    scratch,
+                Self::combine_radix3_range_in_place::<T, T::Simd>(
                     output,
                     output_start,
                     sub_len,
                     root_scale,
                 );
             } else {
-                Self::combine_radix_range::<T, T::Simd>(
-                    scratch,
+                Self::combine_radix_range_in_place::<$depth, T, T::Simd>(
                     output,
                     output_start,
                     sub_len,
@@ -2125,11 +2459,9 @@ macro_rules! cooley_stage {
 impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     const FACTORIZATION: Factorization = factorize(N);
 
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine_radix<const R: usize, T: FftRoots<N>>(
-        scratch: &CooleyBuffer<T, N>,
-        output: &mut CooleyBuffer<T, N>,
+    #[inline(always)]
+    fn combine_radix_in_place<const R: usize, T: FftRoots<N>>(
+        buffer: &mut CooleyBuffer<T, N>,
         output_start: usize,
         q: usize,
         sub_len: usize,
@@ -2140,33 +2472,30 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             re: [zero; R],
             im: [zero; R],
         };
-        let mut j = 0;
-        while j < R {
-            let index = output_start + j * sub_len + q;
-            let tw = scalar_twiddle::<N, INVERSE, T>(j * q * root_scale);
-            let wr = tw.re;
-            let wi = tw.im;
-            values.re[j] = scratch.read_re(index) * wr - scratch.read_im(index) * wi;
-            values.im[j] = scratch.read_re(index) * wi + scratch.read_im(index) * wr;
-            j += 1;
+        let mut branch = 0;
+        while branch < R {
+            let index = output_start + branch * sub_len + q;
+            let tw = scalar_twiddle::<N, INVERSE, T>(branch * q * root_scale);
+            let xr = buffer.read_re(index);
+            let xi = buffer.read_im(index);
+            values.re[branch] = xr * tw.re - xi * tw.im;
+            values.im[branch] = xr * tw.im + xi * tw.re;
+            branch += 1;
         }
 
         let transformed = OddButterfly::<R>::split::<INVERSE, T>(values);
-
-        let mut r = 0;
-        while r < R {
-            let index = output_start + q + r * sub_len;
-            output.write_re(index, transformed.re[r]);
-            output.write_im(index, transformed.im[r]);
-            r += 1;
+        let mut frequency = 0;
+        while frequency < R {
+            let index = output_start + frequency * sub_len + q;
+            buffer.write_re(index, transformed.re[frequency]);
+            buffer.write_im(index, transformed.im[frequency]);
+            frequency += 1;
         }
     }
 
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine_radix2<T: FftRoots<N>>(
-        scratch: &CooleyBuffer<T, N>,
-        output: &mut CooleyBuffer<T, N>,
+    #[inline(always)]
+    fn combine_radix2_in_place<T: FftRoots<N>>(
+        buffer: &mut CooleyBuffer<T, N>,
         output_start: usize,
         q: usize,
         sub_len: usize,
@@ -2175,51 +2504,48 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         let a = output_start + q;
         let b = a + sub_len;
         let tw = scalar_twiddle::<N, INVERSE, T>(q * root_scale);
-        let wr = tw.re;
-        let wi = tw.im;
-        let ar = scratch.read_re(a);
-        let ai = scratch.read_im(a);
-        let br = scratch.read_re(b) * wr - scratch.read_im(b) * wi;
-        let bi = scratch.read_re(b) * wi + scratch.read_im(b) * wr;
-        output.write_re(a, ar + br);
-        output.write_im(a, ai + bi);
-        output.write_re(b, ar - br);
-        output.write_im(b, ai - bi);
+        let ar = buffer.read_re(a);
+        let ai = buffer.read_im(a);
+        let br = buffer.read_re(b);
+        let bi = buffer.read_im(b);
+        let tr = br * tw.re - bi * tw.im;
+        let ti = br * tw.im + bi * tw.re;
+        buffer.write_re(a, ar + tr);
+        buffer.write_im(a, ai + ti);
+        buffer.write_re(b, ar - tr);
+        buffer.write_im(b, ai - ti);
     }
 
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine_radix2_range<T: FftRoots<N>, B: SimdBackend<T>>(
-        scratch: &CooleyBuffer<T, N>,
-        output: &mut CooleyBuffer<T, N>,
+    #[inline(always)]
+    fn combine_radix2_range_in_place<T: FftRoots<N>, B: SimdBackend<T>>(
+        buffer: &mut CooleyBuffer<T, N>,
         output_start: usize,
         sub_len: usize,
         root_scale: usize,
     ) {
-        const {
-            assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES);
-        }
+        const { assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES) };
         let lanes = B::LANES;
+        let data_re = buffer.re.as_mut_ptr().cast::<T>();
+        let data_im = buffer.im.as_mut_ptr().cast::<T>();
+        let roots_re = <T as FftRoots<N>>::ROOT_RE.as_ptr();
+        let roots_im = <T as FftRoots<N>>::ROOT_IM.as_ptr();
         let mut q = 0;
         while q + lanes <= sub_len {
             let zero = B::splat(T::zero());
-            let mut tw_re = [T::zero(); MAX_SIMD_LANES];
-            let mut tw_im = [T::zero(); MAX_SIMD_LANES];
-            let roots_re = <T as FftRoots<N>>::ROOT_RE.as_ptr();
-            let roots_im = <T as FftRoots<N>>::ROOT_IM.as_ptr();
             let (wr, raw_wi) = if root_scale == 1 {
-                // SAFETY: q + lanes <= sub_len <= N, so both root arrays
-                // contain `lanes` readable values beginning at q.
+                // SAFETY: q + lanes <= sub_len <= N, so the root loads stay in bounds.
                 unsafe { (B::load(roots_re.add(q)), B::load(roots_im.add(q))) }
             } else {
+                let mut tw_re = [T::zero(); MAX_SIMD_LANES];
+                let mut tw_im = [T::zero(); MAX_SIMD_LANES];
                 let mut lane = 0;
                 while lane < lanes {
-                    let index = ((q + lane) * root_scale) % N;
-                    tw_re[lane] = <T as FftRoots<N>>::ROOT_RE[index];
-                    tw_im[lane] = <T as FftRoots<N>>::ROOT_IM[index];
+                    let exponent = ((q + lane) * root_scale) % N;
+                    tw_re[lane] = <T as FftRoots<N>>::ROOT_RE[exponent];
+                    tw_im[lane] = <T as FftRoots<N>>::ROOT_IM[exponent];
                     lane += 1;
                 }
-                // SAFETY: The loop initialized `lanes` values in each array.
+                // SAFETY: the loop initialized all active lanes.
                 unsafe { (B::load(tw_re.as_ptr()), B::load(tw_im.as_ptr())) }
             };
             let wi = if INVERSE {
@@ -2227,42 +2553,157 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             } else {
                 B::sub(zero, raw_wi)
             };
-
             let a = output_start + q;
             let b = a + sub_len;
-            let scratch_re = scratch.re.as_ptr().cast::<T>();
-            let scratch_im = scratch.im.as_ptr().cast::<T>();
-            let output_re = output.re.as_mut_ptr().cast::<T>();
-            let output_im = output.im.as_mut_ptr().cast::<T>();
-
-            // SAFETY: q is within sub_len and the loop condition reserves
-            // `lanes` initialized values in both source rows and destination rows.
+            // SAFETY: each input pair is loaded before either destination is overwritten.
             unsafe {
-                let ar = B::load(scratch_re.add(a));
-                let ai = B::load(scratch_im.add(a));
-                let br = B::load(scratch_re.add(b));
-                let bi = B::load(scratch_im.add(b));
-                let tw_b_re = B::mul_add(br, wr, B::mul(bi, B::sub(zero, wi)));
-                let tw_b_im = B::mul_add(bi, wr, B::mul(br, wi));
-
-                B::store(output_re.add(a), B::add(ar, tw_b_re));
-                B::store(output_im.add(a), B::add(ai, tw_b_im));
-                B::store(output_re.add(b), B::sub(ar, tw_b_re));
-                B::store(output_im.add(b), B::sub(ai, tw_b_im));
+                let ar = B::load(data_re.add(a));
+                let ai = B::load(data_im.add(a));
+                let br = B::load(data_re.add(b));
+                let bi = B::load(data_im.add(b));
+                let tr = B::mul_add(br, wr, B::mul(bi, B::sub(zero, wi)));
+                let ti = B::mul_add(bi, wr, B::mul(br, wi));
+                B::store(data_re.add(a), B::add(ar, tr));
+                B::store(data_im.add(a), B::add(ai, ti));
+                B::store(data_re.add(b), B::sub(ar, tr));
+                B::store(data_im.add(b), B::sub(ai, ti));
             }
             q += lanes;
         }
         while q < sub_len {
-            Self::combine_radix2(scratch, output, output_start, q, sub_len, root_scale);
+            Self::combine_radix2_in_place(buffer, output_start, q, sub_len, root_scale);
             q += 1;
         }
     }
 
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine_radix_vector<const R: usize, T: FftRoots<N>, B: SimdBackend<T>>(
-        scratch: &CooleyBuffer<T, N>,
-        output: &mut CooleyBuffer<T, N>,
+    #[inline(always)]
+    fn combine_radix3_in_place<T: FftRoots<N>>(
+        buffer: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+        q: usize,
+        sub_len: usize,
+        root_scale: usize,
+    ) {
+        let i0 = output_start + q;
+        let i1 = i0 + sub_len;
+        let i2 = i1 + sub_len;
+        let tw1 = scalar_twiddle::<N, INVERSE, T>(q * root_scale);
+        let tw2 = scalar_twiddle::<N, INVERSE, T>(2 * q * root_scale);
+        let a0r = buffer.read_re(i0);
+        let a0i = buffer.read_im(i0);
+        let a1r = buffer.read_re(i1);
+        let a1i = buffer.read_im(i1);
+        let a2r = buffer.read_re(i2);
+        let a2i = buffer.read_im(i2);
+        let x1r = a1r.kernel_mul_add(tw1.re, -a1i.algebraic_mul(tw1.im));
+        let x1i = a1i.kernel_mul_add(tw1.re, a1r.algebraic_mul(tw1.im));
+        let x2r = a2r.kernel_mul_add(tw2.re, -a2i.algebraic_mul(tw2.im));
+        let x2i = a2i.kernel_mul_add(tw2.re, a2r.algebraic_mul(tw2.im));
+        let sum_re = x1r.algebraic_add(x2r);
+        let sum_im = x1i.algebraic_add(x2i);
+        let even_re = (-sum_re).kernel_mul_add(T::HALF, a0r);
+        let even_im = (-sum_im).kernel_mul_add(T::HALF, a0i);
+        let direction = if INVERSE { -T::one() } else { T::one() };
+        let odd_re = x1i
+            .algebraic_sub(x2i)
+            .algebraic_mul(T::SQRT3_OVER_2)
+            .algebraic_mul(direction);
+        let odd_im = x2r
+            .algebraic_sub(x1r)
+            .algebraic_mul(T::SQRT3_OVER_2)
+            .algebraic_mul(direction);
+        buffer.write_re(i0, a0r.algebraic_add(sum_re));
+        buffer.write_im(i0, a0i.algebraic_add(sum_im));
+        buffer.write_re(i1, even_re.algebraic_add(odd_re));
+        buffer.write_im(i1, even_im.algebraic_add(odd_im));
+        buffer.write_re(i2, even_re.algebraic_sub(odd_re));
+        buffer.write_im(i2, even_im.algebraic_sub(odd_im));
+    }
+
+    #[inline(always)]
+    fn combine_radix3_range_in_place<T: FftRoots<N>, B: SimdBackend<T>>(
+        buffer: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+        sub_len: usize,
+        root_scale: usize,
+    ) {
+        const { assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES) };
+        let lanes = B::LANES;
+        let data_re = buffer.re.as_mut_ptr().cast::<T>();
+        let data_im = buffer.im.as_mut_ptr().cast::<T>();
+        let mut q = 0;
+        while q + lanes <= sub_len {
+            let zero = B::splat(T::zero());
+            let mut tw1_re = [T::zero(); MAX_SIMD_LANES];
+            let mut tw1_im = [T::zero(); MAX_SIMD_LANES];
+            let mut tw2_re = [T::zero(); MAX_SIMD_LANES];
+            let mut tw2_im = [T::zero(); MAX_SIMD_LANES];
+            let mut lane = 0;
+            while lane < lanes {
+                let q_lane = q + lane;
+                let e1 = (q_lane * root_scale) % N;
+                let e2 = (2 * q_lane * root_scale) % N;
+                tw1_re[lane] = <T as FftRoots<N>>::ROOT_RE[e1];
+                tw1_im[lane] = <T as FftRoots<N>>::ROOT_IM[e1];
+                tw2_re[lane] = <T as FftRoots<N>>::ROOT_RE[e2];
+                tw2_im[lane] = <T as FftRoots<N>>::ROOT_IM[e2];
+                lane += 1;
+            }
+            // SAFETY: the loop initialized all active twiddle lanes.
+            let (tw1r, raw_tw1i) = unsafe { (B::load(tw1_re.as_ptr()), B::load(tw1_im.as_ptr())) };
+            let (tw2r, raw_tw2i) = unsafe { (B::load(tw2_re.as_ptr()), B::load(tw2_im.as_ptr())) };
+            let tw1i = if INVERSE {
+                raw_tw1i
+            } else {
+                B::sub(zero, raw_tw1i)
+            };
+            let tw2i = if INVERSE {
+                raw_tw2i
+            } else {
+                B::sub(zero, raw_tw2i)
+            };
+            let i0 = output_start + q;
+            let i1 = i0 + sub_len;
+            let i2 = i1 + sub_len;
+            // SAFETY: all three row vectors are loaded before the in-place stores.
+            unsafe {
+                let a0r = B::load(data_re.add(i0));
+                let a0i = B::load(data_im.add(i0));
+                let a1r = B::load(data_re.add(i1));
+                let a1i = B::load(data_im.add(i1));
+                let a2r = B::load(data_re.add(i2));
+                let a2i = B::load(data_im.add(i2));
+                let x1r = B::mul_add(a1r, tw1r, B::mul(a1i, B::sub(zero, tw1i)));
+                let x1i = B::mul_add(a1i, tw1r, B::mul(a1r, tw1i));
+                let x2r = B::mul_add(a2r, tw2r, B::mul(a2i, B::sub(zero, tw2i)));
+                let x2i = B::mul_add(a2i, tw2r, B::mul(a2r, tw2i));
+                let sr = B::add(x1r, x2r);
+                let si = B::add(x1i, x2i);
+                let half = B::splat(T::HALF);
+                let evenr = B::mul_add(B::sub(zero, sr), half, a0r);
+                let eveni = B::mul_add(B::sub(zero, si), half, a0i);
+                let scale = B::splat(T::SQRT3_OVER_2);
+                let direction = B::splat(if INVERSE { -T::one() } else { T::one() });
+                let oddr = B::mul(B::mul(B::sub(x1i, x2i), scale), direction);
+                let oddi = B::mul(B::mul(B::sub(x2r, x1r), scale), direction);
+                B::store(data_re.add(i0), B::add(a0r, sr));
+                B::store(data_im.add(i0), B::add(a0i, si));
+                B::store(data_re.add(i1), B::add(evenr, oddr));
+                B::store(data_im.add(i1), B::add(eveni, oddi));
+                B::store(data_re.add(i2), B::sub(evenr, oddr));
+                B::store(data_im.add(i2), B::sub(eveni, oddi));
+            }
+            q += lanes;
+        }
+        while q < sub_len {
+            Self::combine_radix3_in_place(buffer, output_start, q, sub_len, root_scale);
+            q += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn combine_radix_vector_in_place<const R: usize, T: FftRoots<N>, B: SimdBackend<T>>(
+        buffer: &mut CooleyBuffer<T, N>,
         output_start: usize,
         q: usize,
         sub_len: usize,
@@ -2271,8 +2712,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         let zero = B::splat(T::zero());
         let mut values_re = [zero; R];
         let mut values_im = [zero; R];
-        let scratch_re = scratch.re.as_ptr().cast::<T>();
-        let scratch_im = scratch.im.as_ptr().cast::<T>();
+        let data_re = buffer.re.as_mut_ptr().cast::<T>();
+        let data_im = buffer.im.as_mut_ptr().cast::<T>();
         let lanes = B::LANES;
         let mut tw_re = [T::zero(); MAX_SIMD_LANES];
         let mut tw_im = [T::zero(); MAX_SIMD_LANES];
@@ -2285,7 +2726,7 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
                 tw_im[lane] = <T as FftRoots<N>>::ROOT_IM[exponent];
                 lane += 1;
             }
-            // SAFETY: the loop initialized every active SIMD lane.
+            // SAFETY: the loop initialized every active lane.
             let (wr, raw_wi) = unsafe { (B::load(tw_re.as_ptr()), B::load(tw_im.as_ptr())) };
             let wi = if INVERSE {
                 raw_wi
@@ -2293,10 +2734,10 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
                 B::sub(zero, raw_wi)
             };
             let index = output_start + branch * sub_len + q;
-            // SAFETY: q + lanes <= sub_len guarantees a full contiguous row.
+            // SAFETY: q + lanes <= sub_len guarantees a complete row.
             unsafe {
-                let xr = B::load(scratch_re.add(index));
-                let xi = B::load(scratch_im.add(index));
+                let xr = B::load(data_re.add(index));
+                let xi = B::load(data_im.add(index));
                 values_re[branch] = B::sub(B::mul(xr, wr), B::mul(xi, wi));
                 values_im[branch] = B::add(B::mul(xi, wr), B::mul(xr, wi));
             }
@@ -2312,12 +2753,12 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             dc_im = B::add(dc_im, B::add(values_im[pair + 1], values_im[R - 1 - pair]));
             pair += 1;
         }
-        let output_re = output.re.as_mut_ptr().cast::<T>();
-        let output_im = output.im.as_mut_ptr().cast::<T>();
-        // SAFETY: the current vector batch is inside the output row.
+        let out_re = buffer.re.as_mut_ptr().cast::<T>();
+        let out_im = buffer.im.as_mut_ptr().cast::<T>();
+        // SAFETY: all inputs for q were loaded before any output is overwritten.
         unsafe {
-            B::store(output_re.add(output_start + q), dc_re);
-            B::store(output_im.add(output_start + q), dc_im);
+            B::store(out_re.add(output_start + q), dc_re);
+            B::store(out_im.add(output_start + q), dc_im);
         }
 
         let mut k = 0;
@@ -2350,69 +2791,102 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             };
             let low = output_start + q + (k + 1) * sub_len;
             let high = output_start + q + (R - 1 - k) * sub_len;
-            // SAFETY: low and high are separate rows with q + lanes <= sub_len.
+            // SAFETY: all input vectors for this q were captured above.
             unsafe {
-                B::store(output_re.add(low), B::add(even_re, odd_out_re));
-                B::store(output_im.add(low), B::add(even_im, odd_out_im));
-                B::store(output_re.add(high), B::sub(even_re, odd_out_re));
-                B::store(output_im.add(high), B::sub(even_im, odd_out_im));
+                B::store(out_re.add(low), B::add(even_re, odd_out_re));
+                B::store(out_im.add(low), B::add(even_im, odd_out_im));
+                B::store(out_re.add(high), B::sub(even_re, odd_out_re));
+                B::store(out_im.add(high), B::sub(even_im, odd_out_im));
             }
             k += 1;
         }
     }
 
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine_radix_range<T: FftRoots<N>, B: SimdBackend<T>>(
-        scratch: &CooleyBuffer<T, N>,
-        output: &mut CooleyBuffer<T, N>,
+    #[inline(always)]
+    fn combine_radix_dynamic_in_place<T: FftRoots<N>>(
+        buffer: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+        q: usize,
+        sub_len: usize,
+        radix: usize,
+        root_scale: usize,
+    ) {
+        let zero = T::zero();
+        let radix_root_scale = N / radix;
+        let mut result_re = [zero; MAX_LEN];
+        let mut result_im = [zero; MAX_LEN];
+        let mut frequency = 0;
+        while frequency < radix {
+            let mut sum_re = zero;
+            let mut sum_im = zero;
+            let mut branch = 0;
+            while branch < radix {
+                let index = output_start + branch * sub_len + q;
+                let tw = scalar_twiddle::<N, INVERSE, T>(
+                    branch * q * root_scale + branch * frequency * radix_root_scale,
+                );
+                let xr = buffer.read_re(index);
+                let xi = buffer.read_im(index);
+                sum_re = xr.mul_add(tw.re, -xi * tw.im + sum_re);
+                sum_im = xi.mul_add(tw.re, xr * tw.im + sum_im);
+                branch += 1;
+            }
+            result_re[frequency] = sum_re;
+            result_im[frequency] = sum_im;
+            frequency += 1;
+        }
+        frequency = 0;
+        while frequency < radix {
+            let index = output_start + q + frequency * sub_len;
+            buffer.write_re(index, result_re[frequency]);
+            buffer.write_im(index, result_im[frequency]);
+            frequency += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn combine_radix_range_in_place<const DEPTH: usize, T: FftRoots<N>, B: SimdBackend<T>>(
+        buffer: &mut CooleyBuffer<T, N>,
         output_start: usize,
         sub_len: usize,
         radix: usize,
         root_scale: usize,
     ) {
-        const {
-            assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES);
+        if sub_len == 1 && radix > 13 && radix % 2 == 1 {
+            PrimeButterfly::<T, N, INVERSE, DEPTH>::combine_in_place::<B>(
+                buffer,
+                output_start,
+                radix,
+            );
+            return;
         }
         let lanes = B::LANES;
         let mut q = 0;
         while q + lanes <= sub_len {
             match radix {
-                5 => Self::combine_radix_vector::<5, T, B>(
-                    scratch,
-                    output,
+                5 => Self::combine_radix_vector_in_place::<5, T, B>(
+                    buffer,
                     output_start,
                     q,
                     sub_len,
                     root_scale,
                 ),
-                7 => Self::combine_radix_vector::<7, T, B>(
-                    scratch,
-                    output,
+                7 => Self::combine_radix_vector_in_place::<7, T, B>(
+                    buffer,
                     output_start,
                     q,
                     sub_len,
                     root_scale,
                 ),
-                9 => Self::combine_radix_vector::<9, T, B>(
-                    scratch,
-                    output,
+                11 => Self::combine_radix_vector_in_place::<11, T, B>(
+                    buffer,
                     output_start,
                     q,
                     sub_len,
                     root_scale,
                 ),
-                11 => Self::combine_radix_vector::<11, T, B>(
-                    scratch,
-                    output,
-                    output_start,
-                    q,
-                    sub_len,
-                    root_scale,
-                ),
-                13 => Self::combine_radix_vector::<13, T, B>(
-                    scratch,
-                    output,
+                13 => Self::combine_radix_vector_in_place::<13, T, B>(
+                    buffer,
                     output_start,
                     q,
                     sub_len,
@@ -2423,238 +2897,53 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             q += lanes;
         }
         while q < sub_len {
-            Self::combine(scratch, output, output_start, q, sub_len, radix, root_scale);
+            match radix {
+                5 => Self::combine_radix_in_place::<5, T>(
+                    buffer,
+                    output_start,
+                    q,
+                    sub_len,
+                    root_scale,
+                ),
+                7 => Self::combine_radix_in_place::<7, T>(
+                    buffer,
+                    output_start,
+                    q,
+                    sub_len,
+                    root_scale,
+                ),
+                11 => Self::combine_radix_in_place::<11, T>(
+                    buffer,
+                    output_start,
+                    q,
+                    sub_len,
+                    root_scale,
+                ),
+                13 => Self::combine_radix_in_place::<13, T>(
+                    buffer,
+                    output_start,
+                    q,
+                    sub_len,
+                    root_scale,
+                ),
+                _ => Self::combine_radix_dynamic_in_place(
+                    buffer,
+                    output_start,
+                    q,
+                    sub_len,
+                    radix,
+                    root_scale,
+                ),
+            }
             q += 1;
-        }
-    }
-
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine_radix3<T: FftRoots<N>>(
-        scratch: &CooleyBuffer<T, N>,
-        output: &mut CooleyBuffer<T, N>,
-        output_start: usize,
-        q: usize,
-        sub_len: usize,
-        root_scale: usize,
-    ) {
-        let i0 = output_start + q;
-        let i1 = i0 + sub_len;
-        let i2 = i1 + sub_len;
-        let tw1 = scalar_twiddle::<N, INVERSE, T>(q * root_scale);
-        let tw2 = scalar_twiddle::<N, INVERSE, T>(2 * q * root_scale);
-        let a0r = scratch.read_re(i0);
-        let a0i = scratch.read_im(i0);
-        let a1r = scratch.read_re(i1);
-        let a1i = scratch.read_im(i1);
-        let a2r = scratch.read_re(i2);
-        let a2i = scratch.read_im(i2);
-        let x1r = a1r.kernel_mul_add(tw1.re, -a1i.algebraic_mul(tw1.im));
-        let x1i = a1i.kernel_mul_add(tw1.re, a1r.algebraic_mul(tw1.im));
-        let x2r = a2r.kernel_mul_add(tw2.re, -a2i.algebraic_mul(tw2.im));
-        let x2i = a2i.kernel_mul_add(tw2.re, a2r.algebraic_mul(tw2.im));
-        let sum_re = x1r.algebraic_add(x2r);
-        let sum_im = x1i.algebraic_add(x2i);
-        let even_re = (-sum_re).kernel_mul_add(T::HALF, a0r);
-        let even_im = (-sum_im).kernel_mul_add(T::HALF, a0i);
-        let direction = if INVERSE { -T::one() } else { T::one() };
-        let odd_re = x1i
-            .algebraic_sub(x2i)
-            .algebraic_mul(T::SQRT3_OVER_2)
-            .algebraic_mul(direction);
-        let odd_im = x2r
-            .algebraic_sub(x1r)
-            .algebraic_mul(T::SQRT3_OVER_2)
-            .algebraic_mul(direction);
-        output.write_re(i0, a0r.algebraic_add(sum_re));
-        output.write_im(i0, a0i.algebraic_add(sum_im));
-        output.write_re(i1, even_re.algebraic_add(odd_re));
-        output.write_im(i1, even_im.algebraic_add(odd_im));
-        output.write_re(i2, even_re.algebraic_sub(odd_re));
-        output.write_im(i2, even_im.algebraic_sub(odd_im));
-    }
-
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine_radix3_range<T: FftRoots<N>, B: SimdBackend<T>>(
-        scratch: &CooleyBuffer<T, N>,
-        output: &mut CooleyBuffer<T, N>,
-        output_start: usize,
-        sub_len: usize,
-        root_scale: usize,
-    ) {
-        const {
-            assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES);
-        }
-        let lanes = B::LANES;
-        let mut q = 0;
-        while q + lanes <= sub_len {
-            let zero = B::splat(T::zero());
-            let mut tw1_re = [T::zero(); MAX_SIMD_LANES];
-            let mut tw1_im = [T::zero(); MAX_SIMD_LANES];
-            let mut tw2_re = [T::zero(); MAX_SIMD_LANES];
-            let mut tw2_im = [T::zero(); MAX_SIMD_LANES];
-            let roots_re = <T as FftRoots<N>>::ROOT_RE.as_ptr();
-            let roots_im = <T as FftRoots<N>>::ROOT_IM.as_ptr();
-            let (tw1r, raw_tw1i) = if root_scale == 1 {
-                // SAFETY: q + lanes <= sub_len <= N, so both root arrays
-                // contain `lanes` readable values beginning at q.
-                unsafe { (B::load(roots_re.add(q)), B::load(roots_im.add(q))) }
-            } else {
-                let mut lane = 0;
-                while lane < lanes {
-                    let index = ((q + lane) * root_scale) % N;
-                    tw1_re[lane] = <T as FftRoots<N>>::ROOT_RE[index];
-                    tw1_im[lane] = <T as FftRoots<N>>::ROOT_IM[index];
-                    lane += 1;
-                }
-                // SAFETY: The loop initialized `lanes` values in each array.
-                unsafe { (B::load(tw1_re.as_ptr()), B::load(tw1_im.as_ptr())) }
-            };
-            let tw1i = if INVERSE {
-                raw_tw1i
-            } else {
-                B::sub(zero, raw_tw1i)
-            };
-            let mut lane = 0;
-            while lane < lanes {
-                let index = (2 * (q + lane) * root_scale) % N;
-                tw2_re[lane] = <T as FftRoots<N>>::ROOT_RE[index];
-                tw2_im[lane] = <T as FftRoots<N>>::ROOT_IM[index];
-                lane += 1;
-            }
-            // SAFETY: The loop initialized `lanes` values in each array.
-            let (tw2r, raw_tw2i) = unsafe { (B::load(tw2_re.as_ptr()), B::load(tw2_im.as_ptr())) };
-            let tw2i = if INVERSE {
-                raw_tw2i
-            } else {
-                B::sub(zero, raw_tw2i)
-            };
-
-            let i0 = output_start + q;
-            let i1 = i0 + sub_len;
-            let i2 = i1 + sub_len;
-            let scratch_re = scratch.re.as_ptr().cast::<T>();
-            let scratch_im = scratch.im.as_ptr().cast::<T>();
-            let output_re = output.re.as_mut_ptr().cast::<T>();
-            let output_im = output.im.as_mut_ptr().cast::<T>();
-
-            // SAFETY: q is within sub_len and the loop condition reserves
-            // `lanes` initialized values in each of the three rows. The
-            // destination rows are disjoint and each reserves `lanes` slots.
-            unsafe {
-                let a0r = B::load(scratch_re.add(i0));
-                let a0i = B::load(scratch_im.add(i0));
-                let a1r = B::load(scratch_re.add(i1));
-                let a1i = B::load(scratch_im.add(i1));
-                let a2r = B::load(scratch_re.add(i2));
-                let a2i = B::load(scratch_im.add(i2));
-                let x1r = B::mul_add(a1r, tw1r, B::mul(a1i, B::sub(zero, tw1i)));
-                let x1i = B::mul_add(a1i, tw1r, B::mul(a1r, tw1i));
-                let x2r = B::mul_add(a2r, tw2r, B::mul(a2i, B::sub(zero, tw2i)));
-                let x2i = B::mul_add(a2i, tw2r, B::mul(a2r, tw2i));
-                let sum_re = B::add(x1r, x2r);
-                let sum_im = B::add(x1i, x2i);
-                let even_re = B::mul_add(B::sub(zero, sum_re), B::splat(T::HALF), a0r);
-                let even_im = B::mul_add(B::sub(zero, sum_im), B::splat(T::HALF), a0i);
-                let direction = if INVERSE { -T::one() } else { T::one() };
-                let odd_scale = B::splat(T::SQRT3_OVER_2 * direction);
-                let odd_re = B::mul(B::sub(x1i, x2i), odd_scale);
-                let odd_im = B::mul(B::sub(x2r, x1r), odd_scale);
-
-                B::store(output_re.add(i0), B::add(a0r, sum_re));
-                B::store(output_im.add(i0), B::add(a0i, sum_im));
-                B::store(output_re.add(i1), B::add(even_re, odd_re));
-                B::store(output_im.add(i1), B::add(even_im, odd_im));
-                B::store(output_re.add(i2), B::sub(even_re, odd_re));
-                B::store(output_im.add(i2), B::sub(even_im, odd_im));
-            }
-            q += lanes;
-        }
-        while q < sub_len {
-            Self::combine_radix3(scratch, output, output_start, q, sub_len, root_scale);
-            q += 1;
-        }
-    }
-
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine_radix_dynamic<T: FftRoots<N>>(
-        scratch: &CooleyBuffer<T, N>,
-        output: &mut CooleyBuffer<T, N>,
-        output_start: usize,
-        q: usize,
-        sub_len: usize,
-        radix: usize,
-        root_scale: usize,
-    ) {
-        let radix_root_scale = N / radix;
-        let mut s = 0;
-        while s < radix {
-            let mut sum_re = T::zero();
-            let mut sum_im = T::zero();
-            let mut r = 0;
-            while r < radix {
-                let index = output_start + r * sub_len + q;
-                let tw =
-                    scalar_twiddle::<N, INVERSE, T>(r * q * root_scale + r * s * radix_root_scale);
-                sum_re = scratch
-                    .read_re(index)
-                    .mul_add(tw.re, -scratch.read_im(index) * tw.im + sum_re);
-                sum_im = scratch
-                    .read_im(index)
-                    .mul_add(tw.re, scratch.read_re(index) * tw.im + sum_im);
-                r += 1;
-            }
-            let index = output_start + q + s * sub_len;
-            output.write_re(index, sum_re);
-            output.write_im(index, sum_im);
-            s += 1;
-        }
-    }
-
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine<T: FftRoots<N>>(
-        scratch: &CooleyBuffer<T, N>,
-        output: &mut CooleyBuffer<T, N>,
-        output_start: usize,
-        q: usize,
-        sub_len: usize,
-        radix: usize,
-        root_scale: usize,
-    ) {
-        match radix {
-            2 => Self::combine_radix2(scratch, output, output_start, q, sub_len, root_scale),
-            3 => Self::combine_radix3(scratch, output, output_start, q, sub_len, root_scale),
-            5 => Self::combine_radix::<5, T>(scratch, output, output_start, q, sub_len, root_scale),
-            7 => Self::combine_radix::<7, T>(scratch, output, output_start, q, sub_len, root_scale),
-            9 => Self::combine_radix::<9, T>(scratch, output, output_start, q, sub_len, root_scale),
-            11 => {
-                Self::combine_radix::<11, T>(scratch, output, output_start, q, sub_len, root_scale)
-            }
-            13 => {
-                Self::combine_radix::<13, T>(scratch, output, output_start, q, sub_len, root_scale)
-            }
-            _ => Self::combine_radix_dynamic(
-                scratch,
-                output,
-                output_start,
-                q,
-                sub_len,
-                radix,
-                root_scale,
-            ),
         }
     }
 
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn split<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
-        let input = CooleyBuffer::from_split(input);
         let mut output = CooleyBuffer::uninit();
-        let mut scratch = CooleyBuffer::uninit();
-        Self::stage0(&input, 0, 1, 0, &mut output, &mut scratch);
+        Self::stage0(&input, 0, 1, 0, &mut output);
         output.into_split()
     }
 
@@ -2713,15 +3002,14 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
 
     #[inline]
     fn stage7<T: FftRoots<N>>(
-        input: &CooleyBuffer<T, N>,
+        input: &Split<T, N>,
         input_start: usize,
         _input_stride: usize,
         output_start: usize,
         output: &mut CooleyBuffer<T, N>,
-        _scratch: &mut CooleyBuffer<T, N>,
     ) {
-        output.write_re(output_start, input.read_re(input_start));
-        output.write_im(output_start, input.read_im(input_start));
+        output.write_re(output_start, input.re[input_start]);
+        output.write_im(output_start, input.im[input_start]);
     }
 }
 
