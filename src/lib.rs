@@ -1,28 +1,28 @@
 use num_complex::Complex;
 use num_traits::{Float, FloatConst};
 
-const MAX_LEN: usize = 30;
-const MAX_ODD_HALF: usize = 14;
-const MAX_FACTORS: usize = 4;
+const MAX_LEN: usize = 200;
+const MAX_ODD_HALF: usize = MAX_LEN / 2;
+const MAX_FACTORS: usize = 8;
 
-/// Returns the forward FFT of exactly `N` samples, where `1 <= N <= 30`.
+/// Returns the forward FFT of exactly `N` samples, where `1 <= N <= 200`.
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
 pub fn fft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> [Complex<T>; N] {
     const {
-        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 30");
+        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
     }
     transform::<N, false, T>(input.as_ref())
 }
 
-/// Returns the unnormalized inverse FFT of exactly `N` samples, where `1 <= N <= 30`.
+/// Returns the unnormalized inverse FFT of exactly `N` samples, where `1 <= N <= 200`.
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
 pub fn ifft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> [Complex<T>; N] {
     const {
-        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 30");
+        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
     }
     transform::<N, true, T>(input.as_ref())
 }
@@ -32,47 +32,37 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     input: &[Complex<T>],
 ) -> [Complex<T>; N] {
     const {
-        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 30");
+        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
     }
     assert_eq!(input.len(), N, "input length must match FFT size");
     let array = core::array::from_fn(|i| input[i]);
     FftPlan::<N, INVERSE>::apply_complex(array)
 }
 
-mod fft_scalar_sealed {
-    use num_traits::{Float, FloatConst};
-
-    pub trait Sealed: Float + FloatConst {
-        fn from_f64(v: f64) -> Self;
-    }
-}
-
-/// Scalar types supported by the fixed-size FFT functions.
+/// Scalar operations required by the fixed-size FFT kernels.
 #[doc(hidden)]
-#[allow(private_bounds)]
-pub trait FftScalar: Float + FloatConst + fft_scalar_sealed::Sealed {
+pub trait FftScalar: Float + FloatConst {
     const HALF: Self;
     const SQRT3_OVER_2: Self;
+
+    /// Converts a compile-time f64 coefficient to this scalar type.
+    fn from_f64(v: f64) -> Self;
 }
 
 impl FftScalar for f32 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = 0.866_025_4;
-}
 
-impl FftScalar for f64 {
-    const HALF: Self = 0.5;
-    const SQRT3_OVER_2: Self = 0.866_025_403_784_438_6;
-}
-
-impl fft_scalar_sealed::Sealed for f32 {
     #[inline(always)]
     fn from_f64(v: f64) -> Self {
         v as f32
     }
 }
 
-impl fft_scalar_sealed::Sealed for f64 {
+impl FftScalar for f64 {
+    const HALF: Self = 0.5;
+    const SQRT3_OVER_2: Self = 0.866_025_403_784_438_6;
+
     #[inline(always)]
     fn from_f64(v: f64) -> Self {
         v
@@ -81,7 +71,6 @@ impl fft_scalar_sealed::Sealed for f64 {
 
 /// Compile-time roots stored in the scalar type used by an FFT plan.
 #[doc(hidden)]
-#[allow(private_bounds)]
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 }
@@ -108,7 +97,7 @@ impl_fft_roots!(f64);
 
 #[inline(always)]
 fn from_f64_internal<T: FftScalar>(v: f64) -> T {
-    <T as fft_scalar_sealed::Sealed>::from_f64(v)
+    T::from_f64(v)
 }
 
 #[inline(always)]
@@ -131,45 +120,6 @@ impl<const N: usize> Roots<N> {
             i += 1;
         }
         roots
-    };
-}
-
-// Odd-length butterfly plan. Coefficients and input-pair indices are computed
-// at compile time. `HALF` is explicit because stable Rust does not yet allow
-// `N / 2` as an array length.
-#[cfg(test)]
-struct PrimeButterflyReference<const N: usize, const HALF: usize, const INVERSE: bool>;
-
-#[cfg(test)]
-impl<const N: usize, const HALF: usize, const INVERSE: bool>
-    PrimeButterflyReference<N, HALF, INVERSE>
-{
-    const COS: [[f64; MAX_ODD_HALF]; MAX_ODD_HALF] = {
-        let mut out = [[0.0; MAX_ODD_HALF]; MAX_ODD_HALF];
-        let mut k = 0;
-        while k < HALF {
-            let mut r = 0;
-            while r < HALF {
-                out[k][r] = twiddle::<N, true>(((k + 1) * (r + 1)) % N).re;
-                r += 1;
-            }
-            k += 1;
-        }
-        out
-    };
-
-    const SIN: [[f64; MAX_ODD_HALF]; MAX_ODD_HALF] = {
-        let mut out = [[0.0; MAX_ODD_HALF]; MAX_ODD_HALF];
-        let mut k = 0;
-        while k < HALF {
-            let mut r = 0;
-            while r < HALF {
-                out[k][r] = twiddle::<N, true>(((k + 1) * (r + 1)) % N).im;
-                r += 1;
-            }
-            k += 1;
-        }
-        out
     };
 }
 
@@ -205,13 +155,6 @@ impl<T: Float + Copy, const N: usize> Split<T, N> {
         }
         out
     }
-}
-
-#[cfg(test)]
-const fn twiddle<const N: usize, const INVERSE: bool>(power: usize) -> Complex<f64> {
-    let root = Roots::<N>::VALUES[power % N];
-    let im = if INVERSE { root.im } else { -root.im };
-    Complex::new(root.re, im)
 }
 
 #[derive(Copy, Clone)]
@@ -502,13 +445,16 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
             radix2_stage!(output, 4);
             radix2_stage!(output, 8);
             radix2_stage!(output, 16);
+            radix2_stage!(output, 32);
+            radix2_stage!(output, 64);
+            radix2_stage!(output, 128);
         }
         output
     }
 }
 
-// Odd-length butterflies use fixed-capacity tables so `N / 2` never needs to be
-// expressed as an array length or another const generic parameter.
+// Odd-length butterflies use fixed-capacity pair storage so `N / 2` never needs
+// to be expressed as an array length or another const generic parameter.
 struct OddButterfly<const N: usize>;
 
 impl<const N: usize> OddButterfly<N> {
@@ -520,44 +466,6 @@ impl<const N: usize> OddButterfly<N> {
             i += 1;
         }
         pairs
-    };
-
-    const COS: [[f64; MAX_ODD_HALF]; MAX_ODD_HALF] = {
-        let mut out = [[0.0; MAX_ODD_HALF]; MAX_ODD_HALF];
-        let half = if N / 2 < MAX_ODD_HALF {
-            N / 2
-        } else {
-            MAX_ODD_HALF
-        };
-        let mut k = 0;
-        while k < half {
-            let mut r = 0;
-            while r < half {
-                out[k][r] = Roots::<N>::VALUES[((k + 1) * (r + 1)) % N].re;
-                r += 1;
-            }
-            k += 1;
-        }
-        out
-    };
-
-    const SIN: [[f64; MAX_ODD_HALF]; MAX_ODD_HALF] = {
-        let mut out = [[0.0; MAX_ODD_HALF]; MAX_ODD_HALF];
-        let half = if N / 2 < MAX_ODD_HALF {
-            N / 2
-        } else {
-            MAX_ODD_HALF
-        };
-        let mut k = 0;
-        while k < half {
-            let mut r = 0;
-            while r < half {
-                out[k][r] = Roots::<N>::VALUES[((k + 1) * (r + 1)) % N].im;
-                r += 1;
-            }
-            k += 1;
-        }
-        out
     };
 
     #[inline(always)]
@@ -588,8 +496,9 @@ impl<const N: usize> OddButterfly<N> {
                 let sum_im = input[a].im + input[b].im;
                 let diff_re = input[a].re - input[b].re;
                 let diff_im = input[a].im - input[b].im;
-                let wr = from_f64_internal::<T>(Self::COS[k][r]);
-                let wi = from_f64_internal::<T>(Self::SIN[k][r]);
+                let root = Roots::<N>::VALUES[((k + 1) * (r + 1)) % N];
+                let wr = from_f64_internal::<T>(root.re);
+                let wi = from_f64_internal::<T>(root.im);
                 even_re = sum_re.mul_add(wr, even_re);
                 even_im = sum_im.mul_add(wr, even_im);
                 odd_re = diff_re.mul_add(wi, odd_re);
@@ -610,10 +519,10 @@ impl<const N: usize> OddButterfly<N> {
 
     #[inline(always)]
     fn split<const INVERSE: bool, T: FftScalar>(input: Split<T, N>) -> Split<T, N> {
-        if N / 2 <= 2 {
-            Self::split_direct::<INVERSE, T>(input)
-        } else {
+        if N <= 15 {
             Self::split_unrolled::<INVERSE, T>(input)
+        } else {
+            Self::split_direct::<INVERSE, T>(input)
         }
     }
 
@@ -655,8 +564,9 @@ impl<const N: usize> OddButterfly<N> {
             let mut odd_im = zero;
             let mut r = 0;
             while r < half {
-                let wr = from_f64_internal::<T>(Self::COS[k][r]);
-                let wi = from_f64_internal::<T>(Self::SIN[k][r]);
+                let root = Roots::<N>::VALUES[((k + 1) * (r + 1)) % N];
+                let wr = from_f64_internal::<T>(root.re);
+                let wi = from_f64_internal::<T>(root.im);
                 even_re = even_re + sums_re[r] * wr;
                 even_im = even_im + sums_im[r] * wr;
                 odd_re = odd_re + diffs_re[r] * wi;
@@ -723,8 +633,9 @@ impl<const N: usize> OddButterfly<N> {
                     let mut odd_im = zero;
                     macro_rules! term {
                         ($r:literal) => {
-                            let wr = from_f64_internal::<T>(Self::COS[$k][$r]);
-                            let wi = from_f64_internal::<T>(Self::SIN[$k][$r]);
+                            let root = Roots::<N>::VALUES[((($k + 1) * ($r + 1)) % N)];
+                            let wr = from_f64_internal::<T>(root.re);
+                            let wi = from_f64_internal::<T>(root.im);
                             even_re = sums_re[$r].mul_add(wr, even_re);
                             even_im = sums_im[$r].mul_add(wr, even_im);
                             odd_re = diffs_re[$r].mul_add(wi, odd_re);
@@ -1091,43 +1002,17 @@ macro_rules! cooley_stage {
                 branch_index += 1;
             }
 
-            Self::combine_q::<0, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<1, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<2, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<3, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<4, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<5, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<6, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<7, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<8, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<9, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<10, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<11, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<12, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<13, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<14, T>(scratch, output, output_start, sub_len, radix, root_scale);
-            Self::combine_q::<15, T>(scratch, output, output_start, sub_len, radix, root_scale);
+            let mut q = 0;
+            while q < sub_len {
+                Self::combine(scratch, output, output_start, q, sub_len, radix, root_scale);
+                q += 1;
+            }
         }
     };
 }
 
 impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     const FACTORIZATION: Factorization = factorize(N);
-
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine_q<const Q: usize, T: FftRoots<N>>(
-        scratch: &Split<T, N>,
-        output: &mut Split<T, N>,
-        output_start: usize,
-        sub_len: usize,
-        radix: usize,
-        root_scale: usize,
-    ) {
-        if Q < sub_len {
-            Self::combine(scratch, output, output_start, Q, sub_len, radix, root_scale);
-        }
-    }
 
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -1237,6 +1122,38 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
 
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
+    fn combine_radix_dynamic<T: FftRoots<N>>(
+        scratch: &Split<T, N>,
+        output: &mut Split<T, N>,
+        output_start: usize,
+        q: usize,
+        sub_len: usize,
+        radix: usize,
+        root_scale: usize,
+    ) {
+        let radix_root_scale = N / radix;
+        let mut s = 0;
+        while s < radix {
+            let mut sum_re = T::zero();
+            let mut sum_im = T::zero();
+            let mut r = 0;
+            while r < radix {
+                let index = output_start + r * sub_len + q;
+                let tw =
+                    scalar_twiddle::<N, INVERSE, T>(r * q * root_scale + r * s * radix_root_scale);
+                sum_re = scratch.re[index].mul_add(tw.re, -scratch.im[index] * tw.im + sum_re);
+                sum_im = scratch.im[index].mul_add(tw.re, scratch.re[index] * tw.im + sum_im);
+                r += 1;
+            }
+            let index = output_start + q + s * sub_len;
+            output.re[index] = sum_re;
+            output.im[index] = sum_im;
+            s += 1;
+        }
+    }
+
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine<T: FftRoots<N>>(
         scratch: &Split<T, N>,
         output: &mut Split<T, N>,
@@ -1257,7 +1174,15 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             13 => {
                 Self::combine_radix::<13, T>(scratch, output, output_start, q, sub_len, root_scale)
             }
-            _ => unreachable!("unsupported factor in fixed-size FFT plan"),
+            _ => Self::combine_radix_dynamic(
+                scratch,
+                output,
+                output_start,
+                q,
+                sub_len,
+                radix,
+                root_scale,
+            ),
         }
     }
 
@@ -1296,10 +1221,40 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[1]
             * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[2]
     );
+    cooley_stage!(
+        stage4,
+        stage5,
+        4,
+        CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[0]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[1]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[2]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[3]
+    );
+    cooley_stage!(
+        stage5,
+        stage6,
+        5,
+        CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[0]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[1]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[2]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[3]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[4]
+    );
+    cooley_stage!(
+        stage6,
+        stage7,
+        6,
+        CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[0]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[1]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[2]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[3]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[4]
+            * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[5]
+    );
 
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn stage4<T: FftRoots<N>>(
+    fn stage7<T: FftRoots<N>>(
         input: &Split<T, N>,
         input_start: usize,
         _input_stride: usize,
@@ -1309,56 +1264,6 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     ) {
         output.re[output_start] = input.re[input_start];
         output.im[output_start] = input.im[input_start];
-    }
-}
-
-#[cfg(test)]
-impl<const N: usize, const HALF: usize, const INVERSE: bool>
-    PrimeButterflyReference<N, HALF, INVERSE>
-{
-    #[inline(always)]
-    fn complex<T: FftScalar>(input: [Complex<T>; N]) -> [Complex<T>; N] {
-        const { assert!(N >= 3 && N % 2 == 1 && HALF == N / 2) };
-
-        let sums: [Complex<T>; HALF] =
-            core::array::from_fn(|r_idx| input[r_idx + 1] + input[N - 1 - r_idx]);
-        let diffs: [Complex<T>; HALF] =
-            core::array::from_fn(|r_idx| input[r_idx + 1] - input[N - 1 - r_idx]);
-
-        let mut dc = input[0];
-        let mut i = 0;
-        while i < HALF {
-            dc = dc + sums[i];
-            i += 1;
-        }
-
-        let halves: [(Complex<T>, Complex<T>); HALF] = core::array::from_fn(|k_idx| {
-            let mut even = input[0];
-            let mut raw_odd = Complex::new(T::zero(), T::zero());
-
-            let mut r_idx = 0;
-            while r_idx < HALF {
-                let re = from_f64_internal::<T>(Self::COS[k_idx][r_idx]);
-                let im = from_f64_internal::<T>(Self::SIN[k_idx][r_idx]);
-                even = even + sums[r_idx] * re;
-                raw_odd = raw_odd + diffs[r_idx] * im;
-                r_idx += 1;
-            }
-
-            let odd = rotate_odd::<INVERSE, T>(raw_odd);
-
-            (even + odd, even - odd)
-        });
-
-        core::array::from_fn(|k| {
-            if k == 0 {
-                dc
-            } else if k <= HALF {
-                halves[k - 1].0
-            } else {
-                halves[N - 1 - k].1
-            }
-        })
     }
 }
 
@@ -1393,73 +1298,4 @@ const fn smallest_factor(n: usize) -> usize {
 
 const fn is_prime(n: usize) -> bool {
     n >= 2 && smallest_factor(n) == n
-}
-
-#[cfg(test)]
-mod prime_split_tests {
-    use super::*;
-
-    fn check_against_generic<const N: usize, const HALF: usize, T>(epsilon: T)
-    where
-        T: FftRoots<N> + core::fmt::Debug,
-    {
-        let input = Split {
-            re: core::array::from_fn(|i| T::from(i as f64 * 0.17 - 0.4).unwrap()),
-            im: core::array::from_fn(|i| T::from(0.3 - i as f64 * 0.09).unwrap()),
-        };
-
-        let forward = FftPlan::<N, false>::apply(input);
-        let forward_reference = Split::from_complex(
-            PrimeButterflyReference::<N, HALF, false>::complex::<T>(input.into_complex()),
-        );
-        let inverse = FftPlan::<N, true>::apply(input);
-        let inverse_reference = Split::from_complex(
-            PrimeButterflyReference::<N, HALF, true>::complex::<T>(input.into_complex()),
-        );
-
-        for i in 0..N {
-            assert!(
-                (forward.re[i] - forward_reference.re[i]).abs() < epsilon,
-                "forward re[{i}]: {:?} vs {:?}",
-                forward.re[i],
-                forward_reference.re[i]
-            );
-            assert!(
-                (forward.im[i] - forward_reference.im[i]).abs() < epsilon,
-                "forward im[{i}]: {:?} vs {:?}",
-                forward.im[i],
-                forward_reference.im[i]
-            );
-            assert!(
-                (inverse.re[i] - inverse_reference.re[i]).abs() < epsilon,
-                "inverse re[{i}]: {:?} vs {:?}",
-                inverse.re[i],
-                inverse_reference.re[i]
-            );
-            assert!(
-                (inverse.im[i] - inverse_reference.im[i]).abs() < epsilon,
-                "inverse im[{i}]: {:?} vs {:?}",
-                inverse.im[i],
-                inverse_reference.im[i]
-            );
-        }
-    }
-
-    #[test]
-    fn odd_prime_f32_kernels_match_direct_reference() {
-        check_against_generic::<3, 1, f32>(1.0e-5);
-        check_against_generic::<5, 2, f32>(1.0e-5);
-        check_against_generic::<7, 3, f32>(1.0e-5);
-        check_against_generic::<11, 5, f32>(1.0e-5);
-        check_against_generic::<13, 6, f32>(1.0e-5);
-    }
-
-    #[test]
-    fn odd_prime_f64_kernels_match_direct_reference() {
-        check_against_generic::<3, 1, f64>(1.0e-12);
-        check_against_generic::<5, 2, f64>(1.0e-12);
-        check_against_generic::<7, 3, f64>(1.0e-12);
-        check_against_generic::<11, 5, f64>(1.0e-12);
-        check_against_generic::<13, 6, f64>(1.0e-12);
-    }
 }

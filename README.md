@@ -4,7 +4,7 @@
 
 # Monarch Butterfly
 
-This prototype computes forward and inverse FFTs for 1 through 10 complex
+This prototype computes forward and inverse FFTs for 1 through 200 complex
 samples. The size is a const generic, and twiddle factors are computed at
 compile time on stable Rust. A size dispatcher selects fixed-size kernels or
 composes smaller transforms. The composition takes its factors as separate
