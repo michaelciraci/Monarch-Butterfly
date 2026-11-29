@@ -1,9 +1,12 @@
+use core::mem::MaybeUninit;
 use num_complex::Complex;
 use num_traits::{Float, FloatConst};
 
 const MAX_LEN: usize = 200;
 const MAX_ODD_HALF: usize = MAX_LEN / 2;
 const MAX_FACTORS: usize = 8;
+const MAX_SIMD_LANES: usize = 16;
+const MAX_CONV_LEN: usize = 512;
 
 /// Returns the forward FFT of exactly `N` samples, where `1 <= N <= 200`.
 ///
@@ -44,14 +47,36 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
 pub trait FftScalar: Float + FloatConst {
     const HALF: Self;
     const SQRT3_OVER_2: Self;
+    type Simd: SimdBackend<Self>;
 
     /// Converts a compile-time f64 coefficient to this scalar type.
     fn from_f64(v: f64) -> Self;
+
+    /// Adds while permitting algebraic reassociation by the compiler.
+    fn algebraic_add(self, rhs: Self) -> Self {
+        self + rhs
+    }
+
+    /// Subtracts while permitting algebraic reassociation by the compiler.
+    fn algebraic_sub(self, rhs: Self) -> Self {
+        self - rhs
+    }
+
+    /// Multiplies while permitting algebraic reassociation by the compiler.
+    fn algebraic_mul(self, rhs: Self) -> Self {
+        self * rhs
+    }
+
+    /// Uses a fused multiply-add for f32 and relaxed multiply-add for f64.
+    fn kernel_mul_add(self, rhs: Self, addend: Self) -> Self {
+        self.mul_add(rhs, addend)
+    }
 }
 
 impl FftScalar for f32 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = 0.866_025_4;
+    type Simd = F32Backend;
 
     #[inline(always)]
     fn from_f64(v: f64) -> Self {
@@ -62,17 +87,308 @@ impl FftScalar for f32 {
 impl FftScalar for f64 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = 0.866_025_403_784_438_6;
+    type Simd = F64Backend;
 
     #[inline(always)]
     fn from_f64(v: f64) -> Self {
         v
     }
+
+    #[inline(always)]
+    fn algebraic_add(self, rhs: Self) -> Self {
+        f64::algebraic_add(self, rhs)
+    }
+
+    #[inline(always)]
+    fn algebraic_sub(self, rhs: Self) -> Self {
+        f64::algebraic_sub(self, rhs)
+    }
+
+    #[inline(always)]
+    fn algebraic_mul(self, rhs: Self) -> Self {
+        f64::algebraic_mul(self, rhs)
+    }
+
+    #[inline(always)]
+    fn kernel_mul_add(self, rhs: Self, addend: Self) -> Self {
+        f64::algebraic_add(f64::algebraic_mul(self, rhs), addend)
+    }
 }
+
+/// Low-level vector operations used by FFT butterfly kernels.
+///
+/// This is public only because it appears in the hidden `FftScalar` extension
+/// point. Downstream scalar implementations can use `ScalarBackend<T>`.
+#[doc(hidden)]
+pub trait SimdBackend<T: FftScalar> {
+    type Vector: Copy;
+    const LANES: usize;
+
+    unsafe fn load(ptr: *const T) -> Self::Vector;
+    unsafe fn store(ptr: *mut T, value: Self::Vector);
+    fn splat(value: T) -> Self::Vector;
+    fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector;
+    fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector;
+    fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector;
+    fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector;
+}
+
+/// One-lane backend used on unsupported architectures and by downstream
+/// `FftScalar` implementations that do not provide a vector backend.
+#[doc(hidden)]
+pub struct ScalarBackend<T>(core::marker::PhantomData<T>);
+
+impl<T: FftScalar> SimdBackend<T> for ScalarBackend<T> {
+    type Vector = [T; 1];
+    const LANES: usize = 1;
+
+    #[inline(always)]
+    unsafe fn load(ptr: *const T) -> Self::Vector {
+        // SAFETY: The caller guarantees one initialized scalar is available.
+        [unsafe { ptr.read() }]
+    }
+
+    #[inline(always)]
+    unsafe fn store(ptr: *mut T, value: Self::Vector) {
+        // SAFETY: The caller guarantees one writable scalar is available.
+        unsafe { ptr.write(value[0]) };
+    }
+
+    #[inline(always)]
+    fn splat(value: T) -> Self::Vector {
+        [value]
+    }
+
+    #[inline(always)]
+    fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+        [a[0] + b[0]]
+    }
+
+    #[inline(always)]
+    fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+        [a[0] - b[0]]
+    }
+
+    #[inline(always)]
+    fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+        [a[0] * b[0]]
+    }
+
+    #[inline(always)]
+    fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
+        [a[0].mul_add(b[0], c[0])]
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod simd_backend {
+    use super::SimdBackend;
+    use core::arch::aarch64::*;
+
+    pub struct F32;
+    pub struct F64;
+
+    impl SimdBackend<f32> for F32 {
+        type Vector = float32x4_t;
+        const LANES: usize = 4;
+
+        #[inline(always)]
+        unsafe fn load(ptr: *const f32) -> Self::Vector {
+            // SAFETY: The caller guarantees four initialized contiguous lanes.
+            unsafe { vld1q_f32(ptr) }
+        }
+
+        #[inline(always)]
+        unsafe fn store(ptr: *mut f32, value: Self::Vector) {
+            // SAFETY: The caller guarantees four writable contiguous lanes.
+            unsafe { vst1q_f32(ptr, value) };
+        }
+
+        #[inline(always)]
+        fn splat(value: f32) -> Self::Vector {
+            unsafe { vdupq_n_f32(value) }
+        }
+        #[inline(always)]
+        fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { vaddq_f32(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { vsubq_f32(a, b) }
+        }
+        #[inline(always)]
+        fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { vmulq_f32(a, b) }
+        }
+        #[inline(always)]
+        fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
+            unsafe { vfmaq_f32(c, a, b) }
+        }
+    }
+
+    impl SimdBackend<f64> for F64 {
+        type Vector = float64x2_t;
+        const LANES: usize = 2;
+
+        #[inline(always)]
+        unsafe fn load(ptr: *const f64) -> Self::Vector {
+            // SAFETY: The caller guarantees two initialized contiguous lanes.
+            unsafe { vld1q_f64(ptr) }
+        }
+
+        #[inline(always)]
+        unsafe fn store(ptr: *mut f64, value: Self::Vector) {
+            // SAFETY: The caller guarantees two writable contiguous lanes.
+            unsafe { vst1q_f64(ptr, value) };
+        }
+
+        #[inline(always)]
+        fn splat(value: f64) -> Self::Vector {
+            unsafe { vdupq_n_f64(value) }
+        }
+        #[inline(always)]
+        fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { vaddq_f64(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { vsubq_f64(a, b) }
+        }
+        #[inline(always)]
+        fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { vmulq_f64(a, b) }
+        }
+        #[inline(always)]
+        fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
+            unsafe { vfmaq_f64(c, a, b) }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod simd_backend {
+    use super::SimdBackend;
+    use core::arch::x86_64::*;
+
+    pub struct F32;
+    pub struct F64;
+
+    impl SimdBackend<f32> for F32 {
+        type Vector = __m128;
+        const LANES: usize = 4;
+
+        #[inline(always)]
+        unsafe fn load(ptr: *const f32) -> Self::Vector {
+            // SAFETY: SSE2 is guaranteed on x86_64 and the caller provides four lanes.
+            unsafe { _mm_loadu_ps(ptr) }
+        }
+
+        #[inline(always)]
+        unsafe fn store(ptr: *mut f32, value: Self::Vector) {
+            // SAFETY: The caller guarantees four writable contiguous lanes.
+            unsafe { _mm_storeu_ps(ptr, value) };
+        }
+
+        #[inline(always)]
+        fn splat(value: f32) -> Self::Vector {
+            _mm_set1_ps(value)
+        }
+        #[inline(always)]
+        fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            _mm_add_ps(a, b)
+        }
+        #[inline(always)]
+        fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            _mm_sub_ps(a, b)
+        }
+        #[inline(always)]
+        fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            _mm_mul_ps(a, b)
+        }
+        #[inline(always)]
+        fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
+            _mm_add_ps(_mm_mul_ps(a, b), c)
+        }
+    }
+
+    impl SimdBackend<f64> for F64 {
+        type Vector = __m128d;
+        const LANES: usize = 2;
+
+        #[inline(always)]
+        unsafe fn load(ptr: *const f64) -> Self::Vector {
+            // SAFETY: SSE2 is guaranteed on x86_64 and the caller provides two lanes.
+            unsafe { _mm_loadu_pd(ptr) }
+        }
+
+        #[inline(always)]
+        unsafe fn store(ptr: *mut f64, value: Self::Vector) {
+            // SAFETY: The caller guarantees two writable contiguous lanes.
+            unsafe { _mm_storeu_pd(ptr, value) };
+        }
+
+        #[inline(always)]
+        fn splat(value: f64) -> Self::Vector {
+            _mm_set1_pd(value)
+        }
+        #[inline(always)]
+        fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            _mm_add_pd(a, b)
+        }
+        #[inline(always)]
+        fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            _mm_sub_pd(a, b)
+        }
+        #[inline(always)]
+        fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            _mm_mul_pd(a, b)
+        }
+        #[inline(always)]
+        fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
+            _mm_add_pd(_mm_mul_pd(a, b), c)
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+type F32Backend = simd_backend::F32;
+#[cfg(target_arch = "aarch64")]
+type F64Backend = simd_backend::F64;
+#[cfg(target_arch = "x86_64")]
+type F32Backend = simd_backend::F32;
+#[cfg(target_arch = "x86_64")]
+type F64Backend = simd_backend::F64;
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+type F32Backend = ScalarBackend<f32>;
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+type F64Backend = ScalarBackend<f64>;
 
 /// Compile-time roots stored in the scalar type used by an FFT plan.
 #[doc(hidden)]
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
+
+    /// Real parts stored contiguously for vector twiddle loads.
+    const ROOT_RE: [Self; N] = {
+        let mut values = [Self::VALUES[0].re; N];
+        let mut i = 0;
+        while i < N {
+            values[i] = Self::VALUES[i].re;
+            i += 1;
+        }
+        values
+    };
+
+    /// Imaginary parts stored contiguously for vector twiddle loads.
+    const ROOT_IM: [Self; N] = {
+        let mut values = [Self::VALUES[0].im; N];
+        let mut i = 0;
+        while i < N {
+            values[i] = Self::VALUES[i].im;
+            i += 1;
+        }
+        values
+    };
 }
 
 macro_rules! impl_fft_roots {
@@ -102,8 +418,15 @@ fn from_f64_internal<T: FftScalar>(v: f64) -> T {
 
 #[inline(always)]
 fn scalar_twiddle<const N: usize, const INVERSE: bool, T: FftRoots<N>>(power: usize) -> Complex<T> {
-    let root = <T as FftRoots<N>>::VALUES[power % N];
-    Complex::new(root.re, if INVERSE { root.im } else { -root.im })
+    let index = power % N;
+    Complex::new(
+        <T as FftRoots<N>>::ROOT_RE[index],
+        if INVERSE {
+            <T as FftRoots<N>>::ROOT_IM[index]
+        } else {
+            -<T as FftRoots<N>>::ROOT_IM[index]
+        },
+    )
 }
 
 // Roots are computed at compile time. The direction only changes their sign.
@@ -123,12 +446,324 @@ impl<const N: usize> Roots<N> {
     };
 }
 
+const fn bluestein_len(n: usize) -> usize {
+    let target = 2 * n - 1;
+    let mut len = 1;
+    while len < target {
+        len *= 2;
+    }
+    len
+}
+
+const fn prefer_bluestein(n: usize) -> bool {
+    let conv_len = bluestein_len(n);
+    let mut log2_len = 0;
+    let mut len = 1;
+    while len < conv_len {
+        len *= 2;
+        log2_len += 1;
+    }
+    n * n > 5 * conv_len * log2_len
+}
+
+// Large prime transforms use a convolution of the next power-of-two length.
+// The buffers have fixed capacity; the active length and all chirp/kernel data
+// are specialized for N.
+struct Bluestein<const N: usize, const INVERSE: bool>;
+
+impl<const N: usize, const INVERSE: bool> Bluestein<N, INVERSE> {
+    const CONV_LEN: usize = bluestein_len(N);
+
+    const CHIRP: [Complex<f64>; MAX_LEN] = {
+        let mut values = [Complex::new(0.0, 0.0); MAX_LEN];
+        let mut i = 0;
+        while i < N {
+            let phase = (i * i) % (2 * N);
+            let angle = core::f64::consts::PI * phase as f64 / N as f64;
+            let sign = if INVERSE { 1.0 } else { -1.0 };
+            values[i] = Complex::new(trig_const::cos(angle), sign * trig_const::sin(angle));
+            i += 1;
+        }
+        values
+    };
+
+    const ROOTS: [Complex<f64>; MAX_CONV_LEN / 2] = {
+        let mut values = [Complex::new(0.0, 0.0); MAX_CONV_LEN / 2];
+        let mut i = 0;
+        while i < Self::CONV_LEN / 2 {
+            let angle = core::f64::consts::TAU * i as f64 / Self::CONV_LEN as f64;
+            values[i] = Complex::new(trig_const::cos(angle), -trig_const::sin(angle));
+            i += 1;
+        }
+        values
+    };
+
+    const KERNEL_FFT: [Complex<f64>; MAX_CONV_LEN] = {
+        let mut values = [Complex::new(0.0, 0.0); MAX_CONV_LEN];
+        let mut i = 0;
+        while i < N {
+            let chirp = Self::CHIRP[i];
+            let kernel = Complex::new(chirp.re, -chirp.im);
+            values[i] = kernel;
+            if i != 0 {
+                values[Self::CONV_LEN - i] = kernel;
+            }
+            i += 1;
+        }
+
+        let mut i = 1;
+        let mut j = 0;
+        while i < Self::CONV_LEN {
+            let mut bit = Self::CONV_LEN >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j ^= bit;
+            if i < j {
+                let temp = values[i];
+                values[i] = values[j];
+                values[j] = temp;
+            }
+            i += 1;
+        }
+
+        let mut len = 2;
+        while len <= Self::CONV_LEN {
+            let half = len / 2;
+            let mut base = 0;
+            while base < Self::CONV_LEN {
+                let mut q = 0;
+                while q < half {
+                    let angle = core::f64::consts::TAU * q as f64 / len as f64;
+                    let wr = trig_const::cos(angle);
+                    let wi = -trig_const::sin(angle);
+                    let a = values[base + q];
+                    let b = values[base + q + half];
+                    let tr = b.re * wr - b.im * wi;
+                    let ti = b.re * wi + b.im * wr;
+                    values[base + q] = Complex::new(a.re + tr, a.im + ti);
+                    values[base + q + half] = Complex::new(a.re - tr, a.im - ti);
+                    q += 1;
+                }
+                base += len;
+            }
+            len *= 2;
+        }
+        values
+    };
+
+    #[inline]
+    fn split<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
+        let zero = T::zero();
+        let mut re = [zero; MAX_CONV_LEN];
+        let mut im = [zero; MAX_CONV_LEN];
+        let mut i = 0;
+        while i < N {
+            let chirp = Self::CHIRP[i];
+            let wr = from_f64_internal::<T>(chirp.re);
+            let wi = from_f64_internal::<T>(chirp.im);
+            re[i] = input.re[i].mul_add(wr, -input.im[i] * wi);
+            im[i] = input.im[i].mul_add(wr, input.re[i] * wi);
+            i += 1;
+        }
+
+        Self::fft_work::<T, T::Simd, false>(&mut re, &mut im);
+        i = 0;
+        while i < Self::CONV_LEN {
+            let kernel = Self::KERNEL_FFT[i];
+            let wr = from_f64_internal::<T>(kernel.re);
+            let wi = from_f64_internal::<T>(kernel.im);
+            let ar = re[i];
+            let ai = im[i];
+            re[i] = ar.mul_add(wr, -ai * wi);
+            im[i] = ai.mul_add(wr, ar * wi);
+            i += 1;
+        }
+        Self::fft_work::<T, T::Simd, true>(&mut re, &mut im);
+
+        let scale = T::one() / from_f64_internal::<T>(Self::CONV_LEN as f64);
+        let mut output = Split {
+            re: [zero; N],
+            im: [zero; N],
+        };
+        i = 0;
+        while i < N {
+            let chirp = Self::CHIRP[i];
+            let wr = from_f64_internal::<T>(chirp.re);
+            let wi = from_f64_internal::<T>(chirp.im);
+            let ar = re[i] * scale;
+            let ai = im[i] * scale;
+            output.re[i] = ar.mul_add(wr, -ai * wi);
+            output.im[i] = ai.mul_add(wr, ar * wi);
+            i += 1;
+        }
+        output
+    }
+
+    #[inline]
+    fn fft_work<T: FftScalar, B: SimdBackend<T>, const DIR_INVERSE: bool>(
+        re: &mut [T; MAX_CONV_LEN],
+        im: &mut [T; MAX_CONV_LEN],
+    ) {
+        let len = Self::CONV_LEN;
+        let mut i = 1;
+        let mut j = 0;
+        while i < len {
+            let mut bit = len >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j ^= bit;
+            if i < j {
+                re.swap(i, j);
+                im.swap(i, j);
+            }
+            i += 1;
+        }
+
+        let lanes = B::LANES;
+        let zero = B::splat(T::zero());
+        let mut stage_len = 2;
+        while stage_len <= len {
+            let half = stage_len / 2;
+            let root_scale = len / stage_len;
+            let mut base = 0;
+            while base < len {
+                let mut q = 0;
+                while q + lanes <= half {
+                    let mut tw_re = [T::zero(); MAX_SIMD_LANES];
+                    let mut tw_im = [T::zero(); MAX_SIMD_LANES];
+                    let mut lane = 0;
+                    while lane < lanes {
+                        let root = Self::ROOTS[(q + lane) * root_scale];
+                        tw_re[lane] = from_f64_internal::<T>(root.re);
+                        tw_im[lane] = from_f64_internal::<T>(root.im);
+                        lane += 1;
+                    }
+                    // SAFETY: the loop initialized every active lane.
+                    let (wr, raw_wi) =
+                        unsafe { (B::load(tw_re.as_ptr()), B::load(tw_im.as_ptr())) };
+                    let wi = if DIR_INVERSE {
+                        B::sub(zero, raw_wi)
+                    } else {
+                        raw_wi
+                    };
+                    let a = base + q;
+                    let b = a + half;
+                    // SAFETY: q + lanes <= half keeps both rows in this stage.
+                    unsafe {
+                        let ar = B::load(re.as_ptr().add(a));
+                        let ai = B::load(im.as_ptr().add(a));
+                        let br = B::load(re.as_ptr().add(b));
+                        let bi = B::load(im.as_ptr().add(b));
+                        let tr = B::mul_add(br, wr, B::mul(bi, B::sub(zero, wi)));
+                        let ti = B::mul_add(bi, wr, B::mul(br, wi));
+                        B::store(re.as_mut_ptr().add(a), B::add(ar, tr));
+                        B::store(im.as_mut_ptr().add(a), B::add(ai, ti));
+                        B::store(re.as_mut_ptr().add(b), B::sub(ar, tr));
+                        B::store(im.as_mut_ptr().add(b), B::sub(ai, ti));
+                    }
+                    q += lanes;
+                }
+                while q < half {
+                    let root = Self::ROOTS[q * root_scale];
+                    let wr = from_f64_internal::<T>(root.re);
+                    let raw_wi = from_f64_internal::<T>(root.im);
+                    let wi = if DIR_INVERSE { -raw_wi } else { raw_wi };
+                    let a = base + q;
+                    let b = a + half;
+                    let tr = re[b].mul_add(wr, -im[b] * wi);
+                    let ti = im[b].mul_add(wr, re[b] * wi);
+                    let ar = re[a];
+                    let ai = im[a];
+                    re[a] = ar + tr;
+                    im[a] = ai + ti;
+                    re[b] = ar - tr;
+                    im[b] = ai - ti;
+                    q += 1;
+                }
+                base += stage_len;
+            }
+            stage_len *= 2;
+        }
+    }
+}
+
 // Cooley-Tukey plan: factorization parameters and twiddles are compile-time
 // data; the associated kernels operate directly from that plan.
 #[derive(Copy, Clone)]
 struct Split<T: Copy, const N: usize> {
     re: [T; N],
     im: [T; N],
+}
+
+/// Work storage for Cooley-Tukey stages. A stage writes every element in its
+/// output range before a later stage reads that range, so scratch arrays do
+/// not need to be initialized up front.
+struct CooleyBuffer<T: Copy, const N: usize> {
+    re: [MaybeUninit<T>; N],
+    im: [MaybeUninit<T>; N],
+}
+
+impl<T: Copy, const N: usize> CooleyBuffer<T, N> {
+    #[inline(always)]
+    fn uninit() -> Self {
+        Self {
+            re: [const { MaybeUninit::uninit() }; N],
+            im: [const { MaybeUninit::uninit() }; N],
+        }
+    }
+
+    #[inline(always)]
+    fn from_split(input: Split<T, N>) -> Self {
+        let Split { re, im } = input;
+        Self {
+            // SAFETY: `MaybeUninit<T>` has the same layout as `T`; moving
+            // initialized arrays into the scratch representation preserves
+            // every element without copying.
+            re: unsafe { core::ptr::read((&re as *const [T; N]).cast::<[MaybeUninit<T>; N]>()) },
+            // SAFETY: Same layout guarantee as the real component array.
+            im: unsafe { core::ptr::read((&im as *const [T; N]).cast::<[MaybeUninit<T>; N]>()) },
+        }
+    }
+
+    #[inline(always)]
+    fn read_re(&self, index: usize) -> T {
+        // SAFETY: Cooley stages only read indices inside ranges previously
+        // written by a base stage or by a completed child stage.
+        unsafe { self.re[index].assume_init_read() }
+    }
+
+    #[inline(always)]
+    fn read_im(&self, index: usize) -> T {
+        // SAFETY: Cooley stages only read indices inside ranges previously
+        // written by a base stage or by a completed child stage.
+        unsafe { self.im[index].assume_init_read() }
+    }
+
+    #[inline(always)]
+    fn write_re(&mut self, index: usize, value: T) {
+        self.re[index].write(value);
+    }
+
+    #[inline(always)]
+    fn write_im(&mut self, index: usize, value: T) {
+        self.im[index].write(value);
+    }
+
+    #[inline(always)]
+    fn into_split(self) -> Split<T, N> {
+        let CooleyBuffer { re, im } = self;
+        Split {
+            // SAFETY: The top-level Cooley stage fills every output element
+            // before returning, and MaybeUninit<T> has the same layout as T.
+            re: unsafe { core::ptr::read((&re as *const [MaybeUninit<T>; N]).cast::<[T; N]>()) },
+            // SAFETY: Same initialization and layout guarantees as above.
+            im: unsafe { core::ptr::read((&im as *const [MaybeUninit<T>; N]).cast::<[T; N]>()) },
+        }
+    }
 }
 
 impl<T: Float + Copy, const N: usize> Split<T, N> {
@@ -180,6 +815,15 @@ const fn has_radix3_square(n: usize) -> bool {
     factors.len == 2 && factors.factors[0] == 3 && factors.factors[1] == 3
 }
 
+const fn has_radix9_square(n: usize) -> bool {
+    let factors = factorize(n);
+    factors.len == 4
+        && factors.factors[0] == 3
+        && factors.factors[1] == 3
+        && factors.factors[2] == 3
+        && factors.factors[3] == 3
+}
+
 const fn has_radix3_power_of_two(n: usize) -> bool {
     if n < 6 || n % 3 != 0 {
         return false;
@@ -206,7 +850,9 @@ const fn prefer_direct_odd<const N: usize>() -> bool {
 enum Algorithm {
     Identity,
     Radix2,
+    Bluestein,
     Radix3Square,
+    Radix9Square,
     Radix3PowerOfTwo,
     OddButterfly,
     Composite,
@@ -221,8 +867,12 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         Algorithm::Identity
     } else if N.is_power_of_two() {
         Algorithm::Radix2
+    } else if N % 2 == 1 && is_prime(N) && prefer_bluestein(N) {
+        Algorithm::Bluestein
     } else if has_radix3_square(N) && !prefer_direct_odd::<N>() {
         Algorithm::Radix3Square
+    } else if has_radix9_square(N) {
+        Algorithm::Radix9Square
     } else if has_radix3_power_of_two(N) {
         Algorithm::Radix3PowerOfTwo
     } else if N % 2 == 1 && (is_prime(N) || prefer_direct_odd::<N>()) {
@@ -236,7 +886,9 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         match Self::ALGORITHM {
             Algorithm::Identity => input,
             Algorithm::Radix2 => Radix2Butterfly::<N, INVERSE>::split(input),
+            Algorithm::Bluestein => Bluestein::<N, INVERSE>::split(input),
             Algorithm::Radix3Square => Radix3Square::<N, INVERSE>::split(input),
+            Algorithm::Radix9Square => Radix9Square::<T, N, INVERSE>::split(input),
             Algorithm::Radix3PowerOfTwo => Radix3PowerOfTwo::<N, INVERSE>::split(input),
             Algorithm::OddButterfly => OddButterfly::<N>::split::<INVERSE, T>(input),
             Algorithm::Composite => CooleyTukey::<N, INVERSE>::split(input),
@@ -256,29 +908,85 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 
 struct Radix2Butterfly<const N: usize, const INVERSE: bool>;
 
+// Fixed-capacity, stage-specific twiddles in the order consumed by SIMD lanes.
+// The active stage length is const, so the strided root gather is performed
+// while evaluating these constants rather than inside every butterfly batch.
+struct StageTwiddles<T, const N: usize, const LEN: usize>(core::marker::PhantomData<T>);
+
+impl<T: FftRoots<N>, const N: usize, const LEN: usize> StageTwiddles<T, N, LEN> {
+    const TW1_RE: [T; MAX_ODD_HALF] = {
+        let mut values = [<T as FftRoots<N>>::ROOT_RE[0]; MAX_ODD_HALF];
+        let root_scale = N / LEN;
+        let mut q = 0;
+        while q < LEN / 2 && q < MAX_ODD_HALF {
+            values[q] = <T as FftRoots<N>>::ROOT_RE[(q * root_scale) % N];
+            q += 1;
+        }
+        values
+    };
+
+    const TW1_IM: [T; MAX_ODD_HALF] = {
+        let mut values = [<T as FftRoots<N>>::ROOT_IM[0]; MAX_ODD_HALF];
+        let root_scale = N / LEN;
+        let mut q = 0;
+        while q < LEN / 2 && q < MAX_ODD_HALF {
+            values[q] = <T as FftRoots<N>>::ROOT_IM[(q * root_scale) % N];
+            q += 1;
+        }
+        values
+    };
+
+    const TW2_RE: [T; MAX_ODD_HALF] = {
+        let mut values = [<T as FftRoots<N>>::ROOT_RE[0]; MAX_ODD_HALF];
+        let root_scale = N / LEN;
+        let mut q = 0;
+        while q < LEN / 4 && q < MAX_ODD_HALF {
+            values[q] = <T as FftRoots<N>>::ROOT_RE[(2 * q * root_scale) % N];
+            q += 1;
+        }
+        values
+    };
+
+    const TW2_IM: [T; MAX_ODD_HALF] = {
+        let mut values = [<T as FftRoots<N>>::ROOT_IM[0]; MAX_ODD_HALF];
+        let root_scale = N / LEN;
+        let mut q = 0;
+        while q < LEN / 4 && q < MAX_ODD_HALF {
+            values[q] = <T as FftRoots<N>>::ROOT_IM[(2 * q * root_scale) % N];
+            q += 1;
+        }
+        values
+    };
+
+    const TW3_RE: [T; MAX_ODD_HALF] = {
+        let mut values = [<T as FftRoots<N>>::ROOT_RE[0]; MAX_ODD_HALF];
+        let root_scale = N / LEN;
+        let mut q = 0;
+        while q < LEN / 4 && q < MAX_ODD_HALF {
+            values[q] = <T as FftRoots<N>>::ROOT_RE[(3 * q * root_scale) % N];
+            q += 1;
+        }
+        values
+    };
+
+    const TW3_IM: [T; MAX_ODD_HALF] = {
+        let mut values = [<T as FftRoots<N>>::ROOT_IM[0]; MAX_ODD_HALF];
+        let root_scale = N / LEN;
+        let mut q = 0;
+        while q < LEN / 4 && q < MAX_ODD_HALF {
+            values[q] = <T as FftRoots<N>>::ROOT_IM[(3 * q * root_scale) % N];
+            q += 1;
+        }
+        values
+    };
+}
+
 macro_rules! radix2_stage {
     ($output:ident, $len:expr) => {
         if N >= $len {
-            let half = $len / 2;
             let mut base = 0;
             while base < N {
-                let mut j = 0;
-                while j < half {
-                    let a = base + j;
-                    let b = a + half;
-                    let tw = scalar_twiddle::<N, INVERSE, T>(j * (N / $len));
-                    let wr = tw.re;
-                    let wi = tw.im;
-                    let tr = $output.re[b].mul_add(wr, -$output.im[b] * wi);
-                    let ti = $output.im[b].mul_add(wr, $output.re[b] * wi);
-                    let ar = $output.re[a];
-                    let ai = $output.im[a];
-                    $output.re[a] = ar + tr;
-                    $output.im[a] = ai + ti;
-                    $output.re[b] = ar - tr;
-                    $output.im[b] = ai - ti;
-                    j += 1;
-                }
+                Self::stage::<T, T::Simd, $len>(&mut $output, base);
                 base += $len;
             }
         }
@@ -286,7 +994,7 @@ macro_rules! radix2_stage {
 }
 
 macro_rules! radix4_butterfly {
-    ($output:ident, $base:ident, $len:literal, $j:literal) => {
+    ($output:ident, $base:ident, $len:literal, $j:expr) => {
         if $j < $len / 4 {
             let i0 = $base + $j;
             let i1 = i0 + $len / 4;
@@ -333,10 +1041,16 @@ macro_rules! radix4_stage {
         if N >= $len {
             let mut base = 0;
             while base < N {
-                radix4_butterfly!($output, base, $len, 0);
-                radix4_butterfly!($output, base, $len, 1);
-                radix4_butterfly!($output, base, $len, 2);
-                radix4_butterfly!($output, base, $len, 3);
+                let lanes = <T as FftScalar>::Simd::LANES;
+                let mut q = 0;
+                while q + lanes <= $len / 4 {
+                    Self::stage4::<T, T::Simd, $len>(&mut $output, base, q);
+                    q += lanes;
+                }
+                while q < $len / 4 {
+                    radix4_butterfly!($output, base, $len, q);
+                    q += 1;
+                }
                 base += $len;
             }
         }
@@ -352,34 +1066,19 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
         bits
     };
 
-    const BIT_REVERSED: [usize; N] = {
-        let mut indices = [0; N];
-        let mut i = 0;
-        while i < N {
-            let mut source = i;
-            let mut reversed = 0;
-            let mut bit = 0;
-            while bit < Self::BITS {
-                reversed = (reversed << 1) | (source & 1);
-                source >>= 1;
-                bit += 1;
-            }
-            indices[i] = reversed;
-            i += 1;
-        }
-        indices
-    };
-
     const DIGIT_REVERSED: [usize; N] = {
         let bits = Self::BITS;
         let mut widths = [0; MAX_FACTORS];
         let mut groups = 0;
-        while groups < bits / 2 {
-            widths[groups] = 2;
-            groups += 1;
-        }
-        if bits % 2 == 1 {
-            widths[groups] = 1;
+        let mut remaining = bits;
+        while remaining > 0 {
+            if groups < 2 && remaining >= 2 {
+                widths[groups] = 2;
+                remaining -= 2;
+            } else {
+                widths[groups] = 1;
+                remaining -= 1;
+            }
             groups += 1;
         }
 
@@ -412,6 +1111,154 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
         indices
     };
 
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn stage4<T: FftRoots<N>, B: SimdBackend<T>, const LEN: usize>(
+        output: &mut Split<T, N>,
+        base: usize,
+        q: usize,
+    ) {
+        let quarter = LEN / 4;
+        let zero = B::splat(T::zero());
+        // SAFETY: q + lanes <= LEN / 4 and each stage table has at least
+        // LEN / 4 initialized entries.
+        let (w1r, raw_w1i, w2r, raw_w2i, w3r, raw_w3i) = unsafe {
+            (
+                B::load(StageTwiddles::<T, N, LEN>::TW1_RE.as_ptr().add(q)),
+                B::load(StageTwiddles::<T, N, LEN>::TW1_IM.as_ptr().add(q)),
+                B::load(StageTwiddles::<T, N, LEN>::TW2_RE.as_ptr().add(q)),
+                B::load(StageTwiddles::<T, N, LEN>::TW2_IM.as_ptr().add(q)),
+                B::load(StageTwiddles::<T, N, LEN>::TW3_RE.as_ptr().add(q)),
+                B::load(StageTwiddles::<T, N, LEN>::TW3_IM.as_ptr().add(q)),
+            )
+        };
+        let (w1i, w2i, w3i) = if INVERSE {
+            (raw_w1i, raw_w2i, raw_w3i)
+        } else {
+            (
+                B::sub(zero, raw_w1i),
+                B::sub(zero, raw_w2i),
+                B::sub(zero, raw_w3i),
+            )
+        };
+
+        let re = output.re.as_mut_ptr();
+        let im = output.im.as_mut_ptr();
+        let i0 = base + q;
+        let i1 = i0 + quarter;
+        let i2 = i1 + quarter;
+        let i3 = i2 + quarter;
+        // SAFETY: q + lanes <= quarter keeps all four vectors within the stage.
+        unsafe {
+            let x0r = B::load(re.add(i0));
+            let x0i = B::load(im.add(i0));
+            let x1r = B::mul_add(
+                B::load(re.add(i1)),
+                w1r,
+                B::mul(B::load(im.add(i1)), B::sub(zero, w1i)),
+            );
+            let x1i = B::mul_add(B::load(im.add(i1)), w1r, B::mul(B::load(re.add(i1)), w1i));
+            let x2r = B::mul_add(
+                B::load(re.add(i2)),
+                w2r,
+                B::mul(B::load(im.add(i2)), B::sub(zero, w2i)),
+            );
+            let x2i = B::mul_add(B::load(im.add(i2)), w2r, B::mul(B::load(re.add(i2)), w2i));
+            let x3r = B::mul_add(
+                B::load(re.add(i3)),
+                w3r,
+                B::mul(B::load(im.add(i3)), B::sub(zero, w3i)),
+            );
+            let x3i = B::mul_add(B::load(im.add(i3)), w3r, B::mul(B::load(re.add(i3)), w3i));
+
+            let e0r = B::add(x0r, x2r);
+            let e0i = B::add(x0i, x2i);
+            let e1r = B::sub(x0r, x2r);
+            let e1i = B::sub(x0i, x2i);
+            let s1r = B::add(x1r, x3r);
+            let s1i = B::add(x1i, x3i);
+            let d1r = B::sub(x1r, x3r);
+            let d1i = B::sub(x1i, x3i);
+            let (o1r, o1i) = if INVERSE {
+                (B::sub(zero, d1i), d1r)
+            } else {
+                (d1i, B::sub(zero, d1r))
+            };
+
+            B::store(re.add(i0), B::add(e0r, s1r));
+            B::store(im.add(i0), B::add(e0i, s1i));
+            B::store(re.add(i1), B::add(e1r, o1r));
+            B::store(im.add(i1), B::add(e1i, o1i));
+            B::store(re.add(i2), B::sub(e0r, s1r));
+            B::store(im.add(i2), B::sub(e0i, s1i));
+            B::store(re.add(i3), B::sub(e1r, o1r));
+            B::store(im.add(i3), B::sub(e1i, o1i));
+        }
+    }
+
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn stage<T: FftRoots<N>, B: SimdBackend<T>, const LEN: usize>(
+        output: &mut Split<T, N>,
+        base: usize,
+    ) {
+        let half = LEN / 2;
+        let root_scale = N / LEN;
+        let lanes = B::LANES;
+        let mut j = 0;
+        while j + lanes <= half {
+            let zero = B::splat(T::zero());
+            // SAFETY: j + lanes <= half and the twiddle table initializes
+            // LEN / 2 values for this radix-2 stage.
+            let (wr, raw_wi) = unsafe {
+                (
+                    B::load(StageTwiddles::<T, N, LEN>::TW1_RE.as_ptr().add(j)),
+                    B::load(StageTwiddles::<T, N, LEN>::TW1_IM.as_ptr().add(j)),
+                )
+            };
+            let wi = if INVERSE {
+                raw_wi
+            } else {
+                B::sub(zero, raw_wi)
+            };
+            let a = base + j;
+            let b = a + half;
+            let re = output.re.as_mut_ptr();
+            let im = output.im.as_mut_ptr();
+
+            // SAFETY: j + lanes <= half keeps both halves inside this stage's
+            // block; both source halves and destination ranges are initialized.
+            unsafe {
+                let ar = B::load(re.add(a));
+                let ai = B::load(im.add(a));
+                let br = B::load(re.add(b));
+                let bi = B::load(im.add(b));
+                let tr = B::mul_add(br, wr, B::mul(bi, B::sub(zero, wi)));
+                let ti = B::mul_add(bi, wr, B::mul(br, wi));
+                B::store(re.add(a), B::add(ar, tr));
+                B::store(im.add(a), B::add(ai, ti));
+                B::store(re.add(b), B::sub(ar, tr));
+                B::store(im.add(b), B::sub(ai, ti));
+            }
+            j += lanes;
+        }
+
+        while j < half {
+            let a = base + j;
+            let b = a + half;
+            let tw = scalar_twiddle::<N, INVERSE, T>(j * root_scale);
+            let tr = output.re[b].mul_add(tw.re, -output.im[b] * tw.im);
+            let ti = output.im[b].mul_add(tw.re, output.re[b] * tw.im);
+            let ar = output.re[a];
+            let ai = output.im[a];
+            output.re[a] = ar + tr;
+            output.im[a] = ai + ti;
+            output.re[b] = ar - tr;
+            output.im[b] = ai - ti;
+            j += 1;
+        }
+    }
+
     #[inline(always)]
     fn split<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
         let zero = T::zero();
@@ -421,11 +1268,7 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
         };
         let mut i = 0;
         while i < N {
-            let source = if Self::BITS <= 3 {
-                Self::DIGIT_REVERSED[i]
-            } else {
-                Self::BIT_REVERSED[i]
-            };
+            let source = Self::DIGIT_REVERSED[i];
             output.re[i] = input.re[source];
             output.im[i] = input.im[source];
             i += 1;
@@ -441,13 +1284,12 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
                 radix2_stage!(output, N);
             }
         } else {
-            radix2_stage!(output, 2);
-            radix2_stage!(output, 4);
-            radix2_stage!(output, 8);
-            radix2_stage!(output, 16);
+            radix4_stage!(output, 4);
+            radix4_stage!(output, 16);
             radix2_stage!(output, 32);
             radix2_stage!(output, 64);
             radix2_stage!(output, 128);
+            radix2_stage!(output, 256);
         }
         output
     }
@@ -755,6 +1597,255 @@ impl<const N: usize, const INVERSE: bool> Radix3Square<N, INVERSE> {
     }
 }
 
+// Six-step 9x9 decomposition. Each radix-9 pass transforms nine independent
+// rows at once, so the SIMD lanes span rows even when each individual 9-point
+// transform has no long inner dimension.
+struct Radix9Square<T, const N: usize, const INVERSE: bool>(core::marker::PhantomData<T>);
+
+#[derive(Copy, Clone)]
+struct ComplexVector<V: Copy> {
+    re: V,
+    im: V,
+}
+
+// A const-data 9-point kernel: the three nontrivial twiddles are fixed at
+// compile time, while its generic backend runs the same butterfly on SIMD
+// batches or scalar tails.
+struct Butterfly9<T, const N: usize, const INVERSE: bool>(core::marker::PhantomData<T>);
+
+impl<T: FftRoots<N>, const N: usize, const INVERSE: bool> Butterfly9<T, N, INVERSE> {
+    const TWIDDLE_RE: [T; 3] = [
+        <T as FftRoots<N>>::ROOT_RE[N / 9],
+        <T as FftRoots<N>>::ROOT_RE[2 * N / 9],
+        <T as FftRoots<N>>::ROOT_RE[4 * N / 9],
+    ];
+    const TWIDDLE_IM: [T; 3] = [
+        <T as FftRoots<N>>::ROOT_IM[N / 9],
+        <T as FftRoots<N>>::ROOT_IM[2 * N / 9],
+        <T as FftRoots<N>>::ROOT_IM[4 * N / 9],
+    ];
+
+    #[inline(always)]
+    fn radix3<B: SimdBackend<T>>(
+        x0: ComplexVector<B::Vector>,
+        x1: ComplexVector<B::Vector>,
+        x2: ComplexVector<B::Vector>,
+    ) -> [ComplexVector<B::Vector>; 3] {
+        let zero = B::splat(T::zero());
+        let sum_re = B::add(x1.re, x2.re);
+        let sum_im = B::add(x1.im, x2.im);
+        let difference_re = B::sub(x1.re, x2.re);
+        let difference_im = B::sub(x1.im, x2.im);
+        let half = B::splat(T::HALF);
+        let even_re = B::mul_add(B::sub(zero, sum_re), half, x0.re);
+        let even_im = B::mul_add(B::sub(zero, sum_im), half, x0.im);
+        let direction = if INVERSE { -T::one() } else { T::one() };
+        let scale = B::splat(T::SQRT3_OVER_2 * direction);
+        let odd_re = B::mul(difference_im, scale);
+        let odd_im = B::mul(B::sub(zero, difference_re), scale);
+        [
+            ComplexVector {
+                re: B::add(x0.re, sum_re),
+                im: B::add(x0.im, sum_im),
+            },
+            ComplexVector {
+                re: B::add(even_re, odd_re),
+                im: B::add(even_im, odd_im),
+            },
+            ComplexVector {
+                re: B::sub(even_re, odd_re),
+                im: B::sub(even_im, odd_im),
+            },
+        ]
+    }
+
+    #[inline(always)]
+    fn multiply<B: SimdBackend<T>>(
+        value: ComplexVector<B::Vector>,
+        twiddle: usize,
+    ) -> ComplexVector<B::Vector> {
+        let zero = B::splat(T::zero());
+        let wr = B::splat(Self::TWIDDLE_RE[twiddle]);
+        let raw_wi = Self::TWIDDLE_IM[twiddle];
+        let wi = B::splat(if INVERSE { raw_wi } else { -raw_wi });
+        ComplexVector {
+            re: B::mul_add(value.re, wr, B::mul(value.im, B::sub(zero, wi))),
+            im: B::mul_add(value.im, wr, B::mul(value.re, wi)),
+        }
+    }
+
+    #[inline(always)]
+    fn apply<B: SimdBackend<T>>(
+        values: [ComplexVector<B::Vector>; 9],
+    ) -> [ComplexVector<B::Vector>; 9] {
+        let mid0 = Self::radix3::<B>(values[0], values[3], values[6]);
+        let mut mid1 = Self::radix3::<B>(values[1], values[4], values[7]);
+        let mut mid2 = Self::radix3::<B>(values[2], values[5], values[8]);
+
+        mid1[1] = Self::multiply::<B>(mid1[1], 0);
+        mid1[2] = Self::multiply::<B>(mid1[2], 1);
+        mid2[1] = Self::multiply::<B>(mid2[1], 1);
+        mid2[2] = Self::multiply::<B>(mid2[2], 2);
+
+        let row0 = Self::radix3::<B>(mid0[0], mid1[0], mid2[0]);
+        let row1 = Self::radix3::<B>(mid0[1], mid1[1], mid2[1]);
+        let row2 = Self::radix3::<B>(mid0[2], mid1[2], mid2[2]);
+
+        [
+            row0[0], row1[0], row2[0], row0[1], row1[1], row2[1], row0[2], row1[2], row2[2],
+        ]
+    }
+}
+
+impl<T: FftRoots<N>, const N: usize, const INVERSE: bool> Radix9Square<T, N, INVERSE> {
+    const TWIDDLE_RE: [T; 81] = {
+        let mut values = [<T as FftRoots<N>>::ROOT_RE[0]; 81];
+        let mut row = 0;
+        while row < 9 {
+            let mut column = 0;
+            while column < 9 {
+                let exponent = (row * column) % N;
+                values[row * 9 + column] = <T as FftRoots<N>>::ROOT_RE[exponent];
+                column += 1;
+            }
+            row += 1;
+        }
+        values
+    };
+
+    const TWIDDLE_IM: [T; 81] = {
+        let mut values = [<T as FftRoots<N>>::ROOT_IM[0]; 81];
+        let mut row = 0;
+        while row < 9 {
+            let mut column = 0;
+            while column < 9 {
+                let exponent = (row * column) % N;
+                values[row * 9 + column] = <T as FftRoots<N>>::ROOT_IM[exponent];
+                column += 1;
+            }
+            row += 1;
+        }
+        values
+    };
+
+    #[inline(always)]
+    fn split(input: Split<T, N>) -> Split<T, N> {
+        let input = CooleyBuffer::from_split(input);
+        let mut first_pass = CooleyBuffer::uninit();
+
+        // The input is row-major as nine rows of nine values. For each column,
+        // run a 9-point transform down the rows, batching adjacent columns in
+        // SIMD lanes. root_scale = 0 omits the between-pass twiddle here.
+        Self::combine_pass::<T::Simd>(&input, &mut first_pass);
+
+        let mut second_pass = CooleyBuffer::uninit();
+        let mut row = 0;
+        while row < 9 {
+            let mut column = 0;
+            while column < 9 {
+                let source = column * 9 + row;
+                let destination = row * 9 + column;
+                let twiddle_index = destination;
+                let twiddle_re = Self::TWIDDLE_RE[twiddle_index];
+                let raw_twiddle_im = Self::TWIDDLE_IM[twiddle_index];
+                let twiddle_im = if INVERSE {
+                    raw_twiddle_im
+                } else {
+                    -raw_twiddle_im
+                };
+                let value_re = first_pass.read_re(source);
+                let value_im = first_pass.read_im(source);
+                second_pass.write_re(
+                    destination,
+                    value_re.mul_add(twiddle_re, -value_im * twiddle_im),
+                );
+                second_pass.write_im(
+                    destination,
+                    value_im.mul_add(twiddle_re, value_re * twiddle_im),
+                );
+                column += 1;
+            }
+            row += 1;
+        }
+
+        let mut output = CooleyBuffer::uninit();
+        // The transpose above makes each second-dimension 9-point FFT a row
+        // batch too. The resulting [frequency_row][frequency_column] order is
+        // the natural one-dimensional FFT order.
+        Self::combine_pass::<T::Simd>(&second_pass, &mut output);
+        output.into_split()
+    }
+
+    #[inline(always)]
+    fn combine_pass<B: SimdBackend<T>>(
+        input: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
+    ) {
+        let lanes = B::LANES;
+        let input_re = input.re.as_ptr().cast::<T>();
+        let input_im = input.im.as_ptr().cast::<T>();
+        let output_re = output.re.as_mut_ptr().cast::<T>();
+        let output_im = output.im.as_mut_ptr().cast::<T>();
+        let zero = B::splat(T::zero());
+        let mut q = 0;
+        while q + lanes <= 9 {
+            let mut values = [ComplexVector { re: zero, im: zero }; 9];
+            let mut branch = 0;
+            while branch < 9 {
+                let index = branch * 9 + q;
+                // SAFETY: q + lanes <= 9, so this branch has a complete
+                // contiguous SIMD batch of initialized input values.
+                unsafe {
+                    values[branch] = ComplexVector {
+                        re: B::load(input_re.add(index)),
+                        im: B::load(input_im.add(index)),
+                    };
+                }
+                branch += 1;
+            }
+
+            let transformed = Butterfly9::<T, N, INVERSE>::apply::<B>(values);
+            branch = 0;
+            while branch < 9 {
+                let index = branch * 9 + q;
+                // SAFETY: each output branch reserves q..q+lanes slots and
+                // distinct branches occupy disjoint ranges.
+                unsafe {
+                    B::store(output_re.add(index), transformed[branch].re);
+                    B::store(output_im.add(index), transformed[branch].im);
+                }
+                branch += 1;
+            }
+            q += lanes;
+        }
+
+        while q < 9 {
+            let mut values = [ComplexVector {
+                re: [T::zero(); 1],
+                im: [T::zero(); 1],
+            }; 9];
+            let mut branch = 0;
+            while branch < 9 {
+                let index = branch * 9 + q;
+                values[branch] = ComplexVector {
+                    re: [input.read_re(index)],
+                    im: [input.read_im(index)],
+                };
+                branch += 1;
+            }
+            let transformed = Butterfly9::<T, N, INVERSE>::apply::<ScalarBackend<T>>(values);
+            branch = 0;
+            while branch < 9 {
+                let index = branch * 9 + q;
+                output.write_re(index, transformed[branch].re[0]);
+                output.write_im(index, transformed[branch].im[0]);
+                branch += 1;
+            }
+            q += 1;
+        }
+    }
+}
+
 // Decompose lengths of the form 3 * 2^m into three strided power-of-two FFTs,
 // then combine them with a radix-3 butterfly. The fixed-capacity buffers keep
 // this generic without requiring `[T; N / 3]` (which Rust cannot express).
@@ -880,21 +1971,20 @@ struct CooleyTukey<const N: usize, const INVERSE: bool>;
 
 macro_rules! cooley_stage {
     ($method:ident, $next:ident, $depth:literal, $prefix:expr) => {
-        #[cfg_attr(debug_assertions, inline)]
-        #[cfg_attr(not(debug_assertions), inline(always))]
+        #[inline]
         #[allow(clippy::too_many_arguments)]
         fn $method<T: FftRoots<N>>(
-            input: &Split<T, N>,
+            input: &CooleyBuffer<T, N>,
             input_start: usize,
             input_stride: usize,
             output_start: usize,
-            output: &mut Split<T, N>,
-            scratch: &mut Split<T, N>,
+            output: &mut CooleyBuffer<T, N>,
+            scratch: &mut CooleyBuffer<T, N>,
         ) {
             let plan = Self::FACTORIZATION;
             if plan.len <= $depth {
-                output.re[output_start] = input.re[input_start];
-                output.im[output_start] = input.im[input_start];
+                output.write_re(output_start, input.read_re(input_start));
+                output.write_im(output_start, input.read_im(input_start));
                 return;
             }
 
@@ -1002,10 +2092,31 @@ macro_rules! cooley_stage {
                 branch_index += 1;
             }
 
-            let mut q = 0;
-            while q < sub_len {
-                Self::combine(scratch, output, output_start, q, sub_len, radix, root_scale);
-                q += 1;
+            if radix == 2 {
+                Self::combine_radix2_range::<T, T::Simd>(
+                    scratch,
+                    output,
+                    output_start,
+                    sub_len,
+                    root_scale,
+                );
+            } else if radix == 3 {
+                Self::combine_radix3_range::<T, T::Simd>(
+                    scratch,
+                    output,
+                    output_start,
+                    sub_len,
+                    root_scale,
+                );
+            } else {
+                Self::combine_radix_range::<T, T::Simd>(
+                    scratch,
+                    output,
+                    output_start,
+                    sub_len,
+                    radix,
+                    root_scale,
+                );
             }
         }
     };
@@ -1017,8 +2128,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine_radix<const R: usize, T: FftRoots<N>>(
-        scratch: &Split<T, N>,
-        output: &mut Split<T, N>,
+        scratch: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
         output_start: usize,
         q: usize,
         sub_len: usize,
@@ -1035,8 +2146,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             let tw = scalar_twiddle::<N, INVERSE, T>(j * q * root_scale);
             let wr = tw.re;
             let wi = tw.im;
-            values.re[j] = scratch.re[index] * wr - scratch.im[index] * wi;
-            values.im[j] = scratch.re[index] * wi + scratch.im[index] * wr;
+            values.re[j] = scratch.read_re(index) * wr - scratch.read_im(index) * wi;
+            values.im[j] = scratch.read_re(index) * wi + scratch.read_im(index) * wr;
             j += 1;
         }
 
@@ -1045,8 +2156,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         let mut r = 0;
         while r < R {
             let index = output_start + q + r * sub_len;
-            output.re[index] = transformed.re[r];
-            output.im[index] = transformed.im[r];
+            output.write_re(index, transformed.re[r]);
+            output.write_im(index, transformed.im[r]);
             r += 1;
         }
     }
@@ -1054,8 +2165,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine_radix2<T: FftRoots<N>>(
-        scratch: &Split<T, N>,
-        output: &mut Split<T, N>,
+        scratch: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
         output_start: usize,
         q: usize,
         sub_len: usize,
@@ -1066,19 +2177,262 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         let tw = scalar_twiddle::<N, INVERSE, T>(q * root_scale);
         let wr = tw.re;
         let wi = tw.im;
-        let br = scratch.re[b] * wr - scratch.im[b] * wi;
-        let bi = scratch.re[b] * wi + scratch.im[b] * wr;
-        output.re[a] = scratch.re[a] + br;
-        output.im[a] = scratch.im[a] + bi;
-        output.re[b] = scratch.re[a] - br;
-        output.im[b] = scratch.im[a] - bi;
+        let ar = scratch.read_re(a);
+        let ai = scratch.read_im(a);
+        let br = scratch.read_re(b) * wr - scratch.read_im(b) * wi;
+        let bi = scratch.read_re(b) * wi + scratch.read_im(b) * wr;
+        output.write_re(a, ar + br);
+        output.write_im(a, ai + bi);
+        output.write_re(b, ar - br);
+        output.write_im(b, ai - bi);
+    }
+
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn combine_radix2_range<T: FftRoots<N>, B: SimdBackend<T>>(
+        scratch: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+        sub_len: usize,
+        root_scale: usize,
+    ) {
+        const {
+            assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES);
+        }
+        let lanes = B::LANES;
+        let mut q = 0;
+        while q + lanes <= sub_len {
+            let zero = B::splat(T::zero());
+            let mut tw_re = [T::zero(); MAX_SIMD_LANES];
+            let mut tw_im = [T::zero(); MAX_SIMD_LANES];
+            let roots_re = <T as FftRoots<N>>::ROOT_RE.as_ptr();
+            let roots_im = <T as FftRoots<N>>::ROOT_IM.as_ptr();
+            let (wr, raw_wi) = if root_scale == 1 {
+                // SAFETY: q + lanes <= sub_len <= N, so both root arrays
+                // contain `lanes` readable values beginning at q.
+                unsafe { (B::load(roots_re.add(q)), B::load(roots_im.add(q))) }
+            } else {
+                let mut lane = 0;
+                while lane < lanes {
+                    let index = ((q + lane) * root_scale) % N;
+                    tw_re[lane] = <T as FftRoots<N>>::ROOT_RE[index];
+                    tw_im[lane] = <T as FftRoots<N>>::ROOT_IM[index];
+                    lane += 1;
+                }
+                // SAFETY: The loop initialized `lanes` values in each array.
+                unsafe { (B::load(tw_re.as_ptr()), B::load(tw_im.as_ptr())) }
+            };
+            let wi = if INVERSE {
+                raw_wi
+            } else {
+                B::sub(zero, raw_wi)
+            };
+
+            let a = output_start + q;
+            let b = a + sub_len;
+            let scratch_re = scratch.re.as_ptr().cast::<T>();
+            let scratch_im = scratch.im.as_ptr().cast::<T>();
+            let output_re = output.re.as_mut_ptr().cast::<T>();
+            let output_im = output.im.as_mut_ptr().cast::<T>();
+
+            // SAFETY: q is within sub_len and the loop condition reserves
+            // `lanes` initialized values in both source rows and destination rows.
+            unsafe {
+                let ar = B::load(scratch_re.add(a));
+                let ai = B::load(scratch_im.add(a));
+                let br = B::load(scratch_re.add(b));
+                let bi = B::load(scratch_im.add(b));
+                let tw_b_re = B::mul_add(br, wr, B::mul(bi, B::sub(zero, wi)));
+                let tw_b_im = B::mul_add(bi, wr, B::mul(br, wi));
+
+                B::store(output_re.add(a), B::add(ar, tw_b_re));
+                B::store(output_im.add(a), B::add(ai, tw_b_im));
+                B::store(output_re.add(b), B::sub(ar, tw_b_re));
+                B::store(output_im.add(b), B::sub(ai, tw_b_im));
+            }
+            q += lanes;
+        }
+        while q < sub_len {
+            Self::combine_radix2(scratch, output, output_start, q, sub_len, root_scale);
+            q += 1;
+        }
+    }
+
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn combine_radix_vector<const R: usize, T: FftRoots<N>, B: SimdBackend<T>>(
+        scratch: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+        q: usize,
+        sub_len: usize,
+        root_scale: usize,
+    ) {
+        let zero = B::splat(T::zero());
+        let mut values_re = [zero; R];
+        let mut values_im = [zero; R];
+        let scratch_re = scratch.re.as_ptr().cast::<T>();
+        let scratch_im = scratch.im.as_ptr().cast::<T>();
+        let lanes = B::LANES;
+        let mut tw_re = [T::zero(); MAX_SIMD_LANES];
+        let mut tw_im = [T::zero(); MAX_SIMD_LANES];
+        let mut branch = 0;
+        while branch < R {
+            let mut lane = 0;
+            while lane < lanes {
+                let exponent = (branch * (q + lane) * root_scale) % N;
+                tw_re[lane] = <T as FftRoots<N>>::ROOT_RE[exponent];
+                tw_im[lane] = <T as FftRoots<N>>::ROOT_IM[exponent];
+                lane += 1;
+            }
+            // SAFETY: the loop initialized every active SIMD lane.
+            let (wr, raw_wi) = unsafe { (B::load(tw_re.as_ptr()), B::load(tw_im.as_ptr())) };
+            let wi = if INVERSE {
+                raw_wi
+            } else {
+                B::sub(zero, raw_wi)
+            };
+            let index = output_start + branch * sub_len + q;
+            // SAFETY: q + lanes <= sub_len guarantees a full contiguous row.
+            unsafe {
+                let xr = B::load(scratch_re.add(index));
+                let xi = B::load(scratch_im.add(index));
+                values_re[branch] = B::sub(B::mul(xr, wr), B::mul(xi, wi));
+                values_im[branch] = B::add(B::mul(xi, wr), B::mul(xr, wi));
+            }
+            branch += 1;
+        }
+
+        let half = R / 2;
+        let mut dc_re = values_re[0];
+        let mut dc_im = values_im[0];
+        let mut pair = 0;
+        while pair < half {
+            dc_re = B::add(dc_re, B::add(values_re[pair + 1], values_re[R - 1 - pair]));
+            dc_im = B::add(dc_im, B::add(values_im[pair + 1], values_im[R - 1 - pair]));
+            pair += 1;
+        }
+        let output_re = output.re.as_mut_ptr().cast::<T>();
+        let output_im = output.im.as_mut_ptr().cast::<T>();
+        // SAFETY: the current vector batch is inside the output row.
+        unsafe {
+            B::store(output_re.add(output_start + q), dc_re);
+            B::store(output_im.add(output_start + q), dc_im);
+        }
+
+        let mut k = 0;
+        while k < half {
+            let mut even_re = values_re[0];
+            let mut even_im = values_im[0];
+            let mut odd_re = zero;
+            let mut odd_im = zero;
+            let mut pair = 0;
+            while pair < half {
+                let a = pair + 1;
+                let b = R - 1 - pair;
+                let sum_re = B::add(values_re[a], values_re[b]);
+                let sum_im = B::add(values_im[a], values_im[b]);
+                let diff_re = B::sub(values_re[a], values_re[b]);
+                let diff_im = B::sub(values_im[a], values_im[b]);
+                let root = Roots::<R>::VALUES[((k + 1) * (pair + 1)) % R];
+                let wr = B::splat(from_f64_internal::<T>(root.re));
+                let wi = B::splat(from_f64_internal::<T>(root.im));
+                even_re = B::mul_add(sum_re, wr, even_re);
+                even_im = B::mul_add(sum_im, wr, even_im);
+                odd_re = B::mul_add(diff_re, wi, odd_re);
+                odd_im = B::mul_add(diff_im, wi, odd_im);
+                pair += 1;
+            }
+            let (odd_out_re, odd_out_im) = if INVERSE {
+                (B::sub(zero, odd_im), odd_re)
+            } else {
+                (odd_im, B::sub(zero, odd_re))
+            };
+            let low = output_start + q + (k + 1) * sub_len;
+            let high = output_start + q + (R - 1 - k) * sub_len;
+            // SAFETY: low and high are separate rows with q + lanes <= sub_len.
+            unsafe {
+                B::store(output_re.add(low), B::add(even_re, odd_out_re));
+                B::store(output_im.add(low), B::add(even_im, odd_out_im));
+                B::store(output_re.add(high), B::sub(even_re, odd_out_re));
+                B::store(output_im.add(high), B::sub(even_im, odd_out_im));
+            }
+            k += 1;
+        }
+    }
+
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn combine_radix_range<T: FftRoots<N>, B: SimdBackend<T>>(
+        scratch: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+        sub_len: usize,
+        radix: usize,
+        root_scale: usize,
+    ) {
+        const {
+            assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES);
+        }
+        let lanes = B::LANES;
+        let mut q = 0;
+        while q + lanes <= sub_len {
+            match radix {
+                5 => Self::combine_radix_vector::<5, T, B>(
+                    scratch,
+                    output,
+                    output_start,
+                    q,
+                    sub_len,
+                    root_scale,
+                ),
+                7 => Self::combine_radix_vector::<7, T, B>(
+                    scratch,
+                    output,
+                    output_start,
+                    q,
+                    sub_len,
+                    root_scale,
+                ),
+                9 => Self::combine_radix_vector::<9, T, B>(
+                    scratch,
+                    output,
+                    output_start,
+                    q,
+                    sub_len,
+                    root_scale,
+                ),
+                11 => Self::combine_radix_vector::<11, T, B>(
+                    scratch,
+                    output,
+                    output_start,
+                    q,
+                    sub_len,
+                    root_scale,
+                ),
+                13 => Self::combine_radix_vector::<13, T, B>(
+                    scratch,
+                    output,
+                    output_start,
+                    q,
+                    sub_len,
+                    root_scale,
+                ),
+                _ => break,
+            }
+            q += lanes;
+        }
+        while q < sub_len {
+            Self::combine(scratch, output, output_start, q, sub_len, radix, root_scale);
+            q += 1;
+        }
     }
 
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine_radix3<T: FftRoots<N>>(
-        scratch: &Split<T, N>,
-        output: &mut Split<T, N>,
+        scratch: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
         output_start: usize,
         q: usize,
         sub_len: usize,
@@ -1087,44 +2441,147 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         let i0 = output_start + q;
         let i1 = i0 + sub_len;
         let i2 = i1 + sub_len;
-
         let tw1 = scalar_twiddle::<N, INVERSE, T>(q * root_scale);
-        let wr1 = tw1.re;
-        let wi1 = tw1.im;
-        let x1r = scratch.re[i1] * wr1 - scratch.im[i1] * wi1;
-        let x1i = scratch.re[i1] * wi1 + scratch.im[i1] * wr1;
-
         let tw2 = scalar_twiddle::<N, INVERSE, T>(2 * q * root_scale);
-        let wr2 = tw2.re;
-        let wi2 = tw2.im;
-        let x2r = scratch.re[i2] * wr2 - scratch.im[i2] * wi2;
-        let x2i = scratch.re[i2] * wi2 + scratch.im[i2] * wr2;
-
-        let sum_re = x1r + x2r;
-        let sum_im = x1i + x2i;
-        let half = T::HALF;
-        let scale = T::SQRT3_OVER_2;
+        let a0r = scratch.read_re(i0);
+        let a0i = scratch.read_im(i0);
+        let a1r = scratch.read_re(i1);
+        let a1i = scratch.read_im(i1);
+        let a2r = scratch.read_re(i2);
+        let a2i = scratch.read_im(i2);
+        let x1r = a1r.kernel_mul_add(tw1.re, -a1i.algebraic_mul(tw1.im));
+        let x1i = a1i.kernel_mul_add(tw1.re, a1r.algebraic_mul(tw1.im));
+        let x2r = a2r.kernel_mul_add(tw2.re, -a2i.algebraic_mul(tw2.im));
+        let x2i = a2i.kernel_mul_add(tw2.re, a2r.algebraic_mul(tw2.im));
+        let sum_re = x1r.algebraic_add(x2r);
+        let sum_im = x1i.algebraic_add(x2i);
+        let even_re = (-sum_re).kernel_mul_add(T::HALF, a0r);
+        let even_im = (-sum_im).kernel_mul_add(T::HALF, a0i);
         let direction = if INVERSE { -T::one() } else { T::one() };
-        let even_re = scratch.re[i0] - sum_re * half;
-        let even_im = scratch.im[i0] - sum_im * half;
-        let difference_re = x1r - x2r;
-        let difference_im = x1i - x2i;
-        let odd_re = difference_im * scale * direction;
-        let odd_im = -difference_re * scale * direction;
+        let odd_re = x1i
+            .algebraic_sub(x2i)
+            .algebraic_mul(T::SQRT3_OVER_2)
+            .algebraic_mul(direction);
+        let odd_im = x2r
+            .algebraic_sub(x1r)
+            .algebraic_mul(T::SQRT3_OVER_2)
+            .algebraic_mul(direction);
+        output.write_re(i0, a0r.algebraic_add(sum_re));
+        output.write_im(i0, a0i.algebraic_add(sum_im));
+        output.write_re(i1, even_re.algebraic_add(odd_re));
+        output.write_im(i1, even_im.algebraic_add(odd_im));
+        output.write_re(i2, even_re.algebraic_sub(odd_re));
+        output.write_im(i2, even_im.algebraic_sub(odd_im));
+    }
 
-        output.re[i0] = scratch.re[i0] + sum_re;
-        output.im[i0] = scratch.im[i0] + sum_im;
-        output.re[i1] = even_re + odd_re;
-        output.im[i1] = even_im + odd_im;
-        output.re[i2] = even_re - odd_re;
-        output.im[i2] = even_im - odd_im;
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn combine_radix3_range<T: FftRoots<N>, B: SimdBackend<T>>(
+        scratch: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+        sub_len: usize,
+        root_scale: usize,
+    ) {
+        const {
+            assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES);
+        }
+        let lanes = B::LANES;
+        let mut q = 0;
+        while q + lanes <= sub_len {
+            let zero = B::splat(T::zero());
+            let mut tw1_re = [T::zero(); MAX_SIMD_LANES];
+            let mut tw1_im = [T::zero(); MAX_SIMD_LANES];
+            let mut tw2_re = [T::zero(); MAX_SIMD_LANES];
+            let mut tw2_im = [T::zero(); MAX_SIMD_LANES];
+            let roots_re = <T as FftRoots<N>>::ROOT_RE.as_ptr();
+            let roots_im = <T as FftRoots<N>>::ROOT_IM.as_ptr();
+            let (tw1r, raw_tw1i) = if root_scale == 1 {
+                // SAFETY: q + lanes <= sub_len <= N, so both root arrays
+                // contain `lanes` readable values beginning at q.
+                unsafe { (B::load(roots_re.add(q)), B::load(roots_im.add(q))) }
+            } else {
+                let mut lane = 0;
+                while lane < lanes {
+                    let index = ((q + lane) * root_scale) % N;
+                    tw1_re[lane] = <T as FftRoots<N>>::ROOT_RE[index];
+                    tw1_im[lane] = <T as FftRoots<N>>::ROOT_IM[index];
+                    lane += 1;
+                }
+                // SAFETY: The loop initialized `lanes` values in each array.
+                unsafe { (B::load(tw1_re.as_ptr()), B::load(tw1_im.as_ptr())) }
+            };
+            let tw1i = if INVERSE {
+                raw_tw1i
+            } else {
+                B::sub(zero, raw_tw1i)
+            };
+            let mut lane = 0;
+            while lane < lanes {
+                let index = (2 * (q + lane) * root_scale) % N;
+                tw2_re[lane] = <T as FftRoots<N>>::ROOT_RE[index];
+                tw2_im[lane] = <T as FftRoots<N>>::ROOT_IM[index];
+                lane += 1;
+            }
+            // SAFETY: The loop initialized `lanes` values in each array.
+            let (tw2r, raw_tw2i) = unsafe { (B::load(tw2_re.as_ptr()), B::load(tw2_im.as_ptr())) };
+            let tw2i = if INVERSE {
+                raw_tw2i
+            } else {
+                B::sub(zero, raw_tw2i)
+            };
+
+            let i0 = output_start + q;
+            let i1 = i0 + sub_len;
+            let i2 = i1 + sub_len;
+            let scratch_re = scratch.re.as_ptr().cast::<T>();
+            let scratch_im = scratch.im.as_ptr().cast::<T>();
+            let output_re = output.re.as_mut_ptr().cast::<T>();
+            let output_im = output.im.as_mut_ptr().cast::<T>();
+
+            // SAFETY: q is within sub_len and the loop condition reserves
+            // `lanes` initialized values in each of the three rows. The
+            // destination rows are disjoint and each reserves `lanes` slots.
+            unsafe {
+                let a0r = B::load(scratch_re.add(i0));
+                let a0i = B::load(scratch_im.add(i0));
+                let a1r = B::load(scratch_re.add(i1));
+                let a1i = B::load(scratch_im.add(i1));
+                let a2r = B::load(scratch_re.add(i2));
+                let a2i = B::load(scratch_im.add(i2));
+                let x1r = B::mul_add(a1r, tw1r, B::mul(a1i, B::sub(zero, tw1i)));
+                let x1i = B::mul_add(a1i, tw1r, B::mul(a1r, tw1i));
+                let x2r = B::mul_add(a2r, tw2r, B::mul(a2i, B::sub(zero, tw2i)));
+                let x2i = B::mul_add(a2i, tw2r, B::mul(a2r, tw2i));
+                let sum_re = B::add(x1r, x2r);
+                let sum_im = B::add(x1i, x2i);
+                let even_re = B::mul_add(B::sub(zero, sum_re), B::splat(T::HALF), a0r);
+                let even_im = B::mul_add(B::sub(zero, sum_im), B::splat(T::HALF), a0i);
+                let direction = if INVERSE { -T::one() } else { T::one() };
+                let odd_scale = B::splat(T::SQRT3_OVER_2 * direction);
+                let odd_re = B::mul(B::sub(x1i, x2i), odd_scale);
+                let odd_im = B::mul(B::sub(x2r, x1r), odd_scale);
+
+                B::store(output_re.add(i0), B::add(a0r, sum_re));
+                B::store(output_im.add(i0), B::add(a0i, sum_im));
+                B::store(output_re.add(i1), B::add(even_re, odd_re));
+                B::store(output_im.add(i1), B::add(even_im, odd_im));
+                B::store(output_re.add(i2), B::sub(even_re, odd_re));
+                B::store(output_im.add(i2), B::sub(even_im, odd_im));
+            }
+            q += lanes;
+        }
+        while q < sub_len {
+            Self::combine_radix3(scratch, output, output_start, q, sub_len, root_scale);
+            q += 1;
+        }
     }
 
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine_radix_dynamic<T: FftRoots<N>>(
-        scratch: &Split<T, N>,
-        output: &mut Split<T, N>,
+        scratch: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
         output_start: usize,
         q: usize,
         sub_len: usize,
@@ -1141,13 +2598,17 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
                 let index = output_start + r * sub_len + q;
                 let tw =
                     scalar_twiddle::<N, INVERSE, T>(r * q * root_scale + r * s * radix_root_scale);
-                sum_re = scratch.re[index].mul_add(tw.re, -scratch.im[index] * tw.im + sum_re);
-                sum_im = scratch.im[index].mul_add(tw.re, scratch.re[index] * tw.im + sum_im);
+                sum_re = scratch
+                    .read_re(index)
+                    .mul_add(tw.re, -scratch.read_im(index) * tw.im + sum_re);
+                sum_im = scratch
+                    .read_im(index)
+                    .mul_add(tw.re, scratch.read_re(index) * tw.im + sum_im);
                 r += 1;
             }
             let index = output_start + q + s * sub_len;
-            output.re[index] = sum_re;
-            output.im[index] = sum_im;
+            output.write_re(index, sum_re);
+            output.write_im(index, sum_im);
             s += 1;
         }
     }
@@ -1155,8 +2616,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine<T: FftRoots<N>>(
-        scratch: &Split<T, N>,
-        output: &mut Split<T, N>,
+        scratch: &CooleyBuffer<T, N>,
+        output: &mut CooleyBuffer<T, N>,
         output_start: usize,
         q: usize,
         sub_len: usize,
@@ -1168,6 +2629,7 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             3 => Self::combine_radix3(scratch, output, output_start, q, sub_len, root_scale),
             5 => Self::combine_radix::<5, T>(scratch, output, output_start, q, sub_len, root_scale),
             7 => Self::combine_radix::<7, T>(scratch, output, output_start, q, sub_len, root_scale),
+            9 => Self::combine_radix::<9, T>(scratch, output, output_start, q, sub_len, root_scale),
             11 => {
                 Self::combine_radix::<11, T>(scratch, output, output_start, q, sub_len, root_scale)
             }
@@ -1189,14 +2651,11 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn split<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
-        let zero = T::zero();
-        let mut output = Split {
-            re: [zero; N],
-            im: [zero; N],
-        };
-        let mut scratch = output;
+        let input = CooleyBuffer::from_split(input);
+        let mut output = CooleyBuffer::uninit();
+        let mut scratch = CooleyBuffer::uninit();
         Self::stage0(&input, 0, 1, 0, &mut output, &mut scratch);
-        output
+        output.into_split()
     }
 
     cooley_stage!(stage0, stage1, 0, 1);
@@ -1252,18 +2711,17 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[5]
     );
 
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[inline]
     fn stage7<T: FftRoots<N>>(
-        input: &Split<T, N>,
+        input: &CooleyBuffer<T, N>,
         input_start: usize,
         _input_stride: usize,
         output_start: usize,
-        output: &mut Split<T, N>,
-        _scratch: &mut Split<T, N>,
+        output: &mut CooleyBuffer<T, N>,
+        _scratch: &mut CooleyBuffer<T, N>,
     ) {
-        output.re[output_start] = input.re[input_start];
-        output.im[output_start] = input.im[input_start];
+        output.write_re(output_start, input.read_re(input_start));
+        output.write_im(output_start, input.read_im(input_start));
     }
 }
 
