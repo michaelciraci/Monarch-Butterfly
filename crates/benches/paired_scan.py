@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Compare two source trees and RustFFT on the same host with alternating trials."""
+
+import argparse
+import csv
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+
+from scan import sizes_from_spec
+
+HARNESS = Path(__file__).resolve().parent
+
+
+def command(args, **kwargs):
+    return subprocess.check_output(args, text=True, **kwargs).strip()
+
+
+def prepare(root, source, destination, env, shards):
+    # Use exactly the same harness and dependencies for both source revisions.
+    shutil.copytree(root, destination, ignore=shutil.ignore_patterns('target', 'results', '__pycache__'))
+    manifest = destination / 'Cargo.toml'
+    contents = manifest.read_text()
+    old = 'path = "../../"'
+    if contents.count(old) != 1:
+        raise ValueError('unexpected Monarch dependency in benchmark manifest')
+    manifest.write_text(contents.replace(old, 'path = ' + json.dumps(str(source))))
+    build_env = env.copy()
+    build_env['CARGO_TARGET_DIR'] = str(destination / 'target')
+    for name in [*shards, *(['compare_rustfft'] if destination.name == 'candidate' else [])]:
+        print(f'Building {destination.name}: {name}', file=sys.stderr, flush=True)
+        subprocess.run(['cargo', 'build', '--manifest-path', str(manifest), '--release',
+                        '--features', 'rustfft-compare' if name == 'compare_rustfft' else 'perf-scan',
+                        '--bin', name, '--jobs', '1', '--locked'],
+                       cwd=destination, env=build_env, check=True)
+    return destination / 'target' / 'release'
+
+
+def measure(binary, sizes, budget, rounds, env):
+    output = command([str(binary), ','.join(map(str, sizes)), str(budget), str(rounds)], env=env)
+    rows = list(csv.DictReader(io.StringIO(output)))
+    result = {}
+    for row in rows:
+        key = (int(row['size']), row['precision'], row['direction'])
+        value = float(row['ns_per_transform'])
+        if key in result or value <= 0:
+            raise ValueError(f'invalid or duplicate result: {key}')
+        result[key] = value
+    expected = {(n, p, d) for n in sizes for p in ('f32', 'f64') for d in ('forward', 'inverse')}
+    if result.keys() != expected:
+        raise ValueError(f'incomplete results from {binary}')
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--baseline', type=Path, required=True, help='baseline source checkout')
+    parser.add_argument('--candidate', type=Path, required=True, help='candidate source checkout')
+    parser.add_argument('--sizes', default='31,62,70,93,103,107,109,113,124,127,157,163,167,173,179,181,191,193,197,199')
+    parser.add_argument('--trials', type=int, default=3, help='alternating outer trials')
+    parser.add_argument('--rounds', type=int, default=3, help='measurement rounds per case per trial')
+    parser.add_argument('--budget-ms', type=int, default=5)
+    parser.add_argument('--probe-direct', action='store_true',
+                        help='also benchmark a temporary candidate with direct primes through 200')
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    sizes = sorted(sizes_from_spec(args.sizes))
+    if min(args.trials, args.rounds, args.budget_ms) < 1:
+        parser.error('trials, rounds, and budget must be positive')
+    sources = {'baseline': args.baseline.resolve(), 'candidate': args.candidate.resolve()}
+    revisions = {key: command(['git', 'rev-parse', 'HEAD'], cwd=path) for key, path in sources.items()}
+    env = os.environ.copy()
+    # Both builds and RustFFT see the same host features. Explicitly override any
+    # inherited target directory so the two revisions cannot share binaries.
+    env.setdefault('RUSTFLAGS', '-C target-cpu=native')
+    env.pop('CARGO_TARGET_DIR', None)
+    groups = {low: [n for n in sizes if low <= n < low + 20] for low in range(1, 201, 20)}
+    groups = {low: group for low, group in groups.items() if group}
+    shards = [f'scan_{low:03d}_{low + 19:03d}' for low in groups]
+    records = []
+    with tempfile.TemporaryDirectory(prefix='monarch-paired-') as temporary:
+        temporary = Path(temporary)
+        binaries = {key: prepare(HARNESS, path, temporary / key, env, shards)
+                    for key, path in sources.items()}
+        if args.probe_direct:
+            # An isolated probe, never a mutation of either checkout. Fail closed
+            # if the candidate's planner no longer matches this known interface.
+            probe = temporary / 'direct-source'
+            shutil.copytree(sources['candidate'], probe, ignore=shutil.ignore_patterns(
+                '.git', 'target', 'crates', 'expanded.rs', 'HANDOFF.md', '__pycache__'))
+            library = probe / 'src' / 'lib.rs'
+            code = library.read_text()
+            marker = 'const fn prefer_bluestein(n: usize) -> bool {'
+            if code.count(marker) != 1:
+                raise ValueError('cannot safely construct direct-prime probe for this revision')
+            library.write_text(code.replace(marker, marker + '\n    if n <= 200 { return false; }', 1))
+            print('Testing the temporary direct-prime probe', file=sys.stderr, flush=True)
+            if not (probe / 'Cargo.lock').exists():
+                subprocess.run(['cargo', 'generate-lockfile', '--manifest-path', str(probe / 'Cargo.toml')],
+                               cwd=probe, env=env, check=True)
+            subprocess.run(['cargo', 'test', '--manifest-path', str(probe / 'Cargo.toml'),
+                            '--locked', '--test', 'prime_planner', '--jobs', '1'],
+                           cwd=probe, env=env, check=True)
+            binaries['direct'] = prepare(HARNESS, probe, temporary / 'direct', env, shards)
+        for low, group in groups.items():
+            shard = f'scan_{low:03d}_{low + 19:03d}'
+            for trial in range(args.trials):
+                # Rotate RustFFT and alternate the revision order to reduce drift bias.
+                if args.probe_direct:
+                    orders = [('baseline', 'candidate', 'direct', 'rustfft'),
+                              ('rustfft', 'direct', 'candidate', 'baseline'),
+                              ('candidate', 'baseline', 'rustfft', 'direct'),
+                              ('direct', 'rustfft', 'baseline', 'candidate')]
+                else:
+                    orders = [('baseline', 'candidate', 'rustfft'),
+                              ('rustfft', 'candidate', 'baseline'),
+                              ('candidate', 'baseline', 'rustfft'),
+                              ('rustfft', 'baseline', 'candidate')]
+                for implementation in orders[trial % len(orders)]:
+                    binary = (binaries['candidate'] / 'compare_rustfft' if implementation == 'rustfft'
+                              else binaries[implementation] / shard)
+                    print(f'Measuring {shard}, trial {trial + 1}: {implementation}', file=sys.stderr, flush=True)
+                    for (size, precision, direction), value in measure(
+                            binary, group, args.budget_ms, args.rounds, env).items():
+                        records.append({'size': size, 'precision': precision, 'direction': direction,
+                                        'trial': trial + 1, 'implementation': implementation,
+                                        'ns_per_transform': value})
+    metadata = {'platform': platform.platform(), 'machine': platform.machine(),
+                'processor': platform.processor(), 'rustc': command(['rustc', '--version', '--verbose']),
+                'cargo': command(['cargo', '--version']), 'rustflags': env['RUSTFLAGS'],
+                'harness_lock_sha256': hashlib.sha256((HARNESS / 'Cargo.lock').read_bytes()).hexdigest(),
+                'revisions': revisions,
+                'dirty_checkouts': {key: bool(command(['git', 'status', '--porcelain'], cwd=path))
+                                    for key, path in sources.items()},
+                'sizes': sizes, 'budget_ms': args.budget_ms, 'rounds': args.rounds, 'trials': args.trials,
+                'direct_probe': args.probe_direct}
+    cpuinfo = Path('/proc/cpuinfo')
+    if cpuinfo.exists():
+        metadata['cpuinfo'] = cpuinfo.read_text()
+    elif sys.platform == 'darwin':
+        try:
+            metadata['cpu_brand'] = command(['sysctl', '-n', 'machdep.cpu.brand_string'], stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.CalledProcessError):
+            metadata['cpu_brand'] = 'unavailable'
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps({'metadata': metadata, 'results': records}, indent=2) + '\n')
+    grouped = {}
+    for row in records:
+        key = (row['size'], row['precision'], row['direction'])
+        grouped.setdefault(key, {}).setdefault(row['implementation'], []).append(row['ns_per_transform'])
+    header = 'size precision direction baseline_ns candidate_ns rustfft_ns candidate/baseline candidate/rustfft'
+    print(header + (' direct_ns direct/candidate' if args.probe_direct else ''))
+    for (size, precision, direction), values in sorted(grouped.items()):
+        med = {name: statistics.median(samples) for name, samples in values.items()}
+        line = (f"{size:4d} {precision:9s} {direction:9s} {med['baseline']:11.2f} "
+                f"{med['candidate']:12.2f} {med['rustfft']:10.2f} "
+                f"{med['candidate']/med['baseline']:18.3f} {med['candidate']/med['rustfft']:17.3f}")
+        if args.probe_direct:
+            line += f" {med['direct']:9.2f} {med['direct']/med['candidate']:16.3f}"
+        print(line)
+    print(f'Saved trial medians to {args.output}')
+
+
+if __name__ == '__main__':
+    main()

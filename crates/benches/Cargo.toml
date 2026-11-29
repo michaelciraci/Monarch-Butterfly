@@ -6,17 +6,19 @@ autobins = false
 
 [features]
 perf-scan = []
+rustfft-compare = ["perf-scan", "dep:rustfft"]
 
 [dependencies]
 monarch-butterfly = { path = "../../" }
 num-complex = "0.4.6"
 wide = "1.7.1"
+rustfft = { version = "6.2.0", optional = true }
 
 [dev-dependencies]
 criterion = "0.5"
 num-traits = "*"
-# fftw = "0.8.0"
 rustfft = "6.2.0"
+# fftw = "0.8.0"
 
 [[bench]]
 name = "comparison"
@@ -80,4 +82,10 @@ test = false
 name = "scan_181_200"
 path = "src/bin/scan_181_200.rs"
 required-features = ["perf-scan"]
+test = false
+
+[[bin]]
+name = "compare_rustfft"
+path = "src/bin/compare_rustfft.rs"
+required-features = ["rustfft-compare"]
 test = false
