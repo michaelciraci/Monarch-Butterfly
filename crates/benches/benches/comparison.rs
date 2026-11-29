@@ -14,19 +14,7 @@ fn sample_input<T: Float + NumCast, const N: usize>() -> [Complex<T>; N] {
     })
 }
 
-#[inline(never)]
-fn monarch_16_f32(input: [Complex<f32>; 16]) -> [Complex<f32>; 16] {
-    fft::<16, _, _>(input)
-}
-
-#[inline(never)]
-fn monarch_16_f64(input: [Complex<f64>; 16]) -> [Complex<f64>; 16] {
-    fft::<16, _, _>(input)
-}
-
-fn bench_16(c: &mut Criterion) {
-    const N: usize = 16;
-
+fn bench_size<const N: usize>(c: &mut Criterion) {
     // rustfft f32 (in-place)
     {
         let mut planner = FftPlanner::<f32>::new();
@@ -34,7 +22,7 @@ fn bench_16(c: &mut Criterion) {
         let base: [Complex<f32>; N] = sample_input();
         let mut scratch = vec![Complex::ZERO; fft_plan.get_inplace_scratch_len()];
 
-        c.bench_function("rustfft-f32-16", |b| {
+        c.bench_function(&format!("rustfft-f32-{N}"), |b| {
             b.iter(|| {
                 let mut buf = black_box(base);
                 fft_plan.process_with_scratch(black_box(&mut buf), black_box(&mut scratch));
@@ -43,12 +31,12 @@ fn bench_16(c: &mut Criterion) {
         });
     }
 
-    // monarch_butterfly f32 (returns [Complex<f32>; 16])
+    // monarch_butterfly f32
     {
         let input: [Complex<f32>; N] = sample_input();
-        c.bench_function("monarch-f32-16", |b| {
+        c.bench_function(&format!("monarch-f32-{N}"), |b| {
             b.iter(|| {
-                black_box(monarch_16_f32(black_box(input)));
+                black_box(fft::<N, _, _>(black_box(input)));
             })
         });
     }
@@ -60,7 +48,7 @@ fn bench_16(c: &mut Criterion) {
         let base: [Complex<f64>; N] = sample_input();
         let mut scratch = vec![Complex::ZERO; fft_plan.get_inplace_scratch_len()];
 
-        c.bench_function("rustfft-f64-16", |b| {
+        c.bench_function(&format!("rustfft-f64-{N}"), |b| {
             b.iter(|| {
                 let mut buf = black_box(base);
                 fft_plan.process_with_scratch(black_box(&mut buf), black_box(&mut scratch));
@@ -69,16 +57,35 @@ fn bench_16(c: &mut Criterion) {
         });
     }
 
-    // monarch_butterfly f64 (returns [Complex<f64>; 16])
+    // monarch_butterfly f64
     {
         let input: [Complex<f64>; N] = sample_input();
-        c.bench_function("monarch-f64-16", |b| {
+        c.bench_function(&format!("monarch-f64-{N}"), |b| {
             b.iter(|| {
-                black_box(monarch_16_f64(black_box(input)));
+                black_box(fft::<N, _, _>(black_box(input)));
             })
         });
     }
 }
 
-criterion_group!(benches, bench_16);
+fn bench_comparisons(c: &mut Criterion) {
+    bench_size::<1>(c);
+    bench_size::<2>(c);
+    bench_size::<3>(c);
+    bench_size::<4>(c);
+    bench_size::<5>(c);
+    bench_size::<6>(c);
+    bench_size::<7>(c);
+    bench_size::<8>(c);
+    bench_size::<9>(c);
+    bench_size::<10>(c);
+    bench_size::<11>(c);
+    bench_size::<12>(c);
+    bench_size::<13>(c);
+    bench_size::<14>(c);
+    bench_size::<15>(c);
+    bench_size::<16>(c);
+}
+
+criterion_group!(benches, bench_comparisons);
 criterion_main!(benches);
