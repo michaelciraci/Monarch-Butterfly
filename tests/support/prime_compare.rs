@@ -1,0 +1,77 @@
+use monarch_butterfly::*;
+use num_complex::Complex;
+
+macro_rules! assert_slice_equal {
+    ($lhs:expr,$rhs:expr) => {
+        assert_slice_equal!($lhs, $rhs, 0.0001);
+    };
+    ($lhs:expr,$rhs:expr,$tol:expr) => {
+        assert_eq!($lhs.len(), $rhs.len());
+        for idx in 0..($lhs.len()) {
+            assert!(
+                ($lhs[idx].re - $rhs[idx].re).abs() < $tol * (1.0 + $rhs[idx].re.abs()),
+                "index {} does not match: ({} - {}).abs() < {}",
+                idx,
+                $lhs[idx].re,
+                $rhs[idx].re,
+                $tol
+            );
+            assert!(
+                ($lhs[idx].im - $rhs[idx].im).abs() < $tol * (1.0 + $rhs[idx].im.abs()),
+                "index {} does not match: ({} - {}).abs() < {}",
+                idx,
+                $lhs[idx].im,
+                $rhs[idx].im,
+                $tol
+            );
+        }
+    };
+}
+
+macro_rules! compare_against_rustfft {
+    ($test:ident, $n:expr) => {
+        #[test]
+        fn $test() {
+            let mut p = rustfft::FftPlanner::new();
+            let plan = p.plan_fft_forward($n);
+            let mut buf: Vec<_> = (0..$n)
+                .map(|i| Complex::<f64>::new(i as f64 + 7.0, (i * i % 31) as f64))
+                .collect();
+            let monarch = fft::<$n, _, _>(&buf);
+            plan.process(&mut buf);
+            assert_slice_equal!(monarch, buf);
+
+            let mut p = rustfft::FftPlanner::new();
+            let plan = p.plan_fft_inverse($n);
+            let monarch = ifft::<$n, _, _>(&buf)
+                .map(|value| Complex::new(value.re / $n as f64, value.im / $n as f64));
+            plan.process(&mut buf);
+            for value in &mut buf {
+                value.re /= $n as f64;
+                value.im /= $n as f64;
+            }
+            assert_slice_equal!(monarch, buf);
+
+            let mut p = rustfft::FftPlanner::new();
+            let plan = p.plan_fft_forward($n);
+            let mut buf: Vec<_> = (0..$n)
+                .map(|i| Complex::<f32>::new(i as f32 + 7.0, (i * i % 31) as f32))
+                .collect();
+            let monarch = fft::<$n, _, _>(&buf);
+            plan.process(&mut buf);
+            assert_slice_equal!(monarch, buf, 0.001);
+
+            let mut p = rustfft::FftPlanner::new();
+            let plan = p.plan_fft_inverse($n);
+            let monarch = ifft::<$n, _, _>(&buf)
+                .map(|value| Complex::new(value.re / $n as f32, value.im / $n as f32));
+            plan.process(&mut buf);
+            for value in &mut buf {
+                value.re /= $n as f32;
+                value.im /= $n as f32;
+            }
+            assert_slice_equal!(monarch, buf, 0.001);
+        }
+    };
+}
+

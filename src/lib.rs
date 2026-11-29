@@ -483,6 +483,11 @@ const fn bluestein_len(n: usize) -> usize {
 }
 
 const fn prefer_bluestein(n: usize) -> bool {
+    // Measurements on AArch64 favor direct prime butterflies through N=200.
+    // Keep the cost model for other targets and larger transforms.
+    if cfg!(target_arch = "aarch64") && n <= 200 {
+        return false;
+    }
     let conv_len = bluestein_len(n);
     let mut log2_len = 0;
     let mut len = 1;
@@ -2082,6 +2087,9 @@ struct PrimeButterfly<T, const N: usize, const INVERSE: bool, const DEPTH: usize
     core::marker::PhantomData<T>,
 );
 
+// Smaller radices were slower with two batches on the measured host.
+const MIN_BATCHED_PRIME_RADIX: usize = 53;
+
 impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
     PrimeButterfly<T, N, INVERSE, DEPTH>
 {
@@ -2171,6 +2179,59 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         buffer.write_im(output_start, dc_im);
 
         let mut k = 0;
+        while radix >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
+            let mut er0 = B::splat(x0_re);
+            let mut ei0 = B::splat(x0_im);
+            let mut or0 = zero;
+            let mut oi0 = zero;
+            let mut er1 = er0;
+            let mut ei1 = ei0;
+            let mut or1 = zero;
+            let mut oi1 = zero;
+            let mut pair = 0;
+            while pair < half {
+                // Both batches lie within the initialized row of twiddles.
+                let (wr0, wi0, wr1, wi1) = unsafe {
+                    let offset = pair * half + k;
+                    (
+                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset)),
+                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset)),
+                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset + lanes)),
+                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset + lanes)),
+                    )
+                };
+                let sr = B::splat(pair_sums_re[pair]);
+                let si = B::splat(pair_sums_im[pair]);
+                let dr = B::splat(pair_diffs_re[pair]);
+                let di = B::splat(pair_diffs_im[pair]);
+                er0 = B::mul_add(sr, wr0, er0);
+                ei0 = B::mul_add(si, wr0, ei0);
+                or0 = B::mul_add(dr, wi0, or0);
+                oi0 = B::mul_add(di, wi0, oi0);
+                er1 = B::mul_add(sr, wr1, er1);
+                ei1 = B::mul_add(si, wr1, ei1);
+                or1 = B::mul_add(dr, wi1, or1);
+                oi1 = B::mul_add(di, wi1, oi1);
+                pair += 1;
+            }
+            for (offset, er, ei, or, oi) in [(0, er0, ei0, or0, oi0), (lanes, er1, ei1, or1, oi1)] {
+                let (odd_re, odd_im) = if INVERSE {
+                    (B::sub(zero, oi), or)
+                } else {
+                    (oi, B::sub(zero, or))
+                };
+                let low = output_start + k + offset + 1;
+                let high = output_start + radix - k - offset - lanes;
+                // SAFETY: both low and high batches are within the output buffer.
+                unsafe {
+                    B::store(output_re.add(low), B::add(er, odd_re));
+                    B::store(output_im.add(low), B::add(ei, odd_im));
+                    B::store(output_re.add(high), B::reverse_lanes(B::sub(er, odd_re)));
+                    B::store(output_im.add(high), B::reverse_lanes(B::sub(ei, odd_im)));
+                }
+            }
+            k += 2 * lanes;
+        }
         while k + lanes <= half {
             let mut even_re = B::splat(x0_re);
             let mut even_im = B::splat(x0_im);
@@ -2286,6 +2347,59 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         output.write_im(output_start, dc_im);
 
         let mut k = 0;
+        while radix >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
+            let mut er0 = B::splat(x0_re);
+            let mut ei0 = B::splat(x0_im);
+            let mut or0 = zero;
+            let mut oi0 = zero;
+            let mut er1 = er0;
+            let mut ei1 = ei0;
+            let mut or1 = zero;
+            let mut oi1 = zero;
+            let mut pair = 0;
+            while pair < half {
+                // Both batches lie within the initialized row of twiddles.
+                let (wr0, wi0, wr1, wi1) = unsafe {
+                    let offset = pair * half + k;
+                    (
+                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset)),
+                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset)),
+                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset + lanes)),
+                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset + lanes)),
+                    )
+                };
+                let sr = B::splat(pair_sums_re[pair]);
+                let si = B::splat(pair_sums_im[pair]);
+                let dr = B::splat(pair_diffs_re[pair]);
+                let di = B::splat(pair_diffs_im[pair]);
+                er0 = B::mul_add(sr, wr0, er0);
+                ei0 = B::mul_add(si, wr0, ei0);
+                or0 = B::mul_add(dr, wi0, or0);
+                oi0 = B::mul_add(di, wi0, oi0);
+                er1 = B::mul_add(sr, wr1, er1);
+                ei1 = B::mul_add(si, wr1, ei1);
+                or1 = B::mul_add(dr, wi1, or1);
+                oi1 = B::mul_add(di, wi1, oi1);
+                pair += 1;
+            }
+            for (offset, er, ei, or, oi) in [(0, er0, ei0, or0, oi0), (lanes, er1, ei1, or1, oi1)] {
+                let (odd_re, odd_im) = if INVERSE {
+                    (B::sub(zero, oi), or)
+                } else {
+                    (oi, B::sub(zero, or))
+                };
+                let low = output_start + k + offset + 1;
+                let high = output_start + radix - k - offset - lanes;
+                // SAFETY: both low and high batches are within the output buffer.
+                unsafe {
+                    B::store(output_re.add(low), B::add(er, odd_re));
+                    B::store(output_im.add(low), B::add(ei, odd_im));
+                    B::store(output_re.add(high), B::reverse_lanes(B::sub(er, odd_re)));
+                    B::store(output_im.add(high), B::reverse_lanes(B::sub(ei, odd_im)));
+                }
+            }
+            k += 2 * lanes;
+        }
         while k + lanes <= half {
             let mut even_re = B::splat(x0_re);
             let mut even_im = B::splat(x0_im);
