@@ -2,6 +2,10 @@
 name = "benches"
 version = "0.1.0"
 edition = "2024"
+autobins = false
+
+[features]
+perf-scan = []
 
 [dependencies]
 monarch-butterfly = { path = "../../" }
@@ -17,3 +21,63 @@ rustfft = "6.2.0"
 [[bench]]
 name = "comparison"
 harness = false
+
+[[bin]]
+name = "scan_001_020"
+path = "src/bin/scan_001_020.rs"
+required-features = ["perf-scan"]
+test = false
+
+[[bin]]
+name = "scan_021_040"
+path = "src/bin/scan_021_040.rs"
+required-features = ["perf-scan"]
+test = false
+
+[[bin]]
+name = "scan_041_060"
+path = "src/bin/scan_041_060.rs"
+required-features = ["perf-scan"]
+test = false
+
+[[bin]]
+name = "scan_061_080"
+path = "src/bin/scan_061_080.rs"
+required-features = ["perf-scan"]
+test = false
+
+[[bin]]
+name = "scan_081_100"
+path = "src/bin/scan_081_100.rs"
+required-features = ["perf-scan"]
+test = false
+
+[[bin]]
+name = "scan_101_120"
+path = "src/bin/scan_101_120.rs"
+required-features = ["perf-scan"]
+test = false
+
+[[bin]]
+name = "scan_121_140"
+path = "src/bin/scan_121_140.rs"
+required-features = ["perf-scan"]
+test = false
+
+[[bin]]
+name = "scan_141_160"
+path = "src/bin/scan_141_160.rs"
+required-features = ["perf-scan"]
+test = false
+
+[[bin]]
+name = "scan_161_180"
+path = "src/bin/scan_161_180.rs"
+required-features = ["perf-scan"]
+test = false
+
+[[bin]]
+name = "scan_181_200"
+path = "src/bin/scan_181_200.rs"
+required-features = ["perf-scan"]
+test = false
