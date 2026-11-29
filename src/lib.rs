@@ -1,34 +1,28 @@
 use num_complex::Complex;
 use num_traits::{Float, FloatConst};
 
-const MAX_LEN: usize = 16;
-const MAX_ODD_HALF: usize = 7;
+const MAX_LEN: usize = 30;
+const MAX_ODD_HALF: usize = 14;
 const MAX_FACTORS: usize = 4;
 
-/// Returns the forward FFT of exactly `N` samples, where `1 <= N <= 16`.
+/// Returns the forward FFT of exactly `N` samples, where `1 <= N <= 30`.
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
 pub fn fft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> [Complex<T>; N] {
     const {
-        assert!(
-            N >= 1 && N <= MAX_LEN,
-            "FFT size must be between 1 and MAX_LEN"
-        );
+        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 30");
     }
     transform::<N, false, T>(input.as_ref())
 }
 
-/// Returns the unnormalized inverse FFT of exactly `N` samples, where `1 <= N <= 16`.
+/// Returns the unnormalized inverse FFT of exactly `N` samples, where `1 <= N <= 30`.
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
 pub fn ifft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> [Complex<T>; N] {
     const {
-        assert!(
-            N >= 1 && N <= MAX_LEN,
-            "FFT size must be between 1 and MAX_LEN"
-        );
+        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 30");
     }
     transform::<N, true, T>(input.as_ref())
 }
@@ -38,10 +32,7 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     input: &[Complex<T>],
 ) -> [Complex<T>; N] {
     const {
-        assert!(
-            N >= 1 && N <= MAX_LEN,
-            "FFT size must be between 1 and MAX_LEN"
-        );
+        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 30");
     }
     assert_eq!(input.len(), N, "input length must match FFT size");
     let array = core::array::from_fn(|i| input[i]);
@@ -246,6 +237,14 @@ const fn has_radix3_square(n: usize) -> bool {
     factors.len == 2 && factors.factors[0] == 3 && factors.factors[1] == 3
 }
 
+const fn has_radix3_power_of_two(n: usize) -> bool {
+    if n < 6 || n % 3 != 0 {
+        return false;
+    }
+    let m = n / 3;
+    m & (m - 1) == 0
+}
+
 const fn prefer_direct_odd<const N: usize>() -> bool {
     let plan = factorize(N);
     let mut radix_sum = 0;
@@ -265,6 +264,7 @@ enum Algorithm {
     Identity,
     Radix2,
     Radix3Square,
+    Radix3PowerOfTwo,
     OddButterfly,
     Composite,
 }
@@ -280,6 +280,8 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         Algorithm::Radix2
     } else if has_radix3_square(N) && !prefer_direct_odd::<N>() {
         Algorithm::Radix3Square
+    } else if has_radix3_power_of_two(N) {
+        Algorithm::Radix3PowerOfTwo
     } else if N % 2 == 1 && (is_prime(N) || prefer_direct_odd::<N>()) {
         Algorithm::OddButterfly
     } else {
@@ -292,6 +294,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             Algorithm::Identity => input,
             Algorithm::Radix2 => Radix2Butterfly::<N, INVERSE>::split(input),
             Algorithm::Radix3Square => Radix3Square::<N, INVERSE>::split(input),
+            Algorithm::Radix3PowerOfTwo => Radix3PowerOfTwo::<N, INVERSE>::split(input),
             Algorithm::OddButterfly => OddButterfly::<N>::split::<INVERSE, T>(input),
             Algorithm::Composite => CooleyTukey::<N, INVERSE>::split(input),
         }
@@ -300,7 +303,9 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     #[inline(always)]
     fn apply_complex<T: FftRoots<N>>(input: [Complex<T>; N]) -> [Complex<T>; N] {
         match Self::ALGORITHM {
-            Algorithm::OddButterfly => OddButterfly::<N>::split_complex::<INVERSE, T>(input),
+            Algorithm::OddButterfly if N / 2 > 2 => {
+                OddButterfly::<N>::split_complex::<INVERSE, T>(input)
+            }
             _ => Self::apply(Split::from_complex(input)).into_complex(),
         }
     }
@@ -309,7 +314,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 struct Radix2Butterfly<const N: usize, const INVERSE: bool>;
 
 macro_rules! radix2_stage {
-    ($output:ident, $len:literal) => {
+    ($output:ident, $len:expr) => {
         if N >= $len {
             let half = $len / 2;
             let mut base = 0;
@@ -337,60 +342,126 @@ macro_rules! radix2_stage {
     };
 }
 
+macro_rules! radix4_butterfly {
+    ($output:ident, $base:ident, $len:literal, $j:literal) => {
+        if $j < $len / 4 {
+            let i0 = $base + $j;
+            let i1 = i0 + $len / 4;
+            let i2 = i1 + $len / 4;
+            let i3 = i2 + $len / 4;
+            let root_scale = N / $len;
+            let tw1 = scalar_twiddle::<N, INVERSE, T>($j * root_scale);
+            let tw2 = scalar_twiddle::<N, INVERSE, T>(2 * $j * root_scale);
+            let tw3 = scalar_twiddle::<N, INVERSE, T>(3 * $j * root_scale);
+
+            let x0r = $output.re[i0];
+            let x0i = $output.im[i0];
+            let x1r = $output.re[i1].mul_add(tw1.re, -$output.im[i1] * tw1.im);
+            let x1i = $output.im[i1].mul_add(tw1.re, $output.re[i1] * tw1.im);
+            let x2r = $output.re[i2].mul_add(tw2.re, -$output.im[i2] * tw2.im);
+            let x2i = $output.im[i2].mul_add(tw2.re, $output.re[i2] * tw2.im);
+            let x3r = $output.re[i3].mul_add(tw3.re, -$output.im[i3] * tw3.im);
+            let x3i = $output.im[i3].mul_add(tw3.re, $output.re[i3] * tw3.im);
+
+            let e0r = x0r + x2r;
+            let e0i = x0i + x2i;
+            let e1r = x0r - x2r;
+            let e1i = x0i - x2i;
+            let s1r = x1r + x3r;
+            let s1i = x1i + x3i;
+            let d1r = x1r - x3r;
+            let d1i = x1i - x3i;
+            let (o1r, o1i) = if INVERSE { (-d1i, d1r) } else { (d1i, -d1r) };
+
+            $output.re[i0] = e0r + s1r;
+            $output.im[i0] = e0i + s1i;
+            $output.re[i1] = e1r + o1r;
+            $output.im[i1] = e1i + o1i;
+            $output.re[i2] = e0r - s1r;
+            $output.im[i2] = e0i - s1i;
+            $output.re[i3] = e1r - o1r;
+            $output.im[i3] = e1i - o1i;
+        }
+    };
+}
+
 macro_rules! radix4_stage {
-    ($output:ident) => {
-        if N >= 4 {
+    ($output:ident, $len:literal) => {
+        if N >= $len {
             let mut base = 0;
             while base < N {
-                let x0r = $output.re[base];
-                let x0i = $output.im[base];
-                let x1r = $output.re[base + 1];
-                let x1i = $output.im[base + 1];
-                let x2r = $output.re[base + 2];
-                let x2i = $output.im[base + 2];
-                let x3r = $output.re[base + 3];
-                let x3i = $output.im[base + 3];
-
-                let e0r = x0r + x2r;
-                let e0i = x0i + x2i;
-                let e1r = x0r - x2r;
-                let e1i = x0i - x2i;
-                let s1r = x1r + x3r;
-                let s1i = x1i + x3i;
-                let d1r = x1r - x3r;
-                let d1i = x1i - x3i;
-                let (o1r, o1i) = if INVERSE { (-d1i, d1r) } else { (d1i, -d1r) };
-
-                $output.re[base] = e0r + s1r;
-                $output.im[base] = e0i + s1i;
-                $output.re[base + 1] = e1r + o1r;
-                $output.im[base + 1] = e1i + o1i;
-                $output.re[base + 2] = e0r - s1r;
-                $output.im[base + 2] = e0i - s1i;
-                $output.re[base + 3] = e1r - o1r;
-                $output.im[base + 3] = e1i - o1i;
-                base += 4;
+                radix4_butterfly!($output, base, $len, 0);
+                radix4_butterfly!($output, base, $len, 1);
+                radix4_butterfly!($output, base, $len, 2);
+                radix4_butterfly!($output, base, $len, 3);
+                base += $len;
             }
         }
     };
 }
 
 impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
-    const BIT_REVERSED: [usize; N] = {
-        let mut indices = [0; N];
+    const BITS: usize = {
         let mut bits = 0;
         while (1usize << bits) < N {
             bits += 1;
         }
+        bits
+    };
+
+    const BIT_REVERSED: [usize; N] = {
+        let mut indices = [0; N];
         let mut i = 0;
         while i < N {
             let mut source = i;
             let mut reversed = 0;
             let mut bit = 0;
-            while bit < bits {
+            while bit < Self::BITS {
                 reversed = (reversed << 1) | (source & 1);
                 source >>= 1;
                 bit += 1;
+            }
+            indices[i] = reversed;
+            i += 1;
+        }
+        indices
+    };
+
+    const DIGIT_REVERSED: [usize; N] = {
+        let bits = Self::BITS;
+        let mut widths = [0; MAX_FACTORS];
+        let mut groups = 0;
+        while groups < bits / 2 {
+            widths[groups] = 2;
+            groups += 1;
+        }
+        if bits % 2 == 1 {
+            widths[groups] = 1;
+            groups += 1;
+        }
+
+        let mut shifts = [0; MAX_FACTORS];
+        let mut shift = 0;
+        let mut group = 0;
+        while group < groups {
+            shifts[group] = shift;
+            shift += widths[group];
+            group += 1;
+        }
+
+        let mut indices = [0; N];
+        let mut i = 0;
+        while i < N {
+            let mut reversed = 0;
+            let mut destination_shift = 0;
+            let mut group = groups;
+            while group > 0 {
+                group -= 1;
+                let width = widths[group];
+                let mask = (1 << width) - 1;
+                let digit = (i >> shifts[group]) & mask;
+                reversed |= digit << destination_shift;
+                destination_shift += width;
             }
             indices[i] = reversed;
             i += 1;
@@ -407,18 +478,31 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
         };
         let mut i = 0;
         while i < N {
-            let source = Self::BIT_REVERSED[i];
+            let source = if Self::BITS <= 3 {
+                Self::DIGIT_REVERSED[i]
+            } else {
+                Self::BIT_REVERSED[i]
+            };
             output.re[i] = input.re[source];
             output.im[i] = input.im[source];
             i += 1;
         }
 
-        if N < 4 {
+        if Self::BITS == 1 {
             radix2_stage!(output, 2);
+        } else if Self::BITS <= 3 {
+            // Keep short plans in radix-4 form; deeper plans use radix-2
+            // stages to limit the live values in each butterfly.
+            radix4_stage!(output, 4);
+            if Self::BITS % 2 == 1 {
+                radix2_stage!(output, N);
+            }
+        } else {
+            radix2_stage!(output, 2);
+            radix2_stage!(output, 4);
+            radix2_stage!(output, 8);
+            radix2_stage!(output, 16);
         }
-        radix4_stage!(output);
-        radix2_stage!(output, 8);
-        radix2_stage!(output, 16);
         output
     }
 }
@@ -760,13 +844,133 @@ impl<const N: usize, const INVERSE: bool> Radix3Square<N, INVERSE> {
     }
 }
 
+// Decompose lengths of the form 3 * 2^m into three strided power-of-two FFTs,
+// then combine them with a radix-3 butterfly. The fixed-capacity buffers keep
+// this generic without requiring `[T; N / 3]` (which Rust cannot express).
+struct Radix3PowerOfTwo<const N: usize, const INVERSE: bool>;
+
+impl<const N: usize, const INVERSE: bool> Radix3PowerOfTwo<N, INVERSE> {
+    #[inline(always)]
+    fn radix2<T: FftRoots<N>>(mut values: Split<T, N>, len: usize) -> Split<T, N> {
+        let zero = T::zero();
+        let mut permuted = Split {
+            re: [zero; N],
+            im: [zero; N],
+        };
+        let mut i = 0;
+        while i < len {
+            let mut source = i;
+            let mut reversed = 0;
+            let mut bit = 0;
+            while bit < len.trailing_zeros() {
+                reversed = (reversed << 1) | (source & 1);
+                source >>= 1;
+                bit += 1;
+            }
+            permuted.re[i] = values.re[reversed];
+            permuted.im[i] = values.im[reversed];
+            i += 1;
+        }
+        values = permuted;
+
+        let mut stage_len = 2;
+        while stage_len <= len {
+            let half = stage_len / 2;
+            // The sub-FFT roots are W_(N/3), represented by the parent
+            // table W_N, so stage twiddles use N / stage_len.
+            let root_scale = N / stage_len;
+            let mut base = 0;
+            while base < len {
+                let mut j = 0;
+                while j < half {
+                    let a = base + j;
+                    let b = a + half;
+                    let tw = scalar_twiddle::<N, INVERSE, T>(j * root_scale);
+                    let tr = values.re[b].mul_add(tw.re, -values.im[b] * tw.im);
+                    let ti = values.im[b].mul_add(tw.re, values.re[b] * tw.im);
+                    let ar = values.re[a];
+                    let ai = values.im[a];
+                    values.re[a] = ar + tr;
+                    values.im[a] = ai + ti;
+                    values.re[b] = ar - tr;
+                    values.im[b] = ai - ti;
+                    j += 1;
+                }
+                base += stage_len;
+            }
+            stage_len *= 2;
+        }
+        values
+    }
+
+    #[inline(always)]
+    fn split<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
+        let zero = T::zero();
+        let len = N / 3;
+        let mut row0 = Split {
+            re: [zero; N],
+            im: [zero; N],
+        };
+        let mut row1 = Split {
+            re: [zero; N],
+            im: [zero; N],
+        };
+        let mut row2 = Split {
+            re: [zero; N],
+            im: [zero; N],
+        };
+        let mut j = 0;
+        while j < len {
+            row0.re[j] = input.re[3 * j];
+            row0.im[j] = input.im[3 * j];
+            row1.re[j] = input.re[3 * j + 1];
+            row1.im[j] = input.im[3 * j + 1];
+            row2.re[j] = input.re[3 * j + 2];
+            row2.im[j] = input.im[3 * j + 2];
+            j += 1;
+        }
+        let row0 = Self::radix2(row0, len);
+        let row1 = Self::radix2(row1, len);
+        let row2 = Self::radix2(row2, len);
+
+        let mut output = Split {
+            re: [zero; N],
+            im: [zero; N],
+        };
+        let mut k = 0;
+        while k < len {
+            let tw1 = scalar_twiddle::<N, INVERSE, T>(k);
+            let tw2 = scalar_twiddle::<N, INVERSE, T>(2 * k);
+            let x0 = (row0.re[k], row0.im[k]);
+            let x1 = (
+                row1.re[k].mul_add(tw1.re, -row1.im[k] * tw1.im),
+                row1.im[k].mul_add(tw1.re, row1.re[k] * tw1.im),
+            );
+            let x2 = (
+                row2.re[k].mul_add(tw2.re, -row2.im[k] * tw2.im),
+                row2.im[k].mul_add(tw2.re, row2.re[k] * tw2.im),
+            );
+            let values = radix3_values::<T, INVERSE>(x0, x1, x2);
+            output.re[k] = values.0 .0;
+            output.im[k] = values.0 .1;
+            output.re[k + len] = values.1 .0;
+            output.im[k + len] = values.1 .1;
+            output.re[k + 2 * len] = values.2 .0;
+            output.im[k + 2 * len] = values.2 .1;
+            k += 1;
+        }
+        output
+    }
+}
+
 // Mixed-radix Cooley-Tukey. Recursion consumes the const factor plan while
 // both work arrays keep a fixed capacity of `N`.
 struct CooleyTukey<const N: usize, const INVERSE: bool>;
 
 macro_rules! cooley_stage {
     ($method:ident, $next:ident, $depth:literal, $prefix:expr) => {
-        #[inline(always)]
+        #[cfg_attr(debug_assertions, inline)]
+        #[cfg_attr(not(debug_assertions), inline(always))]
         #[allow(clippy::too_many_arguments)]
         fn $method<T: FftRoots<N>>(
             input: &Split<T, N>,
@@ -874,6 +1078,19 @@ macro_rules! cooley_stage {
                 output
             );
 
+            let mut branch_index = 7;
+            while branch_index < radix {
+                Self::$next(
+                    input,
+                    input_start + branch_index * input_stride,
+                    input_stride * radix,
+                    output_start + branch_index * sub_len,
+                    scratch,
+                    output,
+                );
+                branch_index += 1;
+            }
+
             Self::combine_q::<0, T>(scratch, output, output_start, sub_len, radix, root_scale);
             Self::combine_q::<1, T>(scratch, output, output_start, sub_len, radix, root_scale);
             Self::combine_q::<2, T>(scratch, output, output_start, sub_len, radix, root_scale);
@@ -897,7 +1114,8 @@ macro_rules! cooley_stage {
 impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     const FACTORIZATION: Factorization = factorize(N);
 
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine_q<const Q: usize, T: FftRoots<N>>(
         scratch: &Split<T, N>,
         output: &mut Split<T, N>,
@@ -911,7 +1129,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine_radix<const R: usize, T: FftRoots<N>>(
         scratch: &Split<T, N>,
         output: &mut Split<T, N>,
@@ -947,7 +1166,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine_radix2<T: FftRoots<N>>(
         scratch: &Split<T, N>,
         output: &mut Split<T, N>,
@@ -969,7 +1189,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         output.im[b] = scratch.im[a] - bi;
     }
 
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine_radix3<T: FftRoots<N>>(
         scratch: &Split<T, N>,
         output: &mut Split<T, N>,
@@ -1014,7 +1235,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         output.im[i2] = even_im - odd_im;
     }
 
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine<T: FftRoots<N>>(
         scratch: &Split<T, N>,
         output: &mut Split<T, N>,
@@ -1029,11 +1251,18 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             3 => Self::combine_radix3(scratch, output, output_start, q, sub_len, root_scale),
             5 => Self::combine_radix::<5, T>(scratch, output, output_start, q, sub_len, root_scale),
             7 => Self::combine_radix::<7, T>(scratch, output, output_start, q, sub_len, root_scale),
+            11 => {
+                Self::combine_radix::<11, T>(scratch, output, output_start, q, sub_len, root_scale)
+            }
+            13 => {
+                Self::combine_radix::<13, T>(scratch, output, output_start, q, sub_len, root_scale)
+            }
             _ => unreachable!("unsupported factor in fixed-size FFT plan"),
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn split<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
         let zero = T::zero();
         let mut output = Split {
@@ -1068,7 +1297,8 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
             * CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[2]
     );
 
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn stage4<T: FftRoots<N>>(
         input: &Split<T, N>,
         input_start: usize,

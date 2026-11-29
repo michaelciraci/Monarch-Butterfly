@@ -1,4 +1,4 @@
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use monarch_butterfly::fft;
 use num_complex::Complex;
 use num_traits::{Float, NumCast};
@@ -85,6 +85,20 @@ fn bench_comparisons(c: &mut Criterion) {
     bench_size::<14>(c);
     bench_size::<15>(c);
     bench_size::<16>(c);
+    bench_size::<17>(c);
+    bench_size::<18>(c);
+    bench_size::<19>(c);
+    bench_size::<20>(c);
+    bench_size::<21>(c);
+    bench_size::<22>(c);
+    bench_size::<23>(c);
+    bench_size::<24>(c);
+    bench_size::<25>(c);
+    bench_size::<26>(c);
+    bench_size::<27>(c);
+    bench_size::<28>(c);
+    bench_size::<29>(c);
+    bench_size::<30>(c);
 }
 
 criterion_group!(benches, bench_comparisons);
