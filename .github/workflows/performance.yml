@@ -4,9 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       baseline:
-        description: Baseline full commit SHA, branch, or tag
-        required: true
-        default: e1db82cef49f5254725e2146036fdac3d8ec5522
+        description: Optional baseline full commit SHA, branch, or tag (defaults to candidate)
+        required: false
       sizes:
         description: Sizes to benchmark (comma-separated sizes or ranges)
         required: true
@@ -50,7 +49,7 @@ jobs:
       - name: Check out baseline
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.baseline || 'e1db82cef49f5254725e2146036fdac3d8ec5522' }}
+          ref: ${{ inputs.baseline || github.sha }}
           path: baseline
       - name: Select stable Rust
         run: |

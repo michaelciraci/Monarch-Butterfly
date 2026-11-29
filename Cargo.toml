@@ -13,6 +13,8 @@ exclude = ["assets/", ".*"]
 
 [features]
 std = ["num-traits/std"]
+# Benchmark the direct-prime planner across architectures.
+force-direct-primes = []
 
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }

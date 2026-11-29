@@ -38,7 +38,9 @@ def prepare(root, source, destination, env, shards):
     for name in [*shards, *(['compare_rustfft'] if destination.name == 'candidate' else [])]:
         print(f'Building {destination.name}: {name}', file=sys.stderr, flush=True)
         subprocess.run(['cargo', 'build', '--manifest-path', str(manifest), '--release',
-                        '--features', 'rustfft-compare' if name == 'compare_rustfft' else 'perf-scan',
+                        '--features', ('rustfft-compare' if name == 'compare_rustfft'
+                                       else 'force-direct-primes' if destination.name == 'direct'
+                                       else 'perf-scan'),
                         '--bin', name, '--jobs', '1', '--locked'],
                        cwd=destination, env=build_env, check=True)
     return destination / 'target' / 'release'
@@ -77,6 +79,9 @@ def main():
         parser.error('trials, rounds, and budget must be positive')
     sources = {'baseline': args.baseline.resolve(), 'candidate': args.candidate.resolve()}
     revisions = {key: command(['git', 'rev-parse', 'HEAD'], cwd=path) for key, path in sources.items()}
+    dirty = {key: bool(command(['git', 'status', '--porcelain'], cwd=path)) for key, path in sources.items()}
+    same_source = (sources['baseline'] == sources['candidate'] or
+                   (revisions['baseline'] == revisions['candidate'] and not any(dirty.values())))
     env = os.environ.copy()
     # Both builds and RustFFT see the same host features. Explicitly override any
     # inherited target directory so the two revisions cannot share binaries.
@@ -88,28 +93,27 @@ def main():
     records = []
     with tempfile.TemporaryDirectory(prefix='monarch-paired-') as temporary:
         temporary = Path(temporary)
-        binaries = {key: prepare(HARNESS, path, temporary / key, env, shards)
-                    for key, path in sources.items()}
+        binaries = {'candidate': prepare(HARNESS, sources['candidate'], temporary / 'candidate', env, shards)}
+        if same_source:
+            print('Baseline and candidate are the same source; reusing the binary', file=sys.stderr, flush=True)
+            binaries['baseline'] = binaries['candidate']
+        else:
+            binaries['baseline'] = prepare(HARNESS, sources['baseline'], temporary / 'baseline', env, shards)
         if args.probe_direct:
-            # An isolated probe, never a mutation of either checkout. Fail closed
-            # if the candidate's planner no longer matches this known interface.
+            # Run the focused correctness checks on an isolated copy, so local
+            # checkouts do not gain a generated lockfile or build artifacts.
             probe = temporary / 'direct-source'
             shutil.copytree(sources['candidate'], probe, ignore=shutil.ignore_patterns(
                 '.git', 'target', 'crates', 'expanded.rs', 'HANDOFF.md', '__pycache__'))
-            library = probe / 'src' / 'lib.rs'
-            code = library.read_text()
-            marker = 'const fn prefer_bluestein(n: usize) -> bool {'
-            if code.count(marker) != 1:
-                raise ValueError('cannot safely construct direct-prime probe for this revision')
-            library.write_text(code.replace(marker, marker + '\n    if n <= 200 { return false; }', 1))
-            print('Testing the temporary direct-prime probe', file=sys.stderr, flush=True)
+            print('Testing the direct-prime feature', file=sys.stderr, flush=True)
             if not (probe / 'Cargo.lock').exists():
                 subprocess.run(['cargo', 'generate-lockfile', '--manifest-path', str(probe / 'Cargo.toml')],
                                cwd=probe, env=env, check=True)
             subprocess.run(['cargo', 'test', '--manifest-path', str(probe / 'Cargo.toml'),
-                            '--locked', '--test', 'prime_planner', '--jobs', '1'],
+                            '--locked', '--features', 'force-direct-primes',
+                            '--test', 'prime_planner', '--jobs', '1'],
                            cwd=probe, env=env, check=True)
-            binaries['direct'] = prepare(HARNESS, probe, temporary / 'direct', env, shards)
+            binaries['direct'] = prepare(HARNESS, sources['candidate'], temporary / 'direct', env, shards)
         for low, group in groups.items():
             shard = f'scan_{low:03d}_{low + 19:03d}'
             for trial in range(args.trials):
@@ -138,10 +142,10 @@ def main():
                 'cargo': command(['cargo', '--version']), 'rustflags': env['RUSTFLAGS'],
                 'harness_lock_sha256': hashlib.sha256((HARNESS / 'Cargo.lock').read_bytes()).hexdigest(),
                 'revisions': revisions,
-                'dirty_checkouts': {key: bool(command(['git', 'status', '--porcelain'], cwd=path))
-                                    for key, path in sources.items()},
+                'dirty_checkouts': dirty, 'baseline_binary_reused': same_source,
                 'sizes': sizes, 'budget_ms': args.budget_ms, 'rounds': args.rounds, 'trials': args.trials,
-                'direct_probe': args.probe_direct}
+                'direct_probe': args.probe_direct,
+                'direct_probe_feature': 'force-direct-primes' if args.probe_direct else None}
     cpuinfo = Path('/proc/cpuinfo')
     if cpuinfo.exists():
         metadata['cpuinfo'] = cpuinfo.read_text()

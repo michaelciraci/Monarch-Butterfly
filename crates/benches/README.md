@@ -55,11 +55,12 @@ runs reuse Cargo's compiled artifacts.
 The `Performance comparison` GitHub Actions workflow builds two checkouts on
 standard x86-64 Linux, ARM64 Linux, and Apple Silicon macOS runners. It runs
 focused correctness tests on the candidate, then compares the baseline and
-candidate against RustFFT on the same runner. It also tests and benchmarks an
-isolated copy of the candidate with the direct-prime planner forced for sizes
-through 200, so x86 can be compared with the current Bluestein selection. The
-probe never modifies the checkout. Each outer trial alternates the measurement
-order; the JSON artifact retains each trial's median. The workflow also puts a table of medians and ratios in its job summary and keeps artifacts
+candidate against RustFFT on the same runner. It also tests and benchmarks the
+candidate with the `force-direct-primes` Cargo feature enabled, selecting the
+direct planner through size 200. This lets us compare it with the default
+Bluestein selection on x86 without modifying the checkout. Each outer trial alternates the measurement
+order; the JSON artifact retains each trial's median. The workflow also puts a
+table of medians and ratios in its job summary and keeps artifacts
 for seven days. It does not fail the job for a performance change: hosted
 runners can be noisy, so repeat suspected differences before drawing conclusions.
 
@@ -67,16 +68,19 @@ Until this workflow exists on the default branch, pushes to
 `convert-proc-macro-to-const-generics` that change the workflow, benchmark,
 transform, or focused-test files trigger it. After it exists on the default
 branch, select **Actions → Performance comparison → Run workflow**, choose the
-candidate branch, and enter a baseline full commit SHA, branch, or tag. A push
-uses `e1db82c` as its baseline; manual runs default to that commit but can choose another.
-The checked-out branch's commit is always the candidate. The default sizes are
+candidate branch, and optionally enter a baseline full commit SHA, branch, or
+tag. The checked-out branch's commit is always the candidate. Pushes and manual
+runs without a baseline use the candidate itself as the baseline. In that case
+the baseline/candidate ratio shows measurement noise, while direct/candidate
+measures the planner choice. The default sizes are
 `31,62,70,93,103,107,109,113,124,127,157,163,167,173,179,181,191,193,197,199`.
 Manual runs can supply other sizes or ranges, such as `31,53-61,199`.
 
 The comparison uses the candidate's benchmark harness and pinned benchmark
-`Cargo.lock` for both Monarch revisions, building them in separate directories
-with `-C target-cpu=native`. Both revisions must expose the current `fft` and
-`ifft` API. RustFFT uses its own runtime planner and may use instruction sets
+`Cargo.lock` for both Monarch revisions, building different revisions in
+separate directories with `-C target-cpu=native`. When both checkouts are the
+same clean revision, the default-planner binary is reused. Both revisions must
+expose the current `fft` and `ifft` API and compile on the selected runner. RustFFT uses its own runtime planner and may use instruction sets
 beyond Monarch's SSE2 backend on x86. The RustFFT timing includes copying the
 input into an in-place buffer and reuses its plan and scratch space; Monarch
 receives its input by value. Read the ratios as results for these measurement
@@ -84,8 +88,8 @@ conditions, not as a universal speed ranking. CPU metadata, compiler version,
 flags, revision IDs and benchmark settings accompany the trial medians. A
 `candidate/baseline` ratio below 1 means the candidate was faster; likewise,
 `candidate/rustfft` below 1 means Monarch was faster than RustFFT on that runner.
-`direct/candidate` compares the temporary forced-direct planner with the
-candidate; a value below 1 favors direct. For sizes already using direct, or
+`direct/candidate` compares the feature-enabled direct planner with the
+default candidate; a value below 1 favors direct. For sizes already using direct, or
 non-prime sizes, the probe uses the same algorithm as the candidate.
 Compare ratios within each runner, not absolute times across runners.
 

@@ -310,27 +310,33 @@ mod simd_backend {
 
         #[inline(always)]
         fn splat(value: f32) -> Self::Vector {
-            _mm_set1_ps(value)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_set1_ps(value) }
         }
         #[inline(always)]
         fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector {
-            _mm_add_ps(a, b)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_add_ps(a, b) }
         }
         #[inline(always)]
         fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector {
-            _mm_sub_ps(a, b)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_sub_ps(a, b) }
         }
         #[inline(always)]
         fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector {
-            _mm_mul_ps(a, b)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_mul_ps(a, b) }
         }
         #[inline(always)]
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
-            _mm_add_ps(_mm_mul_ps(a, b), c)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_add_ps(_mm_mul_ps(a, b), c) }
         }
         #[inline(always)]
         fn reverse_lanes(value: Self::Vector) -> Self::Vector {
-            _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 1, 2, 3))
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_shuffle_ps(value, value, 0b0001_1011) }
         }
     }
 
@@ -352,27 +358,33 @@ mod simd_backend {
 
         #[inline(always)]
         fn splat(value: f64) -> Self::Vector {
-            _mm_set1_pd(value)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_set1_pd(value) }
         }
         #[inline(always)]
         fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector {
-            _mm_add_pd(a, b)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_add_pd(a, b) }
         }
         #[inline(always)]
         fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector {
-            _mm_sub_pd(a, b)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_sub_pd(a, b) }
         }
         #[inline(always)]
         fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector {
-            _mm_mul_pd(a, b)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_mul_pd(a, b) }
         }
         #[inline(always)]
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
-            _mm_add_pd(_mm_mul_pd(a, b), c)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_add_pd(_mm_mul_pd(a, b), c) }
         }
         #[inline(always)]
         fn reverse_lanes(value: Self::Vector) -> Self::Vector {
-            _mm_shuffle_pd(value, value, 0b01)
+            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
+            unsafe { _mm_shuffle_pd(value, value, 0b01) }
         }
     }
 }
@@ -483,6 +495,9 @@ const fn bluestein_len(n: usize) -> usize {
 }
 
 const fn prefer_bluestein(n: usize) -> bool {
+    if cfg!(feature = "force-direct-primes") && n <= 200 {
+        return false;
+    }
     // Measurements on AArch64 favor direct prime butterflies through N=200.
     // Keep the cost model for other targets and larger transforms.
     if cfg!(target_arch = "aarch64") && n <= 200 {
