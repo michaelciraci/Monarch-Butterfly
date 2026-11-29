@@ -6,9 +6,11 @@ edition = "2024"
 [dependencies]
 monarch-butterfly = { path = "../../" }
 num-complex = "0.4.6"
+wide = "1.7.1"
 
 [dev-dependencies]
 criterion = "0.5"
+num-traits = "*"
 # fftw = "0.8.0"
 rustfft = "6.2.0"
 

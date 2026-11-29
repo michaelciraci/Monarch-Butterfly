@@ -5,7 +5,6 @@ edition = "2021"
 description = "Allocation-free, const-generic FFTs for small fixed sizes"
 license = "MIT"
 documentation = "https://docs.rs/monarch-butterfly"
-homepage = "https://github.com/michaelciraci/Monarch-Butterfly"
 repository = "https://github.com/michaelciraci/Monarch-Butterfly"
 rust-version = "1.85"
 keywords = ["fft", "dft", "discrete", "fourier", "no_std"]
@@ -19,6 +18,7 @@ std = ["num-traits/std"]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }
 num-traits = { version = "0.2", default-features = false, features = ["libm"] }
 trig-const = { version = "0.4", default-features = false }
+wide = "0.7.33"
 
 [dev-dependencies]
 rustfft = "6.2.0"

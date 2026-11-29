@@ -40,6 +40,15 @@ macro_rules! compare_against_rustfft {
             let monarch = fft::<$n, _, _>(&buf);
             plan.process(&mut buf);
             assert_slice_equal!(monarch, buf);
+
+            let mut p = rustfft::FftPlanner::new();
+            let plan = p.plan_fft_forward($n);
+            let mut buf: Vec<_> = (0..$n)
+                .map(|i| Complex::<f32>::new(i as f32 + 7.0, (i * i % 31) as f32))
+                .collect();
+            let monarch = fft::<$n, _, _>(&buf);
+            plan.process(&mut buf);
+            assert_slice_equal!(monarch, buf);
         }
     };
 }
