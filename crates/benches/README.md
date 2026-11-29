@@ -58,8 +58,11 @@ focused correctness tests on the candidate, then compares the baseline and
 candidate against RustFFT on the same runner. It also tests and benchmarks the
 candidate with the `force-direct-primes` Cargo feature enabled, selecting the
 direct planner through size 200. This lets us compare it with the default
-Bluestein selection on x86 without modifying the checkout. Each outer trial alternates the measurement
-order; the JSON artifact retains each trial's median. The workflow also puts a
+Bluestein selection on x86 without modifying the checkout. It also tests and
+benchmarks the `experimental-rader` feature for primes whose size minus one has
+only factors up to 11. This is an opt-in measurement mode, not a production
+planner: it is substantially slower for several sizes and precisions. If both
+features are enabled together, `force-direct-primes` takes precedence. Each outer trial alternates the measurement order; the JSON artifact retains each trial's median. The workflow also puts a
 table of medians and ratios in its job summary and keeps artifacts
 for seven days. It does not fail the job for a performance change: hosted
 runners can be noisy, so repeat suspected differences before drawing conclusions.
@@ -73,7 +76,7 @@ tag. The checked-out branch's commit is always the candidate. Pushes and manual
 runs without a baseline use the candidate itself as the baseline. In that case
 the baseline/candidate ratio shows measurement noise, while direct/candidate
 measures the planner choice. The default sizes are
-`31,62,70,93,103,107,109,113,124,127,157,163,167,173,179,181,191,193,197,199`.
+`17,19,23,29,31,37,41,43,61,62,67,70,71,73,89,93,97,101,103,107,109,113,124,127,151,157,163,167,173,179,181,191,193,197,199`.
 Manual runs can supply other sizes or ranges, such as `31,53-61,199`.
 
 The comparison uses the candidate's benchmark harness and pinned benchmark
@@ -89,9 +92,10 @@ flags, revision IDs and benchmark settings accompany the trial medians. A
 `candidate/baseline` ratio below 1 means the candidate was faster; likewise,
 `candidate/rustfft` below 1 means Monarch was faster than RustFFT on that runner.
 `direct/candidate` compares the feature-enabled direct planner with the
-default candidate; a value below 1 favors direct. For sizes already using direct, or
-non-prime sizes, the probe uses the same algorithm as the candidate.
-Compare ratios within each runner, not absolute times across runners.
+default candidate; a value below 1 favors direct. `rader_feature/candidate` compares the Rader-feature build with the default.
+`rader_feature/direct` compares the two feature builds. For sizes outside a
+probe's selection, that feature build uses the same algorithm as the candidate;
+for example, size 103 does not select Rader. Compare ratios within each runner, not absolute times across runners.
 
 To run the same comparison locally, check out both revisions in separate
 folders and run from the candidate checkout:
@@ -99,7 +103,7 @@ folders and run from the candidate checkout:
 ```sh
 python3 crates/benches/paired_scan.py \
   --baseline /path/to/baseline --candidate . \
-  --sizes 31,62,103,199 --trials 4 --rounds 3 --budget-ms 5 --probe-direct \
+  --sizes 31,62,103,163,193,199 --trials 4 --rounds 3 --budget-ms 5 --probe-direct --probe-rader \
   --output crates/benches/results/paired.json
 ```
 

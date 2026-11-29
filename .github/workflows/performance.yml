@@ -9,7 +9,7 @@ on:
       sizes:
         description: Sizes to benchmark (comma-separated sizes or ranges)
         required: true
-        default: '31,62,70,93,103,107,109,113,124,127,157,163,167,173,179,181,191,193,197,199'
+        default: '17,19,23,29,31,37,41,43,61,62,67,70,71,73,89,93,97,101,103,107,109,113,124,127,151,157,163,167,173,179,181,191,193,197,199'
   # Allows the first version of this workflow to be tested before it reaches
   # the default branch. Remove or update the branch filter if it is renamed.
   push:
@@ -18,6 +18,9 @@ on:
       - '.github/workflows/performance.yml'
       - 'crates/benches/**'
       - 'src/**'
+      - 'tests/rader.rs'
+      - 'tests/rader_large.rs'
+      - 'tests/rader_signals.rs'
       - 'tests/prime_planner.rs'
       - 'tests/large_radix.rs'
       - 'tests/support/**'
@@ -40,7 +43,7 @@ jobs:
       CARGO_BUILD_JOBS: '1'
       CARGO_PROFILE_TEST_DEBUG: '0'
       RUSTFLAGS: '-C target-cpu=native'
-      BENCH_SIZES: ${{ inputs.sizes || '31,62,70,93,103,107,109,113,124,127,157,163,167,173,179,181,191,193,197,199' }}
+      BENCH_SIZES: ${{ inputs.sizes || '17,19,23,29,31,37,41,43,61,62,67,70,71,73,89,93,97,101,103,107,109,113,124,127,151,157,163,167,173,179,181,191,193,197,199' }}
     steps:
       - name: Check out candidate
         uses: actions/checkout@v4
@@ -63,6 +66,7 @@ jobs:
         run: |
           cargo test --locked --test prime_planner --jobs 1
           cargo test --locked --test large_radix --jobs 1
+          cargo test --locked --features experimental-rader --lib --jobs 1
       - name: Measure both revisions and RustFFT
         shell: bash
         run: |
@@ -70,7 +74,7 @@ jobs:
           mkdir -p benchmark-results
           python3 candidate/crates/benches/paired_scan.py \
             --baseline baseline --candidate candidate --sizes "$BENCH_SIZES" \
-            --trials 4 --rounds 3 --budget-ms 5 --probe-direct \
+            --trials 4 --rounds 3 --budget-ms 5 --probe-direct --probe-rader \
             --output benchmark-results/results.json | tee benchmark-results/summary.txt
           {
             echo '```'

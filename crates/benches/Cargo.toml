@@ -8,6 +8,7 @@ autobins = false
 perf-scan = []
 rustfft-compare = ["perf-scan", "dep:rustfft"]
 force-direct-primes = ["perf-scan", "monarch-butterfly/force-direct-primes"]
+experimental-rader = ["perf-scan", "monarch-butterfly/experimental-rader"]
 
 [dependencies]
 monarch-butterfly = { path = "../../" }

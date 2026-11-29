@@ -15,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 
+# Importing scan must not make a clean candidate checkout appear modified.
+sys.dont_write_bytecode = True
 from scan import sizes_from_spec
 
 HARNESS = Path(__file__).resolve().parent
@@ -32,7 +34,13 @@ def prepare(root, source, destination, env, shards):
     old = 'path = "../../"'
     if contents.count(old) != 1:
         raise ValueError('unexpected Monarch dependency in benchmark manifest')
-    manifest.write_text(contents.replace(old, 'path = ' + json.dumps(str(source))))
+    contents = contents.replace(old, 'path = ' + json.dumps(str(source)))
+    if destination.name == 'baseline':
+        # The shared harness must also compile against revisions that predate
+        # either benchmark-only feature; the baseline never enables them.
+        contents = contents.replace('"monarch-butterfly/force-direct-primes"', '')
+        contents = contents.replace('"monarch-butterfly/experimental-rader"', '')
+    manifest.write_text(contents)
     build_env = env.copy()
     build_env['CARGO_TARGET_DIR'] = str(destination / 'target')
     for name in [*shards, *(['compare_rustfft'] if destination.name == 'candidate' else [])]:
@@ -40,6 +48,7 @@ def prepare(root, source, destination, env, shards):
         subprocess.run(['cargo', 'build', '--manifest-path', str(manifest), '--release',
                         '--features', ('rustfft-compare' if name == 'compare_rustfft'
                                        else 'force-direct-primes' if destination.name == 'direct'
+                                       else 'experimental-rader' if destination.name == 'rader'
                                        else 'perf-scan'),
                         '--bin', name, '--jobs', '1', '--locked'],
                        cwd=destination, env=build_env, check=True)
@@ -66,12 +75,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', type=Path, required=True, help='baseline source checkout')
     parser.add_argument('--candidate', type=Path, required=True, help='candidate source checkout')
-    parser.add_argument('--sizes', default='31,62,70,93,103,107,109,113,124,127,157,163,167,173,179,181,191,193,197,199')
+    parser.add_argument('--sizes', default='17,19,23,29,31,37,41,43,61,62,67,70,71,73,89,93,97,101,103,107,109,113,124,127,151,157,163,167,173,179,181,191,193,197,199')
     parser.add_argument('--trials', type=int, default=3, help='alternating outer trials')
     parser.add_argument('--rounds', type=int, default=3, help='measurement rounds per case per trial')
     parser.add_argument('--budget-ms', type=int, default=5)
     parser.add_argument('--probe-direct', action='store_true',
                         help='also benchmark a temporary candidate with direct primes through 200')
+    parser.add_argument('--probe-rader', action='store_true',
+                        help='also benchmark the experimental Rader planner')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     sizes = sorted(sizes_from_spec(args.sizes))
@@ -99,36 +110,44 @@ def main():
             binaries['baseline'] = binaries['candidate']
         else:
             binaries['baseline'] = prepare(HARNESS, sources['baseline'], temporary / 'baseline', env, shards)
-        if args.probe_direct:
+        if args.probe_direct or args.probe_rader:
             # Run the focused correctness checks on an isolated copy, so local
             # checkouts do not gain a generated lockfile or build artifacts.
             probe = temporary / 'direct-source'
             shutil.copytree(sources['candidate'], probe, ignore=shutil.ignore_patterns(
                 '.git', 'target', 'crates', 'expanded.rs', 'HANDOFF.md', '__pycache__'))
-            print('Testing the direct-prime feature', file=sys.stderr, flush=True)
             if not (probe / 'Cargo.lock').exists():
                 subprocess.run(['cargo', 'generate-lockfile', '--manifest-path', str(probe / 'Cargo.toml')],
                                cwd=probe, env=env, check=True)
-            subprocess.run(['cargo', 'test', '--manifest-path', str(probe / 'Cargo.toml'),
-                            '--locked', '--features', 'force-direct-primes',
-                            '--test', 'prime_planner', '--jobs', '1'],
-                           cwd=probe, env=env, check=True)
+            for enabled, feature, test_name in (
+                    (args.probe_direct, 'force-direct-primes', 'prime_planner'),
+                    (args.probe_rader, 'experimental-rader', 'rader'),
+                    (args.probe_rader, 'experimental-rader', 'rader_large'),
+                    (args.probe_rader, 'experimental-rader', 'rader_signals')):
+                if enabled:
+                    print(f'Testing {feature}', file=sys.stderr, flush=True)
+                    subprocess.run(['cargo', 'test', '--manifest-path', str(probe / 'Cargo.toml'),
+                                    '--locked', '--features', feature, '--test', test_name, '--jobs', '1'],
+                                   cwd=probe, env=env, check=True)
+        if args.probe_direct:
             binaries['direct'] = prepare(HARNESS, sources['candidate'], temporary / 'direct', env, shards)
+        if args.probe_rader:
+            binaries['rader'] = prepare(HARNESS, sources['candidate'], temporary / 'rader', env, shards)
         for low, group in groups.items():
             shard = f'scan_{low:03d}_{low + 19:03d}'
             for trial in range(args.trials):
-                # Rotate RustFFT and alternate the revision order to reduce drift bias.
+                # Alternate direction and rotate positions to reduce drift bias.
+                order = ['baseline', 'candidate']
                 if args.probe_direct:
-                    orders = [('baseline', 'candidate', 'direct', 'rustfft'),
-                              ('rustfft', 'direct', 'candidate', 'baseline'),
-                              ('candidate', 'baseline', 'rustfft', 'direct'),
-                              ('direct', 'rustfft', 'baseline', 'candidate')]
-                else:
-                    orders = [('baseline', 'candidate', 'rustfft'),
-                              ('rustfft', 'candidate', 'baseline'),
-                              ('candidate', 'baseline', 'rustfft'),
-                              ('rustfft', 'baseline', 'candidate')]
-                for implementation in orders[trial % len(orders)]:
+                    order.append('direct')
+                if args.probe_rader:
+                    order.append('rader')
+                order.append('rustfft')
+                if trial % 2:
+                    order.reverse()
+                offset = (trial // 2) % len(order)
+                order = order[offset:] + order[:offset]
+                for implementation in order:
                     binary = (binaries['candidate'] / 'compare_rustfft' if implementation == 'rustfft'
                               else binaries[implementation] / shard)
                     print(f'Measuring {shard}, trial {trial + 1}: {implementation}', file=sys.stderr, flush=True)
@@ -145,7 +164,8 @@ def main():
                 'dirty_checkouts': dirty, 'baseline_binary_reused': same_source,
                 'sizes': sizes, 'budget_ms': args.budget_ms, 'rounds': args.rounds, 'trials': args.trials,
                 'direct_probe': args.probe_direct,
-                'direct_probe_feature': 'force-direct-primes' if args.probe_direct else None}
+                'direct_probe_feature': 'force-direct-primes' if args.probe_direct else None,
+                'rader_probe_feature': 'experimental-rader' if args.probe_rader else None}
     cpuinfo = Path('/proc/cpuinfo')
     if cpuinfo.exists():
         metadata['cpuinfo'] = cpuinfo.read_text()
@@ -161,7 +181,9 @@ def main():
         key = (row['size'], row['precision'], row['direction'])
         grouped.setdefault(key, {}).setdefault(row['implementation'], []).append(row['ns_per_transform'])
     header = 'size precision direction baseline_ns candidate_ns rustfft_ns candidate/baseline candidate/rustfft'
-    print(header + (' direct_ns direct/candidate' if args.probe_direct else ''))
+    print(header + (' direct_ns direct/candidate' if args.probe_direct else '')
+          + (' rader_feature_ns rader_feature/candidate' if args.probe_rader else '')
+          + (' rader_feature/direct' if args.probe_rader and args.probe_direct else ''))
     for (size, precision, direction), values in sorted(grouped.items()):
         med = {name: statistics.median(samples) for name, samples in values.items()}
         line = (f"{size:4d} {precision:9s} {direction:9s} {med['baseline']:11.2f} "
@@ -169,6 +191,10 @@ def main():
                 f"{med['candidate']/med['baseline']:18.3f} {med['candidate']/med['rustfft']:17.3f}")
         if args.probe_direct:
             line += f" {med['direct']:9.2f} {med['direct']/med['candidate']:16.3f}"
+        if args.probe_rader:
+            line += f" {med['rader']:9.2f} {med['rader']/med['candidate']:15.3f}"
+        if args.probe_rader and args.probe_direct:
+            line += f" {med['rader']/med['direct']:12.3f}"
         print(line)
     print(f'Saved trial medians to {args.output}')
 
