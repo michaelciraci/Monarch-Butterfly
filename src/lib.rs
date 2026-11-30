@@ -2628,8 +2628,6 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         let lanes = B::LANES;
         let half = radix / 2;
         let zero = B::splat(T::zero());
-        let output_re = buffer.re.as_mut_ptr().cast::<T>();
-        let output_im = buffer.im.as_mut_ptr().cast::<T>();
         let mut pair_sums_re = [T::zero(); MAX_ODD_HALF];
         let mut pair_sums_im = [T::zero(); MAX_ODD_HALF];
         let mut pair_diffs_re = [T::zero(); MAX_ODD_HALF];
@@ -2652,6 +2650,10 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         }
         buffer.write_re(output_start, dc_re);
         buffer.write_im(output_start, dc_im);
+
+        // Take raw pointers after the DC write; the SIMD loops do not reborrow the buffer.
+        let output_re = buffer.re.as_mut_ptr().cast::<T>();
+        let output_im = buffer.im.as_mut_ptr().cast::<T>();
 
         let mut k = 0;
         while radix >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
@@ -2796,8 +2798,6 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         let lanes = B::LANES;
         let half = radix / 2;
         let zero = B::splat(T::zero());
-        let output_re = output.re.as_mut_ptr().cast::<T>();
-        let output_im = output.im.as_mut_ptr().cast::<T>();
         let mut pair_sums_re = [T::zero(); MAX_ODD_HALF];
         let mut pair_sums_im = [T::zero(); MAX_ODD_HALF];
         let mut pair_diffs_re = [T::zero(); MAX_ODD_HALF];
@@ -2820,6 +2820,10 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         }
         output.write_re(output_start, dc_re);
         output.write_im(output_start, dc_im);
+
+        // Take raw pointers after the DC write; the SIMD loops do not reborrow the buffer.
+        let output_re = output.re.as_mut_ptr().cast::<T>();
+        let output_im = output.im.as_mut_ptr().cast::<T>();
 
         let mut k = 0;
         while radix >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
@@ -3116,14 +3120,20 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         let lanes = B::LANES;
         let data_re = buffer.re.as_mut_ptr().cast::<T>();
         let data_im = buffer.im.as_mut_ptr().cast::<T>();
-        let roots_re = <T as FftRoots<N>>::ROOT_RE.as_ptr();
-        let roots_im = <T as FftRoots<N>>::ROOT_IM.as_ptr();
+        // Bind the arrays by reference so their storage outlives the loads.
+        let roots_re = &<T as FftRoots<N>>::ROOT_RE;
+        let roots_im = &<T as FftRoots<N>>::ROOT_IM;
         let mut q = 0;
         while q + lanes <= sub_len {
             let zero = B::splat(T::zero());
             let (wr, raw_wi) = if root_scale == 1 {
                 // SAFETY: q + lanes <= sub_len <= N, so the root loads stay in bounds.
-                unsafe { (B::load(roots_re.add(q)), B::load(roots_im.add(q))) }
+                unsafe {
+                    (
+                        B::load(roots_re.as_ptr().add(q)),
+                        B::load(roots_im.as_ptr().add(q)),
+                    )
+                }
             } else {
                 let mut tw_re = [T::zero(); MAX_SIMD_LANES];
                 let mut tw_im = [T::zero(); MAX_SIMD_LANES];
