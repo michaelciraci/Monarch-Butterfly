@@ -55,8 +55,11 @@ def prepare(root, source, destination, env, shards):
     return destination / 'target' / 'release'
 
 
-def measure(binary, sizes, budget, rounds, env):
-    output = command([str(binary), ','.join(map(str, sizes)), str(budget), str(rounds)], env=env)
+def measure(binary, sizes, budget, rounds, env, backend=None):
+    args = [str(binary), ','.join(map(str, sizes)), str(budget), str(rounds)]
+    if backend is not None:
+        args.append(backend)
+    output = command(args, env=env)
     rows = list(csv.DictReader(io.StringIO(output)))
     result = {}
     for row in rows:
@@ -83,9 +86,14 @@ def main():
                         help='also benchmark a temporary candidate with direct primes through 200')
     parser.add_argument('--probe-rader', action='store_true',
                         help='also benchmark the experimental Rader planner')
+    parser.add_argument('--probe-rustfft-backends', action='store_true',
+                        help='compare RustFFT scalar and available SSE planners on selected sizes')
+    parser.add_argument('--backend-probe-sizes', default='163,181,193,197,199',
+                        help='sizes to probe, intersected with --sizes')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     sizes = sorted(sizes_from_spec(args.sizes))
+    backend_sizes = set(sizes_from_spec(args.backend_probe_sizes)) & set(sizes)
     if min(args.trials, args.rounds, args.budget_ms) < 1:
         parser.error('trials, rounds, and budget must be positive')
     sources = {'baseline': args.baseline.resolve(), 'candidate': args.candidate.resolve()}
@@ -105,6 +113,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix='monarch-paired-') as temporary:
         temporary = Path(temporary)
         binaries = {'candidate': prepare(HARNESS, sources['candidate'], temporary / 'candidate', env, shards)}
+        rustfft_backends = []
+        if args.probe_rustfft_backends and backend_sizes:
+            available = command([str(binaries['candidate'] / 'compare_rustfft'),
+                                 '--available-planners'], env=env).split(',')
+            rustfft_backends = [name for name in ('scalar', 'sse') if name in available]
         if same_source:
             print('Baseline and candidate are the same source; reusing the binary', file=sys.stderr, flush=True)
             binaries['baseline'] = binaries['candidate']
@@ -143,16 +156,21 @@ def main():
                 if args.probe_rader:
                     order.append('rader')
                 order.append('rustfft')
+                probe_group = [n for n in group if n in backend_sizes]
+                if probe_group:
+                    order.extend('rustfft_' + backend for backend in rustfft_backends)
                 if trial % 2:
                     order.reverse()
                 offset = (trial // 2) % len(order)
                 order = order[offset:] + order[:offset]
                 for implementation in order:
-                    binary = (binaries['candidate'] / 'compare_rustfft' if implementation == 'rustfft'
+                    binary = (binaries['candidate'] / 'compare_rustfft' if implementation.startswith('rustfft')
                               else binaries[implementation] / shard)
                     print(f'Measuring {shard}, trial {trial + 1}: {implementation}', file=sys.stderr, flush=True)
+                    backend = implementation.removeprefix('rustfft_') if implementation.startswith('rustfft_') else None
+                    measured_sizes = probe_group if backend else group
                     for (size, precision, direction), value in measure(
-                            binary, group, args.budget_ms, args.rounds, env).items():
+                            binary, measured_sizes, args.budget_ms, args.rounds, env, backend).items():
                         records.append({'size': size, 'precision': precision, 'direction': direction,
                                         'trial': trial + 1, 'implementation': implementation,
                                         'ns_per_transform': value})
@@ -165,7 +183,9 @@ def main():
                 'sizes': sizes, 'budget_ms': args.budget_ms, 'rounds': args.rounds, 'trials': args.trials,
                 'direct_probe': args.probe_direct,
                 'direct_probe_feature': 'force-direct-primes' if args.probe_direct else None,
-                'rader_probe_feature': 'experimental-rader' if args.probe_rader else None}
+                'rader_probe_feature': 'experimental-rader' if args.probe_rader else None,
+                'rustfft_backend_probe_sizes': sorted(backend_sizes) if args.probe_rustfft_backends else [],
+                'rustfft_backend_probes': rustfft_backends}
     cpuinfo = Path('/proc/cpuinfo')
     if cpuinfo.exists():
         metadata['cpuinfo'] = cpuinfo.read_text()
@@ -183,7 +203,8 @@ def main():
     header = 'size precision direction baseline_ns candidate_ns rustfft_ns candidate/baseline candidate/rustfft'
     print(header + (' direct_ns direct/candidate' if args.probe_direct else '')
           + (' rader_feature_ns rader_feature/candidate' if args.probe_rader else '')
-          + (' rader_feature/direct' if args.probe_rader and args.probe_direct else ''))
+          + (' rader_feature/direct' if args.probe_rader and args.probe_direct else '')
+          + ''.join(f' rustfft_{name}_ns {name}/auto' for name in rustfft_backends))
     for (size, precision, direction), values in sorted(grouped.items()):
         med = {name: statistics.median(samples) for name, samples in values.items()}
         line = (f"{size:4d} {precision:9s} {direction:9s} {med['baseline']:11.2f} "
@@ -195,6 +216,9 @@ def main():
             line += f" {med['rader']:9.2f} {med['rader']/med['candidate']:15.3f}"
         if args.probe_rader and args.probe_direct:
             line += f" {med['rader']/med['direct']:12.3f}"
+        for backend in rustfft_backends:
+            value = med.get('rustfft_' + backend)
+            line += f' {value:.2f} {value/med["rustfft"]:.3f}' if value is not None else ' - -'
         print(line)
     print(f'Saved trial medians to {args.output}')
 

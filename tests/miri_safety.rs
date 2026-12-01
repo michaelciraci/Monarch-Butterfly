@@ -38,5 +38,6 @@ round_trip!(prime_batched, 53);
 round_trip!(mixed_small_radices, 70);
 round_trip!(mixed_radix_three, 93);
 round_trip!(mixed_large_prime, 106);
-round_trip!(bluestein_or_prime, 103);
+round_trip!(large_prime, 103);
+round_trip!(large_rader_or_prime, 163);
 round_trip!(rader_eligible, 73);

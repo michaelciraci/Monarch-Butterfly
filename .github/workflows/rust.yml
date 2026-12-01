@@ -33,6 +33,7 @@ jobs:
       run: rustup toolchain install nightly --profile minimal --component miri,rust-src
     - name: Check FFT memory safety
       run: |
+        cargo +nightly miri test --lib bluestein_regression
         cargo +nightly miri test --test miri_safety
         cargo +nightly miri test --features force-direct-primes --test miri_safety
         cargo +nightly miri test --features experimental-rader --test miri_safety

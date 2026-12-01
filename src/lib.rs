@@ -47,6 +47,9 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
 pub trait FftScalar: Float + FloatConst {
     const HALF: Self;
     const SQRT3_OVER_2: Self;
+    /// Whether measured large-prime Rader dispatch is suitable for this scalar.
+    #[doc(hidden)]
+    const PREFER_LARGE_RADER: bool = false;
     type Simd: SimdBackend<Self>;
 
     /// Converts a compile-time f64 coefficient to this scalar type.
@@ -87,6 +90,7 @@ impl FftScalar for f32 {
 impl FftScalar for f64 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = 0.866_025_403_784_438_6;
+    const PREFER_LARGE_RADER: bool = true;
     type Simd = F64Backend;
 
     #[inline(always)]
@@ -495,12 +499,10 @@ const fn bluestein_len(n: usize) -> usize {
 }
 
 const fn prefer_bluestein(n: usize) -> bool {
-    if cfg!(feature = "force-direct-primes") && n <= 200 {
-        return false;
-    }
-    // Measurements on AArch64 favor direct prime butterflies through N=200.
-    // Keep the cost model for other targets and larger transforms.
-    if cfg!(target_arch = "aarch64") && n <= 200 {
+    // Direct butterflies beat Bluestein for supported sizes in the scalar,
+    // NEON, and SSE2 measurements. Keep the heuristic for future planner work;
+    // the public API currently restricts transforms to MAX_LEN.
+    if n <= MAX_LEN {
         return false;
     }
     let conv_len = bluestein_len(n);
@@ -738,6 +740,38 @@ impl<const N: usize, const INVERSE: bool> Bluestein<N, INVERSE> {
     }
 }
 
+// Bluestein remains available for future planner work even though the shared
+// policy does not currently select it within the supported range.
+#[cfg(test)]
+mod bluestein_regression {
+    use super::{Bluestein, Split};
+
+    macro_rules! round_trip {
+        ($test:ident, $scalar:ty, $tolerance:expr) => {
+            #[test]
+            fn $test() {
+                const N: usize = 103;
+                let mut input = Split {
+                    re: [0.0 as $scalar; N],
+                    im: [0.0 as $scalar; N],
+                };
+                for i in 0..N {
+                    input.re[i] = (i % 13) as $scalar / 13.0;
+                    input.im[i] = (i % 7) as $scalar / 7.0;
+                }
+                let recovered = Bluestein::<N, true>::split(Bluestein::<N, false>::split(input));
+                for i in 0..N {
+                    assert!((recovered.re[i] / N as $scalar - input.re[i]).abs() < $tolerance);
+                    assert!((recovered.im[i] / N as $scalar - input.im[i]).abs() < $tolerance);
+                }
+            }
+        };
+    }
+
+    round_trip!(f32_round_trip, f32, 1e-4);
+    round_trip!(f64_round_trip, f64, 1e-10);
+}
+
 // Cooley-Tukey plan: factorization parameters and twiddles are compile-time
 // data; the associated kernels operate directly from that plan.
 #[derive(Copy, Clone)]
@@ -928,11 +962,61 @@ mod rader_planner_tests {
         for n in [1, 16, 21, 103, 107, 157] {
             assert!(!supports_rader(n), "size {n}");
         }
-        assert!(matches!(FftPlan::<163, false>::ALGORITHM, Algorithm::Rader));
-        assert!(matches!(FftPlan::<199, true>::ALGORITHM, Algorithm::Rader));
-        assert!(!matches!(
-            FftPlan::<103, false>::ALGORITHM,
+        assert!(matches!(
+            FftPlan::<163, false>::algorithm::<f64>(),
             Algorithm::Rader
+        ));
+        assert!(matches!(
+            FftPlan::<199, true>::algorithm::<f64>(),
+            Algorithm::Rader
+        ));
+        assert!(!matches!(
+            FftPlan::<103, false>::algorithm::<f64>(),
+            Algorithm::Rader
+        ));
+    }
+}
+
+#[cfg(test)]
+mod measured_planner_tests {
+    use super::{Algorithm, FftPlan};
+
+    #[test]
+    fn large_prime_dispatch_respects_precision_and_overrides() {
+        let direct_override = cfg!(feature = "force-direct-primes");
+        let experimental = cfg!(feature = "experimental-rader") && !direct_override;
+
+        macro_rules! check_large_prime {
+            ($n:literal) => {
+                assert_eq!(
+                    matches!(FftPlan::<$n, false>::algorithm::<f64>(), Algorithm::Rader),
+                    !direct_override,
+                    "f64 size {}",
+                    $n
+                );
+                assert_eq!(
+                    matches!(FftPlan::<$n, true>::algorithm::<f32>(), Algorithm::Rader),
+                    experimental,
+                    "f32 size {}",
+                    $n
+                );
+            };
+        }
+        check_large_prime!(163);
+        check_large_prime!(181);
+        check_large_prime!(193);
+        check_large_prime!(197);
+        check_large_prime!(199);
+
+        if !experimental {
+            assert!(!matches!(
+                FftPlan::<109, false>::algorithm::<f64>(),
+                Algorithm::Rader
+            ));
+        }
+        assert!(matches!(
+            FftPlan::<103, false>::algorithm::<f32>(),
+            Algorithm::OddButterfly
         ));
     }
 }
@@ -978,6 +1062,24 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         Algorithm::Composite
     };
 
+    // The tested scalar, NEON, and SSE2 backends favored Rader for this large
+    // f64 family; smaller lengths and f32 did not consistently benefit.
+    const fn measured_rader<T: FftScalar>() -> bool {
+        !cfg!(feature = "force-direct-primes")
+            && T::PREFER_LARGE_RADER
+            && N >= 160
+            && supports_rader(N)
+    }
+
+    #[cfg(test)]
+    const fn algorithm<T: FftScalar>() -> Algorithm {
+        if Self::measured_rader::<T>() {
+            Algorithm::Rader
+        } else {
+            Self::ALGORITHM
+        }
+    }
+
     #[inline(always)]
     fn apply<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
         match Self::ALGORITHM {
@@ -995,6 +1097,9 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 
     #[inline(always)]
     fn apply_complex<T: FftRoots<N>>(input: [Complex<T>; N]) -> [Complex<T>; N] {
+        if const { Self::measured_rader::<T>() } {
+            return Rader::<N, INVERSE>::split(Split::from_complex(input)).into_complex();
+        }
         match Self::ALGORITHM {
             Algorithm::OddButterfly if N > 15 => {
                 PrimeButterfly::<T, N, INVERSE, MAX_FACTORS>::split(Split::from_complex(input))
@@ -1014,9 +1119,9 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 struct Rader<const N: usize, const INVERSE: bool>;
 
 impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
-    const ACTIVE: bool = cfg!(feature = "experimental-rader")
-        && !cfg!(feature = "force-direct-primes")
-        && supports_rader(N);
+    const ACTIVE: bool = !cfg!(feature = "force-direct-primes")
+        && supports_rader(N)
+        && (cfg!(feature = "experimental-rader") || N >= 160);
     const LEN: usize = if N > 1 { N - 1 } else { 1 };
 
     const GENERATOR: usize = {

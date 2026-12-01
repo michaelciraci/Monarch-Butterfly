@@ -1,14 +1,43 @@
 use num_complex::Complex;
-use rustfft::{FftNum, FftPlanner};
+use rustfft::{FftNum, FftPlanner, FftPlannerScalar, FftPlannerSse};
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-fn measure<T: FftNum>(size: usize, inverse: bool, budget: Duration, rounds: usize) -> Vec<f64> {
-    let mut planner = FftPlanner::<T>::new();
-    let fft = if inverse {
-        planner.plan_fft_inverse(size)
-    } else {
-        planner.plan_fft_forward(size)
+fn measure<T: FftNum>(
+    size: usize,
+    inverse: bool,
+    budget: Duration,
+    rounds: usize,
+    backend: &str,
+) -> Vec<f64> {
+    let fft = match backend {
+        "auto" => FftPlanner::<T>::new().plan_fft(
+            size,
+            if inverse {
+                rustfft::FftDirection::Inverse
+            } else {
+                rustfft::FftDirection::Forward
+            },
+        ),
+        "scalar" => FftPlannerScalar::<T>::new().plan_fft(
+            size,
+            if inverse {
+                rustfft::FftDirection::Inverse
+            } else {
+                rustfft::FftDirection::Forward
+            },
+        ),
+        "sse" => FftPlannerSse::<T>::new()
+            .expect("RustFFT SSE unavailable")
+            .plan_fft(
+                size,
+                if inverse {
+                    rustfft::FftDirection::Inverse
+                } else {
+                    rustfft::FftDirection::Forward
+                },
+            ),
+        _ => panic!("unknown RustFFT planner"),
     };
     let input: Vec<_> = (0..size)
         .map(|i| {
@@ -50,6 +79,18 @@ fn measure<T: FftNum>(size: usize, inverse: bool, budget: Duration, rounds: usiz
 fn main() {
     let mut args = std::env::args().skip(1);
     let sizes = args.next().expect("sizes");
+    if sizes == "--available-planners" {
+        assert!(args.next().is_none());
+        println!(
+            "auto,scalar{}",
+            if FftPlannerSse::<f32>::new().is_ok() {
+                ",sse"
+            } else {
+                ""
+            }
+        );
+        return;
+    }
     let budget = Duration::from_millis(
         args.next()
             .expect("budget")
@@ -61,6 +102,7 @@ fn main() {
         .expect("rounds")
         .parse()
         .expect("invalid rounds");
+    let backend = args.next().unwrap_or_else(|| "auto".to_owned());
     assert!(budget > Duration::ZERO && rounds > 0 && args.next().is_none());
     println!("size,precision,direction,ns_per_transform");
     for size in sizes
@@ -69,9 +111,9 @@ fn main() {
     {
         for (precision, inverse) in [("f32", false), ("f32", true), ("f64", false), ("f64", true)] {
             let mut samples = if precision == "f32" {
-                measure::<f32>(size, inverse, budget, rounds)
+                measure::<f32>(size, inverse, budget, rounds, &backend)
             } else {
-                measure::<f64>(size, inverse, budget, rounds)
+                measure::<f64>(size, inverse, budget, rounds, &backend)
             };
             samples.sort_by(f64::total_cmp);
             let middle = samples.len() / 2;

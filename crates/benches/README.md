@@ -57,15 +57,18 @@ standard x86-64 Linux, ARM64 Linux, and Apple Silicon macOS runners. It runs
 focused correctness tests on the candidate, then compares the baseline and
 candidate against RustFFT on the same runner. It also tests and benchmarks the
 candidate with the `force-direct-primes` Cargo feature enabled, selecting the
-direct planner through size 200. This lets us compare it with the default
-Bluestein selection on x86 without modifying the checkout. It also tests and
-benchmarks the `experimental-rader` feature for primes whose size minus one has
-only factors up to 11. This is an opt-in measurement mode, not a production
-planner: it is substantially slower for several sizes and precisions. If both
-features are enabled together, `force-direct-primes` takes precedence. Each outer trial alternates the measurement order; the JSON artifact retains each trial's median. The workflow also puts a
-table of medians and ratios in its job summary and keeps artifacts
-for seven days. It does not fail the job for a performance change: hosted
-runners can be noisy, so repeat suspected differences before drawing conclusions.
+direct planner through size 200. This compares direct with the default planner,
+which uses the same prime-selection rule across backends: Rader for large
+eligible f64 primes and direct butterflies for the other odd primes. The
+Bluestein implementation remains available for future planner work, but is
+not selected by default within the currently supported sizes. The `experimental-rader` feature instead
+selects Rader for every eligible prime in both precisions; this measurement mode is substantially
+slower for several sizes. If both features are enabled together,
+`force-direct-primes` takes precedence. Each outer trial alternates measurement
+order; the JSON artifact retains each trial's median. The workflow also puts a
+table of medians and ratios in its job summary and keeps artifacts for seven
+days. It does not fail the job for a performance change: hosted runners can be
+noisy, so repeat suspected differences before drawing conclusions.
 
 Until this workflow exists on the default branch, pushes to
 `convert-proc-macro-to-const-generics` that change the workflow, benchmark,
@@ -83,8 +86,9 @@ The comparison uses the candidate's benchmark harness and pinned benchmark
 `Cargo.lock` for both Monarch revisions, building different revisions in
 separate directories with `-C target-cpu=native`. When both checkouts are the
 same clean revision, the default-planner binary is reused. Both revisions must
-expose the current `fft` and `ifft` API and compile on the selected runner. RustFFT uses its own runtime planner and may use instruction sets
-beyond Monarch's SSE2 backend on x86. The RustFFT timing includes copying the
+expose the current `fft` and `ifft` API and compile on the selected runner.
+RustFFT uses its own runtime planner and may use instruction sets beyond
+Monarch's SSE2 backend on x86. The RustFFT timing includes copying the
 input into an in-place buffer and reuses its plan and scratch space; Monarch
 receives its input by value. Read the ratios as results for these measurement
 conditions, not as a universal speed ranking. CPU metadata, compiler version,
@@ -92,10 +96,21 @@ flags, revision IDs and benchmark settings accompany the trial medians. A
 `candidate/baseline` ratio below 1 means the candidate was faster; likewise,
 `candidate/rustfft` below 1 means Monarch was faster than RustFFT on that runner.
 `direct/candidate` compares the feature-enabled direct planner with the
-default candidate; a value below 1 favors direct. `rader_feature/candidate` compares the Rader-feature build with the default.
+default candidate; a value below 1 favors direct. `rader_feature/candidate`
+compares the Rader-feature build with the default.
 `rader_feature/direct` compares the two feature builds. For sizes outside a
 probe's selection, that feature build uses the same algorithm as the candidate;
-for example, size 103 does not select Rader. Compare ratios within each runner, not absolute times across runners.
+for example, size 103 does not select Rader. Compare ratios within each runner,
+not absolute times across runners.
+
+`--probe-rustfft-backends` additionally measures RustFFT's scalar planner and,
+where available, its SSE planner. By default it probes only sizes 163, 181,
+193, 197, and 199 that are also in `--sizes`; override that set with
+`--backend-probe-sizes`. The `scalar/auto` and `sse/auto` ratios compare those
+planners against RustFFT's automatic planner on the same runner. Planners may
+choose different algorithms, and compiler auto-vectorization can affect the
+scalar implementation, so these ratios do not isolate instruction width. The
+JSON metadata lists the available probes and measured sizes.
 
 To run the same comparison locally, check out both revisions in separate
 folders and run from the candidate checkout:
@@ -103,7 +118,7 @@ folders and run from the candidate checkout:
 ```sh
 python3 crates/benches/paired_scan.py \
   --baseline /path/to/baseline --candidate . \
-  --sizes 31,62,103,163,193,199 --trials 4 --rounds 3 --budget-ms 5 --probe-direct --probe-rader \
+  --sizes 31,62,103,163,193,199 --trials 4 --rounds 3 --budget-ms 5 --probe-direct --probe-rader --probe-rustfft-backends \
   --output crates/benches/results/paired.json
 ```
 

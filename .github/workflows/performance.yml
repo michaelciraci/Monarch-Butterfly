@@ -64,8 +64,10 @@ jobs:
       - name: Check focused correctness
         working-directory: candidate
         run: |
+          cargo test --locked --lib --jobs 1
           cargo test --locked --test prime_planner --jobs 1
           cargo test --locked --test large_radix --jobs 1
+          cargo test --locked --features force-direct-primes --lib --jobs 1
           cargo test --locked --features experimental-rader --lib --jobs 1
       - name: Measure both revisions and RustFFT
         shell: bash
@@ -74,7 +76,7 @@ jobs:
           mkdir -p benchmark-results
           python3 candidate/crates/benches/paired_scan.py \
             --baseline baseline --candidate candidate --sizes "$BENCH_SIZES" \
-            --trials 4 --rounds 3 --budget-ms 5 --probe-direct --probe-rader \
+            --trials 4 --rounds 3 --budget-ms 5 --probe-direct --probe-rader --probe-rustfft-backends \
             --output benchmark-results/results.json | tee benchmark-results/summary.txt
           {
             echo '```'
