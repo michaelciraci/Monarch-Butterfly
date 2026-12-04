@@ -977,7 +977,7 @@ mod rader_planner_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "planner-audit-bluestein")))]
 mod measured_planner_tests {
     use super::{Algorithm, FftPlan};
 
@@ -1021,6 +1021,100 @@ mod measured_planner_tests {
     }
 }
 
+#[cfg(all(
+    test,
+    feature = "planner-audit-alternative",
+    not(feature = "planner-audit-composite")
+))]
+mod alternative_planner_tests {
+    use super::{Algorithm, FftPlan};
+
+    #[test]
+    fn selects_requested_alternatives() {
+        assert!(matches!(
+            FftPlan::<9, false>::algorithm::<f32>(),
+            Algorithm::Radix3Square
+        ));
+        assert!(matches!(
+            FftPlan::<27, false>::algorithm::<f32>(),
+            Algorithm::OddButterfly
+        ));
+        assert!(matches!(
+            FftPlan::<64, false>::algorithm::<f64>(),
+            Algorithm::Composite
+        ));
+        assert!(matches!(
+            FftPlan::<81, false>::algorithm::<f32>(),
+            Algorithm::Composite
+        ));
+        assert!(matches!(
+            FftPlan::<192, false>::algorithm::<f64>(),
+            Algorithm::Composite
+        ));
+    }
+}
+
+#[cfg(all(test, feature = "planner-audit-composite"))]
+mod composite_audit_tests {
+    use super::{Algorithm, FftPlan};
+
+    #[test]
+    fn selects_generic_mixed_radix() {
+        assert!(matches!(
+            FftPlan::<9, false>::algorithm::<f32>(),
+            Algorithm::Composite
+        ));
+        assert!(matches!(
+            FftPlan::<81, false>::algorithm::<f64>(),
+            Algorithm::Composite
+        ));
+        assert!(matches!(
+            FftPlan::<192, false>::algorithm::<f64>(),
+            Algorithm::Composite
+        ));
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "planner-audit-bluestein",
+    not(feature = "force-direct-primes"),
+    not(feature = "experimental-rader")
+))]
+mod bluestein_audit_tests {
+    use super::{Algorithm, FftPlan};
+
+    #[test]
+    fn selects_bluestein_for_both_precisions() {
+        assert!(matches!(
+            FftPlan::<103, false>::algorithm::<f32>(),
+            Algorithm::Bluestein
+        ));
+        assert!(matches!(
+            FftPlan::<163, false>::algorithm::<f64>(),
+            Algorithm::Bluestein
+        ));
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "planner-audit-odd",
+    not(feature = "planner-audit-alternative"),
+    not(feature = "planner-audit-composite")
+))]
+mod odd_audit_tests {
+    use super::{Algorithm, FftPlan};
+
+    #[test]
+    fn selects_direct_odd_butterfly() {
+        assert!(matches!(
+            FftPlan::<81, false>::algorithm::<f32>(),
+            Algorithm::OddButterfly
+        ));
+    }
+}
+
 #[derive(Copy, Clone)]
 enum Algorithm {
     Identity,
@@ -1041,6 +1135,22 @@ struct FftPlan<const N: usize, const INVERSE: bool>;
 impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     const ALGORITHM: Algorithm = if N == 1 {
         Algorithm::Identity
+    } else if cfg!(feature = "planner-audit-composite")
+        && (N.is_power_of_two() || N == 9 || N == 81 || has_radix3_power_of_two(N))
+    {
+        Algorithm::Composite
+    } else if cfg!(feature = "planner-audit-alternative") && N == 9 {
+        Algorithm::Radix3Square
+    } else if cfg!(feature = "planner-audit-alternative")
+        && (N.is_power_of_two() || N == 81 || has_radix3_power_of_two(N))
+    {
+        Algorithm::Composite
+    } else if (cfg!(feature = "planner-audit-alternative") || cfg!(feature = "planner-audit-odd"))
+        && N > 9
+        && N % 2 == 1
+        && !is_prime(N)
+    {
+        Algorithm::OddButterfly
     } else if N.is_power_of_two() {
         Algorithm::Radix2
     } else if cfg!(feature = "experimental-rader")
@@ -1048,7 +1158,13 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         && supports_rader(N)
     {
         Algorithm::Rader
-    } else if N % 2 == 1 && is_prime(N) && prefer_bluestein(N) {
+    } else if N % 2 == 1
+        && is_prime(N)
+        && (prefer_bluestein(N)
+            || (cfg!(feature = "planner-audit-bluestein")
+                && !cfg!(feature = "force-direct-primes")
+                && !cfg!(feature = "experimental-rader")))
+    {
         Algorithm::Bluestein
     } else if has_radix3_square(N) && !prefer_direct_odd::<N>() {
         Algorithm::Radix3Square
@@ -1066,6 +1182,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     // f64 family; smaller lengths and f32 did not consistently benefit.
     const fn measured_rader<T: FftScalar>() -> bool {
         !cfg!(feature = "force-direct-primes")
+            && !(cfg!(feature = "planner-audit-bluestein") && !cfg!(feature = "experimental-rader"))
             && T::PREFER_LARGE_RADER
             && N >= 160
             && supports_rader(N)
@@ -3192,6 +3309,32 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     }
 
     #[inline(always)]
+    fn combine_leaf_in_place<const R: usize, T: FftRoots<N>>(
+        buffer: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+    ) {
+        // A leaf has sub_len = 1, so every cross-stage twiddle is one.
+        let zero = T::zero();
+        let mut values = Split {
+            re: [zero; R],
+            im: [zero; R],
+        };
+        let mut i = 0;
+        while i < R {
+            values.re[i] = buffer.read_re(output_start + i);
+            values.im[i] = buffer.read_im(output_start + i);
+            i += 1;
+        }
+        let transformed = OddButterfly::<R>::split::<INVERSE, T>(values);
+        i = 0;
+        while i < R {
+            buffer.write_re(output_start + i, transformed.re[i]);
+            buffer.write_im(output_start + i, transformed.im[i]);
+            i += 1;
+        }
+    }
+
+    #[inline(always)]
     fn combine_radix2_in_place<T: FftRoots<N>>(
         buffer: &mut CooleyBuffer<T, N>,
         output_start: usize,
@@ -3556,6 +3699,18 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         radix: usize,
         root_scale: usize,
     ) {
+        if sub_len == 1 {
+            match radix {
+                5 => Self::combine_leaf_in_place::<5, T>(buffer, output_start),
+                7 => Self::combine_leaf_in_place::<7, T>(buffer, output_start),
+                11 => Self::combine_leaf_in_place::<11, T>(buffer, output_start),
+                13 => Self::combine_leaf_in_place::<13, T>(buffer, output_start),
+                _ => {}
+            }
+            if matches!(radix, 5 | 7 | 11 | 13) {
+                return;
+            }
+        }
         if sub_len == 1 && radix > 13 && radix % 2 == 1 {
             PrimeButterfly::<T, N, INVERSE, DEPTH>::combine_in_place::<B>(
                 buffer,

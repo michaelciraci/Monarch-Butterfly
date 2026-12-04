@@ -26,9 +26,20 @@ def command(args, **kwargs):
     return subprocess.check_output(args, text=True, **kwargs).strip()
 
 
-def prepare(root, source, destination, env, shards):
+def prepare(root, source, destination, env, shards, feature=None, shared_target=None,
+            include_rustfft=True, selected_sizes=None):
     # Use exactly the same harness and dependencies for both source revisions.
     shutil.copytree(root, destination, ignore=shutil.ignore_patterns('target', 'results', '__pycache__'))
+    if selected_sizes is not None:
+        # Verification-only builds can avoid compiling unrequested sizes. Timed
+        # scans keep the standard shards so their binary layout remains comparable.
+        for name in shards:
+            low, high = map(int, name.removeprefix('scan_').split('_'))
+            selected = [n for n in selected_sizes if low <= n <= high]
+            cases = ''.join(f'    scan_support::cases::<{n}>(),\n' for n in selected)
+            (destination / 'src' / 'bin' / f'{name}.rs').write_text(
+                '#[path = "../scan_support.rs"]\nmod scan_support;\n\n'
+                'fn main() {\n    scan_support::main(&[\n' + cases + '    ]);\n}\n')
     manifest = destination / 'Cargo.toml'
     contents = manifest.read_text()
     old = 'path = "../../"'
@@ -40,19 +51,29 @@ def prepare(root, source, destination, env, shards):
         # either benchmark-only feature; the baseline never enables them.
         contents = contents.replace('"monarch-butterfly/force-direct-primes"', '')
         contents = contents.replace('"monarch-butterfly/experimental-rader"', '')
+        for feature in ('planner-audit-alternative', 'planner-audit-composite',
+                        'planner-audit-bluestein', 'planner-audit-odd'):
+            contents = contents.replace(f'"monarch-butterfly/{feature}"', '')
     manifest.write_text(contents)
     build_env = env.copy()
-    build_env['CARGO_TARGET_DIR'] = str(destination / 'target')
-    for name in [*shards, *(['compare_rustfft'] if destination.name == 'candidate' else [])]:
+    target = shared_target if shared_target is not None else destination / 'target'
+    build_env['CARGO_TARGET_DIR'] = str(target)
+    output = destination / 'bin' if shared_target is not None else target / 'release'
+    if shared_target is not None:
+        output.mkdir()
+    for name in [*shards, *(['compare_rustfft'] if destination.name == 'candidate' and include_rustfft else [])]:
         print(f'Building {destination.name}: {name}', file=sys.stderr, flush=True)
         subprocess.run(['cargo', 'build', '--manifest-path', str(manifest), '--release',
                         '--features', ('rustfft-compare' if name == 'compare_rustfft'
+                                       else feature if feature is not None
                                        else 'force-direct-primes' if destination.name == 'direct'
                                        else 'experimental-rader' if destination.name == 'rader'
                                        else 'perf-scan'),
                         '--bin', name, '--jobs', '1', '--locked'],
                        cwd=destination, env=build_env, check=True)
-    return destination / 'target' / 'release'
+        if shared_target is not None:
+            shutil.copy2(target / 'release' / name, output / name)
+    return output
 
 
 def measure(binary, sizes, budget, rounds, env, backend=None):

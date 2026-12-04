@@ -17,6 +17,11 @@ std = ["num-traits/std"]
 force-direct-primes = []
 # Experimental generic Rader planner for smooth prime-minus-one lengths.
 experimental-rader = []
+# Benchmark-only planner alternatives, enabled individually for audits.
+planner-audit-alternative = []
+planner-audit-composite = []
+planner-audit-bluestein = []
+planner-audit-odd = []
 
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }

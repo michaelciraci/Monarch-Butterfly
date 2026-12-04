@@ -7,8 +7,14 @@ autobins = false
 [features]
 perf-scan = []
 rustfft-compare = ["perf-scan", "dep:rustfft"]
+planner-audit-verify = ["perf-scan", "dep:rustfft"]
+planner-audit-verify-only = ["planner-audit-verify"]
 force-direct-primes = ["perf-scan", "monarch-butterfly/force-direct-primes"]
 experimental-rader = ["perf-scan", "monarch-butterfly/experimental-rader"]
+planner-audit-alternative = ["perf-scan", "monarch-butterfly/planner-audit-alternative"]
+planner-audit-composite = ["perf-scan", "monarch-butterfly/planner-audit-composite"]
+planner-audit-bluestein = ["perf-scan", "monarch-butterfly/planner-audit-bluestein"]
+planner-audit-odd = ["perf-scan", "monarch-butterfly/planner-audit-odd"]
 
 [dependencies]
 monarch-butterfly = { path = "../../" }

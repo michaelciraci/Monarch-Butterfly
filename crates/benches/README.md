@@ -127,3 +127,45 @@ revisions to describe the code accurately. The benchmark reads their files; it
 does not change either checkout. GitHub Actions checks out clean revisions.
 The default branch filter can be updated or removed if this working branch is
 renamed.
+
+## Full planner audit
+
+The separate `Planner audit` workflow compares the current planner with existing
+alternatives for every supported size, both precisions, and both directions on
+each runner. It divides the work into four size ranges per runner and saves
+individual trial medians and CPU/toolchain metadata in the artifacts. Trigger it
+manually from Actions; its first version also runs when this branch pushes a
+change to the workflow file. This is a substantially larger run than the
+regular performance comparison.
+
+The audit uses benchmark-only Cargo features, individually enabled in isolated
+builds. `alternative` forces generic mixed radix for powers of two, 3×2^k and
+81, the radix-3 square for 9, and direct butterflies for other odd composites.
+`odd81` separately compares direct with the specialized 81 path, and
+`generic9` compares generic mixed radix with the direct path at 9. `bluestein`
+forces Bluestein for odd primes; `rader` forces it for eligible primes; and
+`direct` forces direct butterflies for large eligible primes. Feature builds
+do not change the default planner. Results omit alternatives that do not apply
+to a size; ratios below 1 favor that alternative over the current planner.
+Not every mathematically possible algorithm is implemented: in particular,
+Good-Thomas is not an available planner choice.
+
+Before timing, each measured algorithm, size, precision, and direction is
+checked against RustFFT on a deterministic complex input. These checks catch
+incorrect alternatives but do not replace broader accuracy and safety tests.
+Use `--verify-only` to run those checks without collecting timings; it uses an
+unoptimized build to make the full correctness sweep faster.
+Audit binaries include the verification code, which can affect code layout;
+confirm promising planner changes with the regular paired performance run.
+
+To audit locally, for example:
+
+```sh
+python3 crates/benches/planner_audit.py --source . --sizes 9,15,21,25,27,81,96,192 \
+  --trials 3 --rounds 3 --budget-ms 3 --output crates/benches/results/planner-audit.json
+```
+
+The figures are screens, not performance guarantees. Confirm close decisions
+with longer, alternating trials and compare ratios within each runner. RustFFT
+may choose different algorithms and instructions, and its benchmark copies the
+input into an in-place buffer.

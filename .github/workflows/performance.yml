@@ -23,6 +23,7 @@ on:
       - 'tests/rader_signals.rs'
       - 'tests/prime_planner.rs'
       - 'tests/large_radix.rs'
+      - 'tests/small_radix.rs'
       - 'tests/support/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -67,6 +68,7 @@ jobs:
           cargo test --locked --lib --jobs 1
           cargo test --locked --test prime_planner --jobs 1
           cargo test --locked --test large_radix --jobs 1
+          cargo test --locked --test small_radix --jobs 1
           cargo test --locked --features force-direct-primes --lib --jobs 1
           cargo test --locked --features experimental-rader --lib --jobs 1
       - name: Measure both revisions and RustFFT

@@ -1,0 +1,64 @@
+name: Planner audit
+
+on:
+  workflow_dispatch:
+  # Permit the first audit to run on the working branch before merging it.
+  push:
+    branches: [convert-proc-macro-to-const-generics]
+    paths:
+      - '.github/workflows/planner-audit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: ${{ matrix.runner }} sizes ${{ matrix.sizes }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        sizes: ['1-50', '51-100', '101-150', '151-200']
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUSTFLAGS: '-C target-cpu=native'
+      AUDIT_SIZES: ${{ matrix.sizes }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select stable Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Verify audit alternatives
+        shell: bash
+        run: |
+          cargo generate-lockfile
+          for feature in planner-audit-alternative planner-audit-composite planner-audit-bluestein planner-audit-odd; do
+            cargo test --locked --features "$feature" --lib --jobs 1
+            cargo test --locked --features "$feature" --test planner_audit --jobs 1
+          done
+          cargo test --locked --features experimental-rader --test rader --test rader_large --test rader_signals --jobs 1
+      - name: Measure algorithms on the same runner
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p benchmark-results
+          python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
+            --trials 3 --rounds 3 --budget-ms 3 \
+            --output benchmark-results/results.json | tee benchmark-results/summary.txt
+          {
+            echo '```'
+            cat benchmark-results/summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: planner-audit-${{ matrix.runner }}-${{ matrix.sizes }}
+          path: benchmark-results/
+          if-no-files-found: warn
+          retention-days: 7
