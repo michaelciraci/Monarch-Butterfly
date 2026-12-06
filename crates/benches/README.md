@@ -139,14 +139,17 @@ change to the workflow file. This is a substantially larger run than the
 regular performance comparison.
 
 The audit uses benchmark-only Cargo features, individually enabled in isolated
-builds. `alternative` forces generic mixed radix for powers of two, 3×2^k and
-81, the radix-3 square for 9, and direct butterflies for other odd composites.
+builds. `alternative` forces generic mixed radix for powers of two and 81,
+swaps between the specialized and generic paths for 3×2^k, selects the radix-3
+square for 9, and uses direct butterflies for other odd composites.
 `odd81` separately compares direct with the specialized 81 path, and
 `generic9` compares generic mixed radix with the direct path at 9. `bluestein`
 forces Bluestein for odd primes; `rader` forces it for eligible primes; and
 `direct` forces direct butterflies for large eligible primes. Feature builds
 do not change the default planner. Results omit alternatives that do not apply
 to a size; ratios below 1 favor that alternative over the current planner.
+`radix3_first` tests the same mixed-radix algorithm with the radix-3 stage
+outermost for the larger 3×2^k family.
 Not every mathematically possible algorithm is implemented: in particular,
 Good-Thomas is not an available planner choice.
 

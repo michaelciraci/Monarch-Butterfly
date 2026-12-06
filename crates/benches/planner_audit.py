@@ -68,6 +68,9 @@ def main():
         'direct': ('force-direct-primes', [n for n in sizes if n >= 160 and rader(n)]),
         'odd81': ('planner-audit-odd', [n for n in sizes if n == 81]),
         'generic9': ('planner-audit-composite', [n for n in sizes if n == 9]),
+        'radix3_first': ('planner-audit-radix3-first',
+                         [n for n in sizes if n >= 96 and n % 3 == 0
+                          and (n // 3) & (n // 3 - 1) == 0]),
     }
     groups = {low: [n for n in sizes if low <= n < low + 20] for low in range(1, 201, 20)}
     groups = {low: group for low, group in groups.items() if group}
@@ -140,7 +143,7 @@ def main():
     for row in records:
         key = row['size'], row['precision'], row['direction']
         grouped.setdefault(key, {}).setdefault(row['implementation'], []).append(row['ns_per_transform'])
-    names = ('alternative', 'bluestein', 'rader', 'direct', 'odd81', 'generic9')
+    names = ('alternative', 'bluestein', 'rader', 'direct', 'odd81', 'generic9', 'radix3_first')
     print('size precision direction candidate_ns rustfft_ns candidate/rustfft '
           + ' '.join(f'{name}/candidate' for name in names))
     for (size, precision, direction), values in sorted(grouped.items()):

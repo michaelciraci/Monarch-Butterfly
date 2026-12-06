@@ -913,6 +913,10 @@ const fn has_radix3_power_of_two(n: usize) -> bool {
     m & (m - 1) == 0
 }
 
+// Across the measured backends, the generic mixed-radix path wins for the
+// larger members of this family; the specialized path remains useful below it.
+const MIN_GENERIC_RADIX3_POWER_OF_TWO: usize = 96;
+
 const fn prefer_direct_odd<const N: usize>() -> bool {
     let plan = factorize(N);
     let mut radix_sum = 0;
@@ -1049,8 +1053,44 @@ mod alternative_planner_tests {
         ));
         assert!(matches!(
             FftPlan::<192, false>::algorithm::<f64>(),
+            Algorithm::Radix3PowerOfTwo
+        ));
+    }
+}
+
+#[cfg(all(
+    test,
+    not(feature = "planner-audit-alternative"),
+    not(feature = "planner-audit-composite")
+))]
+mod radix3_power_of_two_planner_tests {
+    use super::{Algorithm, FftPlan};
+
+    #[test]
+    fn uses_generic_path_for_larger_lengths() {
+        assert!(matches!(
+            FftPlan::<24, false>::algorithm::<f32>(),
+            Algorithm::Radix3PowerOfTwo
+        ));
+        assert!(matches!(
+            FftPlan::<48, true>::algorithm::<f64>(),
+            Algorithm::Radix3PowerOfTwo
+        ));
+        assert!(matches!(
+            FftPlan::<96, false>::algorithm::<f32>(),
             Algorithm::Composite
         ));
+        assert!(matches!(
+            FftPlan::<192, true>::algorithm::<f64>(),
+            Algorithm::Composite
+        ));
+    }
+
+    #[cfg(not(feature = "planner-audit-radix3-first"))]
+    #[test]
+    fn default_factor_order_is_unchanged() {
+        let plan = super::CooleyTukey::<192, false>::FACTORIZATION;
+        assert_eq!(&plan.factors[..plan.len], &[2, 2, 2, 2, 2, 2, 3]);
     }
 }
 
@@ -1115,6 +1155,19 @@ mod odd_audit_tests {
     }
 }
 
+#[cfg(all(test, feature = "planner-audit-radix3-first"))]
+mod radix3_order_audit_tests {
+    use super::CooleyTukey;
+
+    #[test]
+    fn places_radix_three_before_power_of_two_stages() {
+        let plan = CooleyTukey::<192, false>::FACTORIZATION;
+        assert_eq!(&plan.factors[..plan.len], &[3, 2, 2, 2, 2, 2, 2]);
+        let other = CooleyTukey::<64, false>::FACTORIZATION;
+        assert!(other.factors[..other.len].iter().all(|&factor| factor == 2));
+    }
+}
+
 #[derive(Copy, Clone)]
 enum Algorithm {
     Identity,
@@ -1141,6 +1194,11 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         Algorithm::Composite
     } else if cfg!(feature = "planner-audit-alternative") && N == 9 {
         Algorithm::Radix3Square
+    } else if cfg!(feature = "planner-audit-alternative")
+        && has_radix3_power_of_two(N)
+        && N >= MIN_GENERIC_RADIX3_POWER_OF_TWO
+    {
+        Algorithm::Radix3PowerOfTwo
     } else if cfg!(feature = "planner-audit-alternative")
         && (N.is_power_of_two() || N == 81 || has_radix3_power_of_two(N))
     {
@@ -1170,7 +1228,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         Algorithm::Radix3Square
     } else if has_radix9_square(N) {
         Algorithm::Radix9Square
-    } else if has_radix3_power_of_two(N) {
+    } else if has_radix3_power_of_two(N) && N < MIN_GENERIC_RADIX3_POWER_OF_TWO {
         Algorithm::Radix3PowerOfTwo
     } else if N % 2 == 1 && (is_prime(N) || prefer_direct_odd::<N>()) {
         Algorithm::OddButterfly
@@ -3272,7 +3330,18 @@ macro_rules! cooley_stage {
 }
 
 impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
-    const FACTORIZATION: Factorization = factorize(N);
+    const FACTORIZATION: Factorization = {
+        let mut plan = factorize(N);
+        if cfg!(feature = "planner-audit-radix3-first") && has_radix3_power_of_two(N) {
+            let mut i = plan.len - 1;
+            while i > 0 {
+                plan.factors[i] = plan.factors[i - 1];
+                i -= 1;
+            }
+            plan.factors[0] = 3;
+        }
+        plan
+    };
 
     #[inline(always)]
     fn combine_radix_in_place<const R: usize, T: FftRoots<N>>(
