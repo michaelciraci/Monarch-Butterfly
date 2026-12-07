@@ -199,3 +199,40 @@ Choose **Actions → Profile N=192 → Run workflow** and select the branch afte
 the workflow is available on the default branch. Before then, pushes to
 `convert-proc-macro-to-const-generics` that change the workflow or its script
 trigger it. The workflow does not change planner selection in the library.
+
+## Full x86 backend audit
+
+The `Full x86 backend audit` workflow compares Monarch with RustFFT's automatic,
+SSE, and scalar planners for all sizes 1–200, both precisions, and both
+directions. Four independent x86 runner jobs cover 50 sizes each. The workflow
+uses three alternating trials of three 5 ms measurement rounds, and saves the
+individual trial results, toolchain/CPU metadata, and a CSV grouped by inferred
+planner and factorization. The runner and benchmark settings for each shard are
+recorded; do not compare absolute times between shards. RustFFT's SSE and scalar
+planners may also select different algorithms from its automatic planner, so
+their ratios do not isolate SIMD width. Use longer paired measurements to
+confirm individual cases before changing dispatch.
+
+The benchmark warms up each RustFFT case for 500 ms, so this full audit takes
+substantially longer than the focused performance workflow. Trigger it from
+Actions; until it is present on the default branch, a push to the working branch
+that changes its workflow or report script also triggers it. The report script
+can also analyze existing `planner_audit.py` or `paired_scan.py` results:
+
+```sh
+python3 crates/benches/analyze_families.py results.json --csv families.csv
+```
+
+Planner labels mirror the current default selection rules, including the f64
+Rader override; they are inferred rather than exported from the library and must
+be updated if those rules change. Reported ratios are medians of within-trial
+ratios. These measurements use the input and scratch conventions described in
+the paired comparison section above.
+
+When interpreting factorization groups, distinguish shared code from nested FFT
+plans. Generic `CooleyTukey` recursively calls its own radix-2, radix-3 and
+other combine kernels; it does not invoke the standalone `Radix2Butterfly` for
+power-of-two subproblems. `Radix3PowerOfTwo` and Rader each have their own
+inner routines. Improving a shared combine kernel can affect many lengths, but
+improving a standalone transform does not automatically improve every larger
+transform that has that size as a factor.

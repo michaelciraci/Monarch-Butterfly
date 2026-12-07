@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Summarize paired FFT audit trials by factorization and inferred default planner.
+
+Planner labels mirror the default rules in src/lib.rs at the time this tool was
+written; recheck them when those rules change. Ratios are medians of within-trial
+ratios, not ratios of medians. Inputs may be planner_audit or paired_scan JSON.
+"""
+import argparse
+import csv
+import json
+from collections import defaultdict
+from pathlib import Path
+from statistics import median
+
+
+def factors(n):
+    result = []
+    divisor = 2
+    while divisor * divisor <= n:
+        while n % divisor == 0:
+            result.append(divisor)
+            n //= divisor
+        divisor += 1
+    if n > 1:
+        result.append(n)
+    return result
+
+
+def planner(n, precision):
+    # Mirrors FftPlan::ALGORITHM and measured_rader, with no audit features.
+    fs = factors(n)
+    prime = len(fs) == 1
+    if n == 1:
+        return 'identity'
+    if n & (n - 1) == 0:
+        return 'radix2'
+    if precision == 'f64' and n >= 160 and prime and all(f <= 11 for f in factors(n - 1)):
+        return 'rader'
+    if n == 81:
+        return 'radix9-square'
+    if n >= 6 and n % 3 == 0 and (n // 3) & (n // 3 - 1) == 0 and n < 96:
+        return 'radix3-power2'
+    direct_odd = n * n <= n * sum(fs) + 32 * len(fs)
+    if n == 9 and not direct_odd:
+        return 'radix3-square'
+    if n % 2 and (prime or direct_odd):
+        return 'odd-butterfly'
+    return 'composite'
+
+
+def analyze(path):
+    document = json.loads(path.read_text())
+    results = document['results']
+    trials = defaultdict(dict)
+    for row in results:
+        impl = row['implementation']
+        if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar'):
+            continue
+        key = (row['size'], row['precision'], row['direction'], row['trial'])
+        value = row['ns_per_transform']
+        if value <= 0 or impl in trials[key]:
+            raise ValueError(f'invalid or duplicate {impl}: {key}')
+        trials[key][impl] = value
+    expected_trials = document['metadata']['trials']
+    expected = {(n, p, d, t) for n in document['metadata']['sizes']
+                for p in ('f32', 'f64') for d in ('forward', 'inverse')
+                for t in range(1, expected_trials + 1)}
+    if set(trials) != expected:
+        raise ValueError('missing or unexpected size/precision/direction/trial combinations')
+    ratios = defaultdict(lambda: defaultdict(list))
+    for (size, precision, direction, _), values in trials.items():
+        if 'candidate' not in values or 'rustfft' not in values:
+            raise ValueError(f'missing candidate or RustFFT trial: {size} {precision} {direction}')
+        key = (size, precision, direction)
+        for name, numerator, denominator in (
+            ('candidate_over_auto', 'candidate', 'rustfft'),
+            ('candidate_over_sse', 'candidate', 'rustfft_sse'),
+            ('candidate_over_scalar', 'candidate', 'rustfft_scalar'),
+            ('sse_over_auto', 'rustfft_sse', 'rustfft'),
+            ('scalar_over_auto', 'rustfft_scalar', 'rustfft'),
+        ):
+            if numerator in values and denominator in values:
+                ratios[key][name].append(values[numerator] / values[denominator])
+    rows = []
+    for (size, precision, direction), metrics in sorted(ratios.items()):
+        if len(metrics['candidate_over_auto']) != expected_trials:
+            raise ValueError(f'incomplete trials: {size} {precision} {direction}')
+        for name, values in metrics.items():
+            if len(values) != expected_trials:
+                raise ValueError(f'incomplete {name} trials: {size} {precision} {direction}')
+        fs = factors(size)
+        power2 = 1
+        for factor in fs:
+            if factor == 2:
+                power2 *= 2
+        rows.append({'size': size, 'precision': precision, 'direction': direction,
+                     'planner_inferred': planner(size, precision),
+                     'factors': '*'.join(map(str, fs)) or '1',
+                     'power_of_two_factor': power2,
+                     **{name: median(values) for name, values in metrics.items()}})
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('input', type=Path)
+    parser.add_argument('--csv', type=Path, required=True)
+    args = parser.parse_args()
+    rows = analyze(args.input)
+    if not rows:
+        raise ValueError('no measurements')
+    fields = ['size', 'precision', 'direction', 'planner_inferred', 'factors',
+              'power_of_two_factor', 'candidate_over_auto', 'candidate_over_sse',
+              'candidate_over_scalar', 'sse_over_auto', 'scalar_over_auto']
+    args.csv.parent.mkdir(parents=True, exist_ok=True)
+    with args.csv.open('w', newline='') as output:
+        writer = csv.DictWriter(output, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    print('Ratios are median paired trial ratios; planner labels are inferred from default rules.')
+    print('planner cases median_monarch/auto cases_2x+ cases_3x+')
+    for group in sorted({r['planner_inferred'] for r in rows}):
+        selected = [r for r in rows if r['planner_inferred'] == group]
+        values = [r['candidate_over_auto'] for r in selected]
+        print(f'{group:18} {len(values):4} {median(values):10.3f} '
+              f'{sum(v >= 2 for v in values):9} {sum(v >= 3 for v in values):9}')
+    print('\nWorst cases: size precision direction planner factors monarch/auto monarch/sse')
+    for row in sorted(rows, key=lambda r: r['candidate_over_auto'], reverse=True)[:20]:
+        sse = row.get('candidate_over_sse')
+        print(f"{row['size']:4} {row['precision']:9} {row['direction']:9} "
+              f"{row['planner_inferred']:18} {row['factors']:14} "
+              f"{row['candidate_over_auto']:8.3f} {sse if sse is not None else '-'}")
+    print(f'\nSaved {len(rows)} cases to {args.csv}')
+
+
+if __name__ == '__main__':
+    main()

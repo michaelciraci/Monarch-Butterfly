@@ -1,0 +1,62 @@
+name: Full x86 backend audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [convert-proc-macro-to-const-generics]
+    paths:
+      - '.github/workflows/backend-audit.yml'
+      - 'crates/benches/analyze_families.py'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: x86 sizes ${{ matrix.sizes }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        sizes: ['1-50', '51-100', '101-150', '151-200']
+    env:
+      CARGO_BUILD_JOBS: '1'
+      RUSTFLAGS: '-C target-cpu=native'
+      AUDIT_SIZES: ${{ matrix.sizes }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select stable Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Check source checkout
+        run: test -z "$(git status --porcelain)"
+      - name: Compare Monarch with RustFFT automatic, SSE and scalar planners
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/backend-audit"
+          python3 crates/benches/paired_scan.py --baseline . --candidate . \
+            --sizes "$AUDIT_SIZES" --backend-probe-sizes "$AUDIT_SIZES" \
+            --probe-rustfft-backends --trials 3 --rounds 3 --budget-ms 5 \
+            --output "$RUNNER_TEMP/backend-audit/results.json" \
+            > "$RUNNER_TEMP/backend-audit/measurements.txt"
+          python3 -c 'import json,sys; m=json.load(open(sys.argv[1]))["metadata"]; assert set(m["rustfft_backend_probes"]) == {"scalar", "sse"}, "RustFFT SSE and scalar probes required"' \
+            "$RUNNER_TEMP/backend-audit/results.json"
+          python3 crates/benches/analyze_families.py "$RUNNER_TEMP/backend-audit/results.json" \
+            --csv "$RUNNER_TEMP/backend-audit/families.csv" \
+            | tee "$RUNNER_TEMP/backend-audit/families.txt"
+          {
+            echo '```'
+            cat "$RUNNER_TEMP/backend-audit/families.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86-backend-audit-${{ matrix.sizes }}
+          path: ${{ runner.temp }}/backend-audit/
+          if-no-files-found: warn
+          retention-days: 7
