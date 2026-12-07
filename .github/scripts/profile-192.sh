@@ -32,15 +32,27 @@ for precision in f32 f64; do
     if [[ $variant == radix3-first ]]; then binary=$output/radix3-first-binary; fi
     if [[ $variant == rustfft ]]; then engine=rustfft; fi
     prefix=$output/$variant-$precision
-    if ! command -v perf >/dev/null; then
-      echo "perf executable not found" > "$prefix.perf.log"
+    # cpu-clock is a software event; :u excludes kernel-space samples.
+    sampling=unavailable
+    if command -v perf >/dev/null; then
+      if perf record -e cpu-clock:u -F 199 --call-graph dwarf,8192 \
+          -o "$prefix.perf.data" -- "$binary" "$engine" "$precision" "$seconds" \
+          > "$prefix.measurement.txt" 2> "$prefix.perf.log"; then
+        sampling=unprivileged
+      elif command -v sudo >/dev/null; then
+        rm -f "$prefix.perf.data"
+        echo 'Retrying with sudo perf:' >> "$prefix.perf.log"
+        if sudo -n perf record -e cpu-clock:u -F 199 --call-graph dwarf,8192 \
+            -o "$prefix.perf.data" -- "$binary" "$engine" "$precision" "$seconds" \
+            > "$prefix.measurement.txt" 2>> "$prefix.perf.log"; then
+          sampling=sudo
+        fi
+      fi
+    else
+      echo 'perf executable not found' > "$prefix.perf.log"
     fi
-    # cpu-clock is a software event, so this also works without access to PMU
-    # hardware counters when the host permits user-space perf sampling.
-    if command -v perf >/dev/null && perf record -e cpu-clock:u -F 199 --call-graph dwarf,8192 \
-        -o "$prefix.perf.data" -- "$binary" "$engine" "$precision" "$seconds" \
-        > "$prefix.measurement.txt" 2> "$prefix.perf.log"; then
-      echo sampled > "$prefix.status.txt"
+    if [[ $sampling != unavailable ]]; then
+      echo "sampled ($sampling)" > "$prefix.status.txt"
       perf report -i "$prefix.perf.data" --stdio --no-children --percent-limit 0.5 \
         > "$prefix.self.txt" 2> "$prefix.self.log" || echo "self report failed; see self.log" >> "$prefix.status.txt"
       perf report -i "$prefix.perf.data" --stdio --children --percent-limit 0.5 \

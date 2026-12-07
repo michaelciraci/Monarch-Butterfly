@@ -188,10 +188,10 @@ The workflow uses `perf record` with the user-space `cpu-clock` software event
 and DWARF call stacks, and saves both self-time and inclusive reports, raw perf
 data, binaries, and CPU/toolchain metadata for seven days. The workflow attempts
 to set `perf_event_paranoid=2` on its temporary runner to allow user-space
-sampling. Sampling may still be unavailable, even for software events. In that
-case the job still runs the checked workload and saves a status file and the
-perf error; no
-profile is implied by a successful job. The printed iteration rates are diagnostic
+sampling. If unprivileged sampling fails, it retries with `sudo perf` on that
+runner; both attempts request user-space samples only. Sampling may still be
+unavailable. In that case the job runs the checked workload and saves a status
+file and the perf error; no profile is implied by a successful job. The printed iteration rates are diagnostic
 only: sampling overhead and runner load differ between processes. Use the paired
 performance workflow for timing comparisons.
 
