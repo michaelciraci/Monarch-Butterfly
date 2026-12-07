@@ -45,6 +45,7 @@ for precision in f32 f64; do
         if sudo -n perf record -e cpu-clock:u -F 199 --call-graph dwarf,8192 \
             -o "$prefix.perf.data" -- "$binary" "$engine" "$precision" "$seconds" \
             > "$prefix.measurement.txt" 2>> "$prefix.perf.log"; then
+          sudo -n chown "$(id -u):$(id -g)" "$prefix.perf.data"
           sampling=sudo
         fi
       fi
