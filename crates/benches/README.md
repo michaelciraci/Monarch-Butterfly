@@ -236,3 +236,19 @@ power-of-two subproblems. `Radix3PowerOfTwo` and Rader each have their own
 inner routines. Improving a shared combine kernel can affect many lengths, but
 improving a standalone transform does not automatically improve every larger
 transform that has that size as a factor.
+
+## Cross-family x86 profiles
+
+The `Profile FFT families` workflow profiles sizes 48, 72, 81, 128, 192 and
+193 on x86 Linux, with one runner per size. For each size it records forward
+`f32` and `f64` call stacks for Monarch, RustFFT's automatic planner, and
+RustFFT's SSE planner. Each selected implementation is checked against the
+automatic planner on the same input before sampling. The workflow uses the same
+user-space `perf` event and permission fallback as the N=192 workflow, and saves
+self-time and inclusive reports, raw samples, binaries, disassembly and runner
+metadata. Each size may run on a different CPU; use these profiles to investigate call
+paths, and use paired benchmarks for timing comparisons. RustFFT's planners may
+select different algorithms, so a comparison does not isolate SIMD width.
+
+Trigger this workflow manually from Actions. Until it is present on the default
+branch, changes to its workflow or script on the working branch also trigger it.

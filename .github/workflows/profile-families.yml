@@ -1,0 +1,66 @@
+name: Profile FFT families
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [convert-proc-macro-to-const-generics]
+    paths:
+      - '.github/workflows/profile-families.yml'
+      - '.github/scripts/profile-families.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    name: x86 size ${{ matrix.size }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [48, 72, 81, 128, 192, 193]
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_PROFILE_RELEASE_DEBUG: '1'
+      RUSTFLAGS: '-C target-cpu=native -C force-frame-pointers=yes'
+      PROFILE_SIZE: ${{ matrix.size }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select stable Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Check source checkout
+        run: test -z "$(git status --porcelain)"
+      - name: Build profile harness
+        run: |
+          cargo build --locked --release --manifest-path crates/benches/Cargo.toml \
+            --bin profile_families --features rustfft-compare --target-dir "$RUNNER_TEMP/profile-families-target"
+      - name: Enable user-space perf sampling
+        shell: bash
+        run: |
+          if ! sudo -n sysctl -w kernel.perf_event_paranoid=2; then
+            echo 'Could not enable unprivileged perf; the profiling script will try sudo and retain diagnostics.'
+          fi
+      - name: Profile and summarize
+        shell: bash
+        run: |
+          set -o pipefail
+          .github/scripts/profile-families.sh \
+            "$RUNNER_TEMP/profile-families-target/release/profile_families" \
+            "$PROFILE_SIZE" "$RUNNER_TEMP/profile-families" | tee "$RUNNER_TEMP/profile-summary.txt"
+          {
+            echo '```'
+            cat "$RUNNER_TEMP/profile-summary.txt"
+            echo '```'
+            echo 'Check sampling and report status in the artifact; elapsed rates are diagnostic only.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload profiles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: profile-family-x86-${{ matrix.size }}
+          path: ${{ runner.temp }}/profile-families/
+          if-no-files-found: warn
+          retention-days: 7

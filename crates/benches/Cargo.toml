@@ -104,3 +104,9 @@ name = "profile_192"
 path = "src/bin/profile_192.rs"
 required-features = ["rustfft-compare"]
 test = false
+
+[[bin]]
+name = "profile_families"
+path = "src/bin/profile_families.rs"
+required-features = ["rustfft-compare"]
+test = false
