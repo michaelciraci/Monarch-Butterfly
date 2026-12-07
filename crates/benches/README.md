@@ -172,3 +172,28 @@ The figures are screens, not performance guarantees. Confirm close decisions
 with longer, alternating trials and compare ratios within each runner. RustFFT
 may choose different algorithms and instructions, and its benchmark copies the
 input into an in-place buffer.
+
+## N=192 CPU profiling
+
+The `Profile N=192` workflow runs on an x86-64 Linux runner. It builds the
+current and `planner-audit-radix3-first` plans with release optimization, native
+CPU instructions, line information, and frame pointers. For each build it checks
+forward f32 and f64 outputs against RustFFT before running a repeated workload;
+it also profiles RustFFT's automatic planner on the same inputs. RustFFT copies
+its input to an in-place buffer on each iteration and reuses its plan and scratch,
+while Monarch returns a new array. Profiles are separate processes, so compare
+hotspots and call paths, not absolute sample counts.
+
+The workflow uses `perf record` with the user-space `cpu-clock` software event
+and DWARF call stacks, and saves both self-time and inclusive reports, raw perf
+data, binaries, and CPU/toolchain metadata for seven days. Sampling may be
+unavailable on a hosted runner, even for software events. In that case the job
+still runs the checked workload and saves a status file and the perf error; no
+profile is implied by a successful job. The printed iteration rates are diagnostic
+only: sampling overhead and runner load differ between processes. Use the paired
+performance workflow for timing comparisons.
+
+Choose **Actions → Profile N=192 → Run workflow** and select the branch after
+the workflow is available on the default branch. Before then, pushes to
+`convert-proc-macro-to-const-generics` that change the workflow or its script
+trigger it. The workflow does not change planner selection in the library.
