@@ -34,6 +34,12 @@ jobs:
             --features rustfft-compare --target-dir "$RUNNER_TEMP/profile-default"
           cargo build --locked --release --manifest-path crates/benches/Cargo.toml --bin profile_192 \
             --features rustfft-compare,planner-audit-radix3-first --target-dir "$RUNNER_TEMP/profile-radix3-first"
+      - name: Enable user-space perf sampling on this temporary runner
+        shell: bash
+        run: |
+          if ! sudo -n sysctl -w kernel.perf_event_paranoid=2; then
+            echo "Could not enable unprivileged user-space perf; the profiling step will retain diagnostics."
+          fi
       - name: Profile and summarize
         shell: bash
         run: |
