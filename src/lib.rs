@@ -452,6 +452,23 @@ macro_rules! impl_fft_roots {
 }
 
 impl_fft_roots!(f32);
+#[cfg(all(
+    test,
+    feature = "planner-audit-fused-radix4",
+    not(feature = "planner-audit-radix3-first")
+))]
+mod fused_radix4_audit_tests {
+    use super::CooleyTukey;
+
+    #[test]
+    fn fuses_consecutive_radix_two_factors() {
+        let plan = CooleyTukey::<192, false>::FACTORIZATION;
+        assert_eq!(&plan.factors[..plan.len], &[4, 4, 4, 3]);
+        let plan = CooleyTukey::<72, false>::FACTORIZATION;
+        assert_eq!(&plan.factors[..plan.len], &[4, 2, 3, 3]);
+    }
+}
+
 impl_fft_roots!(f64);
 
 #[inline(always)]
@@ -1086,7 +1103,10 @@ mod radix3_power_of_two_planner_tests {
         ));
     }
 
-    #[cfg(not(feature = "planner-audit-radix3-first"))]
+    #[cfg(not(any(
+        feature = "planner-audit-radix3-first",
+        feature = "planner-audit-fused-radix4"
+    )))]
     #[test]
     fn default_factor_order_is_unchanged() {
         let plan = super::CooleyTukey::<192, false>::FACTORIZATION;
@@ -1162,9 +1182,20 @@ mod radix3_order_audit_tests {
     #[test]
     fn places_radix_three_before_power_of_two_stages() {
         let plan = CooleyTukey::<192, false>::FACTORIZATION;
-        assert_eq!(&plan.factors[..plan.len], &[3, 2, 2, 2, 2, 2, 2]);
+        if cfg!(feature = "planner-audit-fused-radix4") {
+            assert_eq!(&plan.factors[..plan.len], &[3, 4, 4, 4]);
+        } else {
+            assert_eq!(&plan.factors[..plan.len], &[3, 2, 2, 2, 2, 2, 2]);
+        }
         let other = CooleyTukey::<64, false>::FACTORIZATION;
-        assert!(other.factors[..other.len].iter().all(|&factor| factor == 2));
+        let expected = if cfg!(feature = "planner-audit-fused-radix4") {
+            4
+        } else {
+            2
+        };
+        assert!(other.factors[..other.len]
+            .iter()
+            .all(|&factor| factor == expected));
     }
 }
 
@@ -3309,6 +3340,13 @@ macro_rules! cooley_stage {
                     sub_len,
                     root_scale,
                 );
+            } else if radix == 4 {
+                Self::combine_radix4_range_in_place::<T, T::Simd>(
+                    output,
+                    output_start,
+                    sub_len,
+                    root_scale,
+                );
             } else if radix == 3 {
                 Self::combine_radix3_range_in_place::<T, T::Simd>(
                     output,
@@ -3339,6 +3377,21 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
                 i -= 1;
             }
             plan.factors[0] = 3;
+        }
+        if cfg!(feature = "planner-audit-fused-radix4") {
+            let mut read = 0;
+            let mut write = 0;
+            while read < plan.len {
+                if plan.factors[read] == 2 && read + 1 < plan.len && plan.factors[read + 1] == 2 {
+                    plan.factors[write] = 4;
+                    read += 2;
+                } else {
+                    plan.factors[write] = plan.factors[read];
+                    read += 1;
+                }
+                write += 1;
+            }
+            plan.len = write;
         }
         plan
     };
@@ -3488,6 +3541,122 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         }
         while q < sub_len {
             Self::combine_radix2_in_place(buffer, output_start, q, sub_len, root_scale);
+            q += 1;
+        }
+    }
+
+    // Four child transforms occupy contiguous, initialized subranges. The
+    // twiddled child results are combined with a four-point DFT in place.
+    #[inline(always)]
+    fn combine_radix4_range_in_place<T: FftRoots<N>, B: SimdBackend<T>>(
+        buffer: &mut CooleyBuffer<T, N>,
+        output_start: usize,
+        sub_len: usize,
+        root_scale: usize,
+    ) {
+        const { assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES) };
+        let lanes = B::LANES;
+        let re = buffer.re.as_mut_ptr().cast::<T>();
+        let im = buffer.im.as_mut_ptr().cast::<T>();
+        let mut q = 0;
+        while q + lanes <= sub_len {
+            let mut wr = [[T::zero(); MAX_SIMD_LANES]; 3];
+            let mut wi = [[T::zero(); MAX_SIMD_LANES]; 3];
+            let mut lane = 0;
+            while lane < lanes {
+                let mut branch = 1;
+                while branch < 4 {
+                    let tw = scalar_twiddle::<N, INVERSE, T>(branch * (q + lane) * root_scale);
+                    wr[branch - 1][lane] = tw.re;
+                    wi[branch - 1][lane] = tw.im;
+                    branch += 1;
+                }
+                lane += 1;
+            }
+            let i0 = output_start + q;
+            let i1 = i0 + sub_len;
+            let i2 = i1 + sub_len;
+            let i3 = i2 + sub_len;
+            // SAFETY: q + lanes <= sub_len keeps all four input/output ranges
+            // inside initialized child transforms. Every active twiddle lane
+            // was initialized above, and all inputs are loaded before stores.
+            unsafe {
+                let zero = B::splat(T::zero());
+                let x0r = B::load(re.add(i0));
+                let x0i = B::load(im.add(i0));
+                let a1r = B::load(re.add(i1));
+                let a1i = B::load(im.add(i1));
+                let a2r = B::load(re.add(i2));
+                let a2i = B::load(im.add(i2));
+                let a3r = B::load(re.add(i3));
+                let a3i = B::load(im.add(i3));
+                let w1r = B::load(wr[0].as_ptr());
+                let w1i = B::load(wi[0].as_ptr());
+                let w2r = B::load(wr[1].as_ptr());
+                let w2i = B::load(wi[1].as_ptr());
+                let w3r = B::load(wr[2].as_ptr());
+                let w3i = B::load(wi[2].as_ptr());
+                let x1r = B::mul_add(a1r, w1r, B::mul(a1i, B::sub(zero, w1i)));
+                let x1i = B::mul_add(a1i, w1r, B::mul(a1r, w1i));
+                let x2r = B::mul_add(a2r, w2r, B::mul(a2i, B::sub(zero, w2i)));
+                let x2i = B::mul_add(a2i, w2r, B::mul(a2r, w2i));
+                let x3r = B::mul_add(a3r, w3r, B::mul(a3i, B::sub(zero, w3i)));
+                let x3i = B::mul_add(a3i, w3r, B::mul(a3r, w3i));
+                let e0r = B::add(x0r, x2r);
+                let e0i = B::add(x0i, x2i);
+                let e1r = B::sub(x0r, x2r);
+                let e1i = B::sub(x0i, x2i);
+                let s1r = B::add(x1r, x3r);
+                let s1i = B::add(x1i, x3i);
+                let d1r = B::sub(x1r, x3r);
+                let d1i = B::sub(x1i, x3i);
+                let (o1r, o1i) = if INVERSE {
+                    (B::sub(zero, d1i), d1r)
+                } else {
+                    (d1i, B::sub(zero, d1r))
+                };
+                B::store(re.add(i0), B::add(e0r, s1r));
+                B::store(im.add(i0), B::add(e0i, s1i));
+                B::store(re.add(i1), B::add(e1r, o1r));
+                B::store(im.add(i1), B::add(e1i, o1i));
+                B::store(re.add(i2), B::sub(e0r, s1r));
+                B::store(im.add(i2), B::sub(e0i, s1i));
+                B::store(re.add(i3), B::sub(e1r, o1r));
+                B::store(im.add(i3), B::sub(e1i, o1i));
+            }
+            q += lanes;
+        }
+        while q < sub_len {
+            let mut xr = [T::zero(); 4];
+            let mut xi = [T::zero(); 4];
+            let mut branch = 0;
+            while branch < 4 {
+                let index = output_start + branch * sub_len + q;
+                let tw = scalar_twiddle::<N, INVERSE, T>(branch * q * root_scale);
+                let r = buffer.read_re(index);
+                let i = buffer.read_im(index);
+                xr[branch] = r * tw.re - i * tw.im;
+                xi[branch] = r * tw.im + i * tw.re;
+                branch += 1;
+            }
+            let e0r = xr[0] + xr[2];
+            let e0i = xi[0] + xi[2];
+            let e1r = xr[0] - xr[2];
+            let e1i = xi[0] - xi[2];
+            let s1r = xr[1] + xr[3];
+            let s1i = xi[1] + xi[3];
+            let d1r = xr[1] - xr[3];
+            let d1i = xi[1] - xi[3];
+            let (o1r, o1i) = if INVERSE { (-d1i, d1r) } else { (d1i, -d1r) };
+            let out_r = [e0r + s1r, e1r + o1r, e0r - s1r, e1r - o1r];
+            let out_i = [e0i + s1i, e1i + o1i, e0i - s1i, e1i - o1i];
+            branch = 0;
+            while branch < 4 {
+                let index = output_start + branch * sub_len + q;
+                buffer.write_re(index, out_r[branch]);
+                buffer.write_im(index, out_i[branch]);
+                branch += 1;
+            }
             q += 1;
         }
     }

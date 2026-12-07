@@ -252,3 +252,27 @@ select different algorithms, so a comparison does not isolate SIMD width.
 
 Trigger this workflow manually from Actions. Until it is present on the default
 branch, changes to its workflow or script on the working branch also trigger it.
+
+## Fused radix-4 experiment
+
+The benchmark-only `planner-audit-fused-radix4` feature fuses consecutive
+radix-2 factors in generic mixed-radix plans and uses a shared radix-4 combine
+kernel. It does not change the default planner. The `Fused radix-4 experiment`
+workflow compares the feature with the default planner on x86 Linux, ARM Linux
+and Apple Silicon, with four size shards per runner. Before timing, the audit
+checks every measured size, precision and direction against RustFFT. The feature
+is measured for sizes whose default plan can actually use it: multiples of four
+excluding standalone powers of two and the smaller specialized 3×power-of-two
+plans. Other sizes remain in the default and RustFFT measurements as controls.
+
+The workflow runs three paired trials; its raw JSON preserves individual trial
+medians. Ratios in its summary are ratios of medians, so use the raw trials for
+paired analysis, and remeasure suspected changes with longer benchmarks. Trigger
+it manually, or by pushing a change to the workflow on the working branch until
+it exists on the default branch. A focused local check can be run with:
+
+```sh
+python3 crates/benches/planner_audit.py --source . --sizes 72,96,192 \
+  --variant fused_radix4 --trials 3 --rounds 3 --budget-ms 3 \
+  --output crates/benches/results/fused-radix4.json
+```

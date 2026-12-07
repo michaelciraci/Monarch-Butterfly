@@ -45,6 +45,7 @@ def main():
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--budget-ms', type=int, default=3)
     parser.add_argument('--verify-only', action='store_true', help='verify all selected variants without timing')
+    parser.add_argument('--variant', action='append', help='only measure this named alternative; may be repeated')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if min(args.trials, args.rounds, args.budget_ms) < 1:
@@ -71,7 +72,19 @@ def main():
         'radix3_first': ('planner-audit-radix3-first',
                          [n for n in sizes if n >= 96 and n % 3 == 0
                           and (n // 3) & (n // 3 - 1) == 0]),
+        'fused_radix4': ('planner-audit-fused-radix4',
+                         [n for n in sizes if n % 4 == 0 and n & (n - 1) != 0
+                          and n not in (12, 24, 48)]),
     }
+    if args.variant:
+        unknown = set(args.variant) - (set(variants) - {'candidate'})
+        if unknown:
+            parser.error('unknown variants: ' + ', '.join(sorted(unknown)))
+        variants = {name: value for name, value in variants.items()
+                    if name == 'candidate' or name in args.variant}
+    else:
+        # The fused-radix experiment has its own focused workflow.
+        del variants['fused_radix4']
     groups = {low: [n for n in sizes if low <= n < low + 20] for low in range(1, 201, 20)}
     groups = {low: group for low, group in groups.items() if group}
     records = []
@@ -143,7 +156,7 @@ def main():
     for row in records:
         key = row['size'], row['precision'], row['direction']
         grouped.setdefault(key, {}).setdefault(row['implementation'], []).append(row['ns_per_transform'])
-    names = ('alternative', 'bluestein', 'rader', 'direct', 'odd81', 'generic9', 'radix3_first')
+    names = tuple(name for name in variants if name != 'candidate')
     print('size precision direction candidate_ns rustfft_ns candidate/rustfft '
           + ' '.join(f'{name}/candidate' for name in names))
     for (size, precision, direction), values in sorted(grouped.items()):

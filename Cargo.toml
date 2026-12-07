@@ -23,6 +23,7 @@ planner-audit-composite = []
 planner-audit-bluestein = []
 planner-audit-odd = []
 planner-audit-radix3-first = []
+planner-audit-fused-radix4 = []
 
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }

@@ -3,7 +3,8 @@
     feature = "planner-audit-composite",
     feature = "planner-audit-bluestein",
     feature = "planner-audit-odd",
-    feature = "planner-audit-radix3-first"
+    feature = "planner-audit-radix3-first",
+    feature = "planner-audit-fused-radix4"
 ))]
 
 include!("support/prime_compare.rs");

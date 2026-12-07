@@ -52,7 +52,8 @@ def prepare(root, source, destination, env, shards, feature=None, shared_target=
         contents = contents.replace('"monarch-butterfly/force-direct-primes"', '')
         contents = contents.replace('"monarch-butterfly/experimental-rader"', '')
         for feature in ('planner-audit-alternative', 'planner-audit-composite',
-                        'planner-audit-bluestein', 'planner-audit-odd', 'planner-audit-radix3-first'):
+                        'planner-audit-bluestein', 'planner-audit-odd', 'planner-audit-radix3-first',
+                        'planner-audit-fused-radix4'):
             contents = contents.replace(f'"monarch-butterfly/{feature}"', '')
     manifest.write_text(contents)
     build_env = env.copy()

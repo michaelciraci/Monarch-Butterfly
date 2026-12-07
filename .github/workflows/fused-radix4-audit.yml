@@ -1,0 +1,56 @@
+name: Fused radix-4 experiment
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [convert-proc-macro-to-const-generics]
+    paths:
+      - '.github/workflows/fused-radix4-audit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: ${{ matrix.runner }} sizes ${{ matrix.sizes }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        sizes: ['1-50', '51-100', '101-150', '151-200']
+    env:
+      CARGO_BUILD_JOBS: '1'
+      RUSTFLAGS: '-C target-cpu=native'
+      AUDIT_SIZES: ${{ matrix.sizes }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select stable Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Check source checkout
+        run: test -z "$(git status --porcelain)"
+      - name: Verify and measure on the same runner
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/fused-radix4-audit"
+          python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
+            --variant fused_radix4 --trials 3 --rounds 3 --budget-ms 3 \
+            --output "$RUNNER_TEMP/fused-radix4-audit/results.json" \
+            | tee "$RUNNER_TEMP/fused-radix4-audit/summary.txt"
+          {
+            echo '```'
+            cat "$RUNNER_TEMP/fused-radix4-audit/summary.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fused-radix4-${{ matrix.runner }}-${{ matrix.sizes }}
+          path: ${{ runner.temp }}/fused-radix4-audit/
+          if-no-files-found: warn
+          retention-days: 7
