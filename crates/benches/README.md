@@ -276,3 +276,27 @@ python3 crates/benches/planner_audit.py --source . --sizes 72,96,192 \
   --variant fused_radix4 --trials 3 --rounds 3 --budget-ms 3 \
   --output crates/benches/results/fused-radix4.json
 ```
+
+## AVX backend experiment
+
+The `AVX backend experiment` workflow compares the existing x86 SSE2 backend
+with a benchmark-only AVX backend for all 200 sizes, precisions and directions.
+It runs four x86 jobs with the same source revision, FFT plans and
+`-C target-cpu=native` compiler settings for both builds. Each case is checked
+against RustFFT before timing. The CSV and raw JSON retain paired comparisons
+and CPU/toolchain metadata; compare ratios within each job. Vector lane count,
+scalar tails and instruction scheduling can all differ, and the compiler may
+auto-vectorize either build, so the result is not a pure measurement of width.
+
+The `simd-audit-avx` feature selects 256-bit vectors only when compiling for
+x86-64 with AVX already enabled in the target. On other targets or generic x86-64
+builds it leaves the normal backend in place. This is a compile-time experiment,
+not runtime CPU dispatch: an AVX-targeted binary must only run on a compatible
+CPU. The workflow checks both the runner's CPU flags and rustc's target features
+before execution. Production use would need runtime detection and an SSE2
+fallback; the audit feature does not supply that dispatch.
+
+The workflow is available by manual dispatch after it reaches the default
+branch; before then, pushing a change to its workflow on the working branch
+starts it. Measurements use three paired trials with three 3 ms rounds;
+confirm meaningful gains and regressions with longer runs before adopting them.

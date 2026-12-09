@@ -17,6 +17,7 @@ planner-audit-bluestein = ["perf-scan", "monarch-butterfly/planner-audit-blueste
 planner-audit-odd = ["perf-scan", "monarch-butterfly/planner-audit-odd"]
 planner-audit-radix3-first = ["perf-scan", "monarch-butterfly/planner-audit-radix3-first"]
 planner-audit-fused-radix4 = ["perf-scan", "monarch-butterfly/planner-audit-fused-radix4"]
+simd-audit-avx = ["perf-scan", "monarch-butterfly/simd-audit-avx"]
 
 [dependencies]
 monarch-butterfly = { path = "../../" }

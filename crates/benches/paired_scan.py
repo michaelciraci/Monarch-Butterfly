@@ -53,7 +53,7 @@ def prepare(root, source, destination, env, shards, feature=None, shared_target=
         contents = contents.replace('"monarch-butterfly/experimental-rader"', '')
         for feature in ('planner-audit-alternative', 'planner-audit-composite',
                         'planner-audit-bluestein', 'planner-audit-odd', 'planner-audit-radix3-first',
-                        'planner-audit-fused-radix4'):
+                        'planner-audit-fused-radix4', 'simd-audit-avx'):
             contents = contents.replace(f'"monarch-butterfly/{feature}"', '')
     manifest.write_text(contents)
     build_env = env.copy()

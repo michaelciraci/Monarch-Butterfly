@@ -24,6 +24,8 @@ planner-audit-bluestein = []
 planner-audit-odd = []
 planner-audit-radix3-first = []
 planner-audit-fused-radix4 = []
+# Compile-time-only backend experiment; requires an AVX-enabled target.
+simd-audit-avx = []
 
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }

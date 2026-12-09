@@ -288,7 +288,10 @@ mod simd_backend {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(
+    target_arch = "x86_64",
+    not(all(feature = "simd-audit-avx", target_feature = "avx"))
+))]
 mod simd_backend {
     use super::SimdBackend;
     use core::arch::x86_64::*;
@@ -390,6 +393,154 @@ mod simd_backend {
             // SAFETY: SSE and SSE2 are guaranteed on x86_64.
             unsafe { _mm_shuffle_pd(value, value, 0b01) }
         }
+    }
+}
+
+// Compile-time experiment only: the AVX target feature must be enabled for the
+// entire binary. This is not runtime dispatch and is not selected by default.
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "simd-audit-avx",
+    target_feature = "avx"
+))]
+mod simd_backend {
+    use super::SimdBackend;
+    use core::arch::x86_64::*;
+
+    pub struct F32;
+    pub struct F64;
+
+    impl SimdBackend<f32> for F32 {
+        type Vector = __m256;
+        const LANES: usize = 8;
+        #[inline(always)]
+        unsafe fn load(ptr: *const f32) -> Self::Vector {
+            // SAFETY: AVX is enabled for this binary; the caller supplies eight lanes.
+            unsafe { _mm256_loadu_ps(ptr) }
+        }
+        #[inline(always)]
+        unsafe fn store(ptr: *mut f32, value: Self::Vector) {
+            // SAFETY: AVX is enabled and the caller supplies eight writable lanes.
+            unsafe { _mm256_storeu_ps(ptr, value) }
+        }
+        #[inline(always)]
+        fn splat(value: f32) -> Self::Vector {
+            unsafe { _mm256_set1_ps(value) }
+        }
+        #[inline(always)]
+        fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { _mm256_add_ps(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { _mm256_sub_ps(a, b) }
+        }
+        #[inline(always)]
+        fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { _mm256_mul_ps(a, b) }
+        }
+        #[inline(always)]
+        fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
+            unsafe { _mm256_add_ps(_mm256_mul_ps(a, b), c) }
+        }
+        #[inline(always)]
+        fn reverse_lanes(value: Self::Vector) -> Self::Vector {
+            unsafe {
+                let reversed = _mm256_permute_ps(value, 0b0001_1011);
+                _mm256_permute2f128_ps(reversed, reversed, 0x01)
+            }
+        }
+    }
+
+    impl SimdBackend<f64> for F64 {
+        type Vector = __m256d;
+        const LANES: usize = 4;
+        #[inline(always)]
+        unsafe fn load(ptr: *const f64) -> Self::Vector {
+            // SAFETY: AVX is enabled for this binary; the caller supplies four lanes.
+            unsafe { _mm256_loadu_pd(ptr) }
+        }
+        #[inline(always)]
+        unsafe fn store(ptr: *mut f64, value: Self::Vector) {
+            // SAFETY: AVX is enabled and the caller supplies four writable lanes.
+            unsafe { _mm256_storeu_pd(ptr, value) }
+        }
+        #[inline(always)]
+        fn splat(value: f64) -> Self::Vector {
+            unsafe { _mm256_set1_pd(value) }
+        }
+        #[inline(always)]
+        fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { _mm256_add_pd(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { _mm256_sub_pd(a, b) }
+        }
+        #[inline(always)]
+        fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector {
+            unsafe { _mm256_mul_pd(a, b) }
+        }
+        #[inline(always)]
+        fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
+            unsafe { _mm256_add_pd(_mm256_mul_pd(a, b), c) }
+        }
+        #[inline(always)]
+        fn reverse_lanes(value: Self::Vector) -> Self::Vector {
+            unsafe {
+                let reversed = _mm256_permute_pd(value, 0b0101);
+                _mm256_permute2f128_pd(reversed, reversed, 0x01)
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    target_arch = "x86_64",
+    feature = "simd-audit-avx",
+    target_feature = "avx"
+))]
+mod avx_audit_tests {
+    use super::{simd_backend, SimdBackend};
+
+    #[test]
+    fn reverses_all_lanes() {
+        let f32_input = [0.0_f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        let f64_input = [0.0_f64, 1.0, 2.0, 3.0];
+        let mut f32_output = [0.0; 8];
+        let mut f64_output = [0.0; 4];
+        // SAFETY: AVX is enabled and both arrays contain the full lane count.
+        unsafe {
+            let value = simd_backend::F32::load(f32_input.as_ptr());
+            simd_backend::F32::store(
+                f32_output.as_mut_ptr(),
+                simd_backend::F32::reverse_lanes(value),
+            );
+            let value = simd_backend::F64::load(f64_input.as_ptr());
+            simd_backend::F64::store(
+                f64_output.as_mut_ptr(),
+                simd_backend::F64::reverse_lanes(value),
+            );
+        }
+        assert_eq!(f32_output, [7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0]);
+        assert_eq!(f64_output, [3.0, 2.0, 1.0, 0.0]);
+    }
+}
+
+#[cfg(all(
+    test,
+    target_arch = "x86_64",
+    feature = "simd-audit-avx",
+    not(target_feature = "avx")
+))]
+mod avx_audit_fallback_tests {
+    use super::{simd_backend, SimdBackend};
+
+    #[test]
+    fn generic_target_keeps_sse2_lanes() {
+        assert_eq!(<simd_backend::F32 as SimdBackend<f32>>::LANES, 4);
+        assert_eq!(<simd_backend::F64 as SimdBackend<f64>>::LANES, 2);
     }
 }
 

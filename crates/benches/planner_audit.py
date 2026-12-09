@@ -72,6 +72,7 @@ def main():
         'radix3_first': ('planner-audit-radix3-first',
                          [n for n in sizes if n >= 96 and n % 3 == 0
                           and (n // 3) & (n // 3 - 1) == 0]),
+        'avx_backend': ('simd-audit-avx', sizes),
         'fused_radix4': ('planner-audit-fused-radix4',
                          [n for n in sizes if n % 4 == 0 and n & (n - 1) != 0
                           and n not in (12, 24, 48)]),
@@ -83,8 +84,9 @@ def main():
         variants = {name: value for name, value in variants.items()
                     if name == 'candidate' or name in args.variant}
     else:
-        # The fused-radix experiment has its own focused workflow.
+        # These experiments have their own focused workflows.
         del variants['fused_radix4']
+        del variants['avx_backend']
     groups = {low: [n for n in sizes if low <= n < low + 20] for low in range(1, 201, 20)}
     groups = {low: group for low, group in groups.items() if group}
     records = []

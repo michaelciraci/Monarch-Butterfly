@@ -54,7 +54,7 @@ def analyze(path):
     trials = defaultdict(dict)
     for row in results:
         impl = row['implementation']
-        if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar'):
+        if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar', 'avx_backend'):
             continue
         key = (row['size'], row['precision'], row['direction'], row['trial'])
         value = row['ns_per_transform']
@@ -68,12 +68,17 @@ def analyze(path):
     if set(trials) != expected:
         raise ValueError('missing or unexpected size/precision/direction/trial combinations')
     ratios = defaultdict(lambda: defaultdict(list))
+    avx_sizes = set(document['metadata'].get('variants', {}).get('avx_backend', {}).get('sizes', []))
     for (size, precision, direction, _), values in trials.items():
+        if size in avx_sizes and 'avx_backend' not in values:
+            raise ValueError(f'missing AVX trial: {size} {precision} {direction}')
         if 'candidate' not in values or 'rustfft' not in values:
             raise ValueError(f'missing candidate or RustFFT trial: {size} {precision} {direction}')
         key = (size, precision, direction)
         for name, numerator, denominator in (
             ('candidate_over_auto', 'candidate', 'rustfft'),
+            ('avx_over_candidate', 'avx_backend', 'candidate'),
+            ('avx_over_auto', 'avx_backend', 'rustfft'),
             ('candidate_over_sse', 'candidate', 'rustfft_sse'),
             ('candidate_over_scalar', 'candidate', 'rustfft_scalar'),
             ('sse_over_auto', 'rustfft_sse', 'rustfft'),
@@ -107,11 +112,13 @@ def main():
     parser.add_argument('--csv', type=Path, required=True)
     args = parser.parse_args()
     rows = analyze(args.input)
+    machine = json.loads(args.input.read_text())['metadata'].get('machine', '')
     if not rows:
         raise ValueError('no measurements')
     fields = ['size', 'precision', 'direction', 'planner_inferred', 'factors',
               'power_of_two_factor', 'candidate_over_auto', 'candidate_over_sse',
-              'candidate_over_scalar', 'sse_over_auto', 'scalar_over_auto']
+              'candidate_over_scalar', 'sse_over_auto', 'scalar_over_auto',
+              'avx_over_candidate', 'avx_over_auto']
     args.csv.parent.mkdir(parents=True, exist_ok=True)
     with args.csv.open('w', newline='') as output:
         writer = csv.DictWriter(output, fieldnames=fields)
@@ -130,6 +137,20 @@ def main():
         print(f"{row['size']:4} {row['precision']:9} {row['direction']:9} "
               f"{row['planner_inferred']:18} {row['factors']:14} "
               f"{row['candidate_over_auto']:8.3f} {sse if sse is not None else '-'}")
+    avx_rows = [r for r in rows if 'avx_over_candidate' in r]
+    if avx_rows:
+        if machine not in ('x86_64', 'AMD64'):
+            print('\nThe AVX feature is inactive on this architecture; these are control measurements.')
+        print('\nExperimental backend/default by inferred planner (below 1 favors experimental):')
+        for group in sorted({r['planner_inferred'] for r in avx_rows}):
+            values = [r['avx_over_candidate'] for r in avx_rows if r['planner_inferred'] == group]
+            print(f'{group:18} {len(values):4} median {median(values):.3f} '
+                  f'8%+ faster {sum(v < 0.92 for v in values):3} '
+                  f'8%+ slower {sum(v > 1.08 for v in values):3}')
+        print('\nLargest experimental-backend regressions:')
+        for row in sorted(avx_rows, key=lambda r: r['avx_over_candidate'], reverse=True)[:20]:
+            print(f"{row['size']:4} {row['precision']:9} {row['direction']:9} "
+                  f"{row['planner_inferred']:18} {row['avx_over_candidate']:.3f}")
     print(f'\nSaved {len(rows)} cases to {args.csv}')
 
 
