@@ -381,6 +381,20 @@ mod sse_backend {
             unsafe { _mm_loadu_ps(ptr) }
         }
 
+        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
+        #[inline(always)]
+        fn load_complex(input: &[super::Complex<f32>]) -> (Self::Vector, Self::Vector) {
+            assert!(input.len() >= Self::LANES);
+            // SAFETY: Complex<f32> is a repr(C) pair. The checked slice
+            // contains two full vectors and loadu permits unaligned input.
+            unsafe {
+                let ptr = input.as_ptr().cast();
+                let a = _mm_loadu_ps(ptr);
+                let b = _mm_loadu_ps(ptr.add(Self::LANES));
+                (_mm_shuffle_ps::<0x88>(a, b), _mm_shuffle_ps::<0xdd>(a, b))
+            }
+        }
+
         #[inline(always)]
         unsafe fn store(ptr: *mut f32, value: Self::Vector) {
             // SAFETY: The caller guarantees four writable contiguous lanes.
@@ -435,6 +449,20 @@ mod sse_backend {
         unsafe fn load(ptr: *const f64) -> Self::Vector {
             // SAFETY: SSE2 is guaranteed on x86_64 and the caller provides two lanes.
             unsafe { _mm_loadu_pd(ptr) }
+        }
+
+        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
+        #[inline(always)]
+        fn load_complex(input: &[super::Complex<f64>]) -> (Self::Vector, Self::Vector) {
+            assert!(input.len() >= Self::LANES);
+            // SAFETY: Complex<f64> is a repr(C) pair. The checked slice
+            // contains two full vectors and loadu permits unaligned input.
+            unsafe {
+                let ptr = input.as_ptr().cast();
+                let a = _mm_loadu_pd(ptr);
+                let b = _mm_loadu_pd(ptr.add(Self::LANES));
+                (_mm_unpacklo_pd(a, b), _mm_unpackhi_pd(a, b))
+            }
         }
 
         #[inline(always)]
@@ -512,6 +540,26 @@ mod simd_backend {
             // SAFETY: AVX is enabled for this binary; the caller supplies eight lanes.
             unsafe { _mm256_loadu_ps(ptr) }
         }
+        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
+        #[inline(always)]
+        fn load_complex(input: &[super::Complex<f32>]) -> (Self::Vector, Self::Vector) {
+            assert!(input.len() >= Self::LANES);
+            // SAFETY: Complex<f32> is a repr(C) pair. The checked slice
+            // contains two full vectors and loadu permits unaligned input.
+            unsafe {
+                let ptr = input.as_ptr().cast();
+                let a = _mm256_loadu_ps(ptr);
+                let b = _mm256_loadu_ps(ptr.add(Self::LANES));
+                // Pair adjacent samples in each 128-bit half before unzipping.
+                let lo = _mm256_permute2f128_ps::<0x20>(a, b);
+                let hi = _mm256_permute2f128_ps::<0x31>(a, b);
+                (
+                    _mm256_shuffle_ps::<0x88>(lo, hi),
+                    _mm256_shuffle_ps::<0xdd>(lo, hi),
+                )
+            }
+        }
+
         #[inline(always)]
         unsafe fn store(ptr: *mut f32, value: Self::Vector) {
             // SAFETY: AVX is enabled and the caller supplies eight writable lanes.
@@ -568,6 +616,23 @@ mod simd_backend {
             // SAFETY: AVX is enabled for this binary; the caller supplies four lanes.
             unsafe { _mm256_loadu_pd(ptr) }
         }
+        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
+        #[inline(always)]
+        fn load_complex(input: &[super::Complex<f64>]) -> (Self::Vector, Self::Vector) {
+            assert!(input.len() >= Self::LANES);
+            // SAFETY: Complex<f64> is a repr(C) pair. The checked slice
+            // contains two full vectors and loadu permits unaligned input.
+            unsafe {
+                let ptr = input.as_ptr().cast();
+                let a = _mm256_loadu_pd(ptr);
+                let b = _mm256_loadu_pd(ptr.add(Self::LANES));
+                // Pair adjacent samples in each 128-bit half before unzipping.
+                let lo = _mm256_permute2f128_pd::<0x20>(a, b);
+                let hi = _mm256_permute2f128_pd::<0x31>(a, b);
+                (_mm256_unpacklo_pd(lo, hi), _mm256_unpackhi_pd(lo, hi))
+            }
+        }
+
         #[inline(always)]
         unsafe fn store(ptr: *mut f64, value: Self::Vector) {
             // SAFETY: AVX is enabled and the caller supplies four writable lanes.
@@ -1459,7 +1524,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 
     const fn algorithm<T: FftScalar>() -> Algorithm {
         #[cfg(feature = "planner-audit-batched")]
-        if matches!(N, 32 | 36 | 64 | 72 | 128 | 144) {
+        if matches!(N, 8 | 32 | 36 | 64 | 72 | 128 | 144) {
             return Algorithm::Batched;
         }
         #[cfg(feature = "planner-audit-base12")]

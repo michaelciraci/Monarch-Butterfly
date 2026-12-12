@@ -146,6 +146,37 @@ fn butterfly8<T: FftScalar, B: SimdBackend<T>, const INVERSE: bool>(
 pub(super) fn apply_complex<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
+    if N == 8 {
+        // Decimation in frequency puts even and odd bins in separate
+        // four-point transforms. Only the two diagonal roots need scaling.
+        let delta = |i: usize| input[i] - input[i + 4];
+        let turn = |x: Complex<T>| {
+            if INVERSE {
+                Complex::new(-x.im, x.re)
+            } else {
+                Complex::new(x.im, -x.re)
+            }
+        };
+        let scale = T::FRAC_1_SQRT_2();
+        let diffs = [
+            delta(0),
+            (delta(1) + turn(delta(1))) * scale,
+            turn(delta(2)),
+            (turn(delta(3)) - delta(3)) * scale,
+        ];
+        let lane = |x: Complex<T>| ComplexVector {
+            re: [x.re],
+            im: [x.im],
+        };
+        let even = radix4::<T, ScalarBackend<T>, INVERSE>(core::array::from_fn(|i| {
+            lane(input[i] + input[i + 4])
+        }));
+        let odd = radix4::<T, ScalarBackend<T>, INVERSE>(diffs.map(lane));
+        return core::array::from_fn(|i| {
+            let y = if i % 2 == 0 { even[i / 2] } else { odd[i / 2] };
+            Complex::new(y.re[0], y.im[0])
+        });
+    }
     let mut rows_out = Split {
         re: [T::zero(); N],
         im: [T::zero(); N],
@@ -159,6 +190,17 @@ pub(super) fn apply_complex<T: FftRoots<N>, const N: usize, const INVERSE: bool>
             Butterfly9::<T, N, INVERSE>::apply::<ScalarBackend<T>>,
         );
         Radix2Butterfly::<N, INVERSE>::finish_batched::<T, 36>(&mut rows_out);
+    } else if N == 32 {
+        // Eight four-point transforms fill even an eight-lane batch.
+        // Combine them as two 16-point spectra and one final radix-2.
+        rows::<T, N, 4>(
+            input,
+            &mut rows_out,
+            4,
+            radix4::<T, T::Simd, INVERSE>,
+            radix4::<T, ScalarBackend<T>, INVERSE>,
+        );
+        Radix2Butterfly::<N, INVERSE>::finish_batched::<T, 16>(&mut rows_out);
     } else {
         rows::<T, N, 8>(
             input,

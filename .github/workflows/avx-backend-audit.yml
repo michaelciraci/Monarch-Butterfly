@@ -13,6 +13,7 @@ on:
       - '.github/workflows/avx-backend-audit.yml'
       - 'src/**'
       - 'Cargo.toml'
+      - 'crates/benches/planner_audit.py'
 
 permissions:
   contents: read
@@ -59,7 +60,8 @@ jobs:
           cargo generate-lockfile
           cargo test --locked --features simd-audit-fma --lib avx_audit_tests::
           cargo test --locked --features simd-audit-fma --test avx_backend
-      - name: Verify and measure identical plans on the same runner
+          cargo test --locked --features planner-audit-batched,simd-audit-fma --test batched
+      - name: Compare plans and vector backends on the same runner
         shell: bash
         run: |
           set -o pipefail
@@ -68,7 +70,7 @@ jobs:
           if [[ "$AUDIT_SIZES" == *-* ]]; then
             options=(--variant avx_backend --trials 3 --budget-ms 3)
           else
-            options=(--single-binary --trials 7 --budget-ms 8)
+            options=(--single-binary --variant batched --variant batched_avx_fma --trials 7 --budget-ms 8)
           fi
           python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
             --avx-fma-baseline "$RUNNER_TEMP/previous" --variant avx_fma --rounds 3 "${options[@]}" \

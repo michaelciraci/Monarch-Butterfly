@@ -61,11 +61,13 @@ def main():
         # Verification does not report timings; faster builds make a full sweep practical.
         env['CARGO_PROFILE_RELEASE_OPT_LEVEL'] = '0'
 
+    batched_sizes = [n for n in sizes if n in (8, 32, 36, 64, 72, 128, 144)]
     variants = {
         'candidate': (None, sizes),
         'rader': ('experimental-rader', [n for n in sizes if rader(n)]),
         'direct': ('force-direct-primes', [n for n in sizes if n >= 160 and rader(n)]),
-        'batched': ('planner-audit-batched', [n for n in sizes if n in (32, 36, 64, 72, 128, 144)]),
+        'batched': ('planner-audit-batched', batched_sizes),
+        'batched_avx_fma': ('planner-audit-batched,simd-audit-fma', batched_sizes),
         'base12': ('planner-audit-base12', [n for n in sizes if n in (12, 72, 84, 96, 144, 192)]),
         'shared_radix3': ('planner-audit-shared-radix3', [n for n in sizes if n in (6, 12, 24, 48)]),
         'avx_backend': ('simd-audit-avx', sizes),

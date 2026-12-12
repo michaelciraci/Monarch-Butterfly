@@ -55,7 +55,7 @@ def analyze(path):
     for row in results:
         impl = row['implementation']
         if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar',
-                        'avx_backend', 'avx_fma', 'previous_avx_fma'):
+                        'avx_backend', 'avx_fma', 'previous_avx_fma', 'batched', 'batched_avx_fma'):
             continue
         key = (row['size'], row['precision'], row['direction'], row['trial'])
         value = row['ns_per_transform']
@@ -71,7 +71,7 @@ def analyze(path):
     ratios = defaultdict(lambda: defaultdict(list))
     variants = document['metadata'].get('variants', {})
     backend_sizes = {name: set(variants.get(name, {}).get('sizes', []))
-                     for name in ('avx_backend', 'avx_fma', 'previous_avx_fma')}
+                     for name in ('avx_backend', 'avx_fma', 'previous_avx_fma', 'batched', 'batched_avx_fma')}
     for (size, precision, direction, _), values in trials.items():
         for name, sizes in backend_sizes.items():
             if size in sizes and name not in values:
@@ -87,6 +87,10 @@ def analyze(path):
             ('fma_over_previous_fma', 'avx_fma', 'previous_avx_fma'),
             ('fma_over_candidate', 'avx_fma', 'candidate'),
             ('fma_over_auto', 'avx_fma', 'rustfft'),
+            ('batched_over_candidate', 'batched', 'candidate'),
+            ('batched_fma_over_fma', 'batched_avx_fma', 'avx_fma'),
+            ('batched_fma_over_batched', 'batched_avx_fma', 'batched'),
+            ('batched_fma_over_auto', 'batched_avx_fma', 'rustfft'),
             ('candidate_over_sse', 'candidate', 'rustfft_sse'),
             ('candidate_over_scalar', 'candidate', 'rustfft_scalar'),
             ('sse_over_auto', 'rustfft_sse', 'rustfft'),
@@ -127,16 +131,28 @@ def main():
               'power_of_two_factor', 'candidate_over_auto', 'candidate_over_sse',
               'candidate_over_scalar', 'sse_over_auto', 'scalar_over_auto',
               'avx_over_candidate', 'avx_over_auto', 'fma_over_avx',
-              'fma_over_candidate', 'fma_over_auto', 'fma_over_previous_fma']
+              'fma_over_candidate', 'fma_over_auto', 'fma_over_previous_fma',
+              'batched_over_candidate', 'batched_fma_over_fma', 'batched_fma_over_batched',
+              'batched_fma_over_auto']
     args.csv.parent.mkdir(parents=True, exist_ok=True)
     with args.csv.open('w', newline='') as output:
         writer = csv.DictWriter(output, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
+    if machine not in ('x86_64', 'AMD64') and any(
+            'fma_over_auto' in r or 'batched_fma_over_auto' in r for r in rows):
+        print('AVX is inactive on this architecture. These are control measurements.')
+    batched = [r for r in rows if 'batched_fma_over_fma' in r and 'batched_fma_over_batched' in r]
+    if batched:
+        print('Median paired time ratios below 1 favor the numerator. FMA denotes AVX+FMA.')
+        print('size precision direction batch/default batch+FMA/FMA batch+FMA/batch batch+FMA/RustFFT')
+        for row in batched:
+            print(f"{row['size']:4} {row['precision']:9} {row['direction']:9} "
+                  f"{row['batched_over_candidate']:13.3f} {row['batched_fma_over_fma']:13.3f} "
+                  f"{row['batched_fma_over_batched']:15.3f} {row['batched_fma_over_auto']:17.3f}")
+        print()
     comparison = [r for r in rows if 'fma_over_previous_fma' in r]
     if comparison:
-        if machine not in ('x86_64', 'AMD64'):
-            print('AVX is inactive on this architecture. These are control measurements.')
         print('Median paired time ratios below 1 favor the new AVX+FMA build.')
         print('size precision direction new/previous new/SSE2 new/RustFFT')
         for row in comparison:

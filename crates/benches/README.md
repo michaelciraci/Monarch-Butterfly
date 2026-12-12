@@ -222,6 +222,10 @@ branch, changes to its workflow or script on the working branch also trigger it.
 The `AVX backend experiment` workflow measures sizes 8, 16, 32, 64 and 128
 on one x86 runner. It compares the previous and current AVX+FMA builds, the
 current default SSE2 backend and RustFFT in both precisions and directions.
+At 8, 32, 64 and 128 it also measures the batched plan with SSE2 and
+AVX+FMA. The `batch+FMA/FMA` column isolates the plan change on AVX+FMA.
+`batch+FMA/batch` compares the two backends on the same batched plan.
+Size 16 remains a control for the ordinary plan.
 The baseline is the parent of the most recent first-parent commit touching
 `src/` or `Cargo.toml`. This keeps a separate workflow commit from changing
 the baseline. Both revisions must support `simd-audit-fma`.
@@ -242,7 +246,7 @@ run on compatible CPUs. The workflow checks the runner and compiler target for
 both features before execution. Production use needs runtime detection and an
 SSE2 fallback; these audit features do not supply that dispatch.
 
-Pushing changes to the workflow, `src/` or `Cargo.toml` on
+Pushing changes to the workflow, `planner_audit.py`, `src/` or `Cargo.toml` on
 `convert-proc-macro-to-const-generics` starts the focused run. Once manual
 dispatch is available, select `full_sweep` to measure 1–200 in four jobs
 and include AVX without FMA. The sweep runs three trials of three 3 ms
@@ -302,10 +306,12 @@ cargo bench --manifest-path crates/benches/Cargo.toml --bench comparison --featu
 
 ## Comparing batched butterflies
 
-`planner-audit-batched` runs the 8-point kernel at lengths 32, 64 and 128,
-and the existing 9-point kernel at 36, 72 and 144. Each group combines
-four child spectra, followed by a final radix of 1, 2 or 4 respectively
-(1 means no extra stage). The 12-point experiment uses the same row
+`planner-audit-batched` computes length 8 as separate four-point transforms
+for the even and odd output bins. Length 32 starts with eight four-point
+transforms so all eight AVX f32 lanes can work together. Lengths 64 and
+128 start with eight-point transforms, and 36, 72 and 144 use nine-point
+transforms. Each batch combines four child spectra, followed by a final
+radix-2 or radix-4 stage if needed. The 12-point experiment uses the same row
 permutation and the same finishing code at lengths 96 and 192.
 
 Run both variants as separate builds to compare base lengths at 72 and 144.
@@ -315,7 +321,7 @@ precedence at those lengths.
 ```sh
 cargo test --features planner-audit-batched --test batched
 python3 crates/benches/planner_audit.py --source . --single-binary \
-  --variant batched --variant base12 --sizes 32,36,64,72,96,128,144,192 \
+  --variant batched --variant base12 --sizes 8,32,36,64,72,96,128,144,192 \
   --trials 5 --rounds 3 --budget-ms 8 --output crates/benches/results/batched-local.json
 ```
 
@@ -329,5 +335,5 @@ which mode was used.
 For the forward comparison with both input and output arrays passed by value:
 
 ```sh
-cargo bench --manifest-path crates/benches/Cargo.toml --bench comparison --features planner-audit-batched -- 'f(32|64)-(32|36|64|72|128|144)$'
+cargo bench --manifest-path crates/benches/Cargo.toml --bench comparison --features planner-audit-batched -- 'f(32|64)-(8|32|36|64|72|128|144)$'
 ```
