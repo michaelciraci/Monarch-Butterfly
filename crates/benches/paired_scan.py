@@ -27,15 +27,15 @@ def command(args, **kwargs):
 
 
 def prepare(root, source, destination, env, shards, feature=None, shared_target=None,
-            include_rustfft=True, selected_sizes=None):
+            include_rustfft=True, selected_sizes=None, single_binary=False):
     # Use exactly the same harness and dependencies for both source revisions.
     shutil.copytree(root, destination, ignore=shutil.ignore_patterns('target', 'results', '__pycache__'))
     if selected_sizes is not None:
-        # Verification-only builds can avoid compiling unrequested sizes. Timed
-        # scans keep the standard shards so their binary layout remains comparable.
+        # Focused audits compile the same size list for every variant. Normal
+        # timed scans retain the standard shards for historical comparisons.
         for name in shards:
             low, high = map(int, name.removeprefix('scan_').split('_'))
-            selected = [n for n in selected_sizes if low <= n <= high]
+            selected = [n for n in selected_sizes if single_binary or low <= n <= high]
             cases = ''.join(f'    scan_support::cases::<{n}>(),\n' for n in selected)
             (destination / 'src' / 'bin' / f'{name}.rs').write_text(
                 '#[path = "../scan_support.rs"]\nmod scan_support;\n\n'
@@ -53,7 +53,8 @@ def prepare(root, source, destination, env, shards, feature=None, shared_target=
         contents = contents.replace('"monarch-butterfly/experimental-rader"', '')
         for feature in ('planner-audit-alternative', 'planner-audit-composite',
                         'planner-audit-bluestein', 'planner-audit-odd', 'planner-audit-radix3-first',
-                        'planner-audit-fused-radix4', 'simd-audit-avx'):
+                        'planner-audit-fused-radix4', 'planner-audit-shared-radix3', 'planner-audit-base12',
+                        'planner-audit-batched', 'simd-audit-avx', 'simd-audit-fma'):
             contents = contents.replace(f'"monarch-butterfly/{feature}"', '')
     manifest.write_text(contents)
     build_env = env.copy()

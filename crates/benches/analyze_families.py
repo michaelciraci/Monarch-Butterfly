@@ -54,7 +54,7 @@ def analyze(path):
     trials = defaultdict(dict)
     for row in results:
         impl = row['implementation']
-        if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar', 'avx_backend'):
+        if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar', 'avx_backend', 'avx_fma'):
             continue
         key = (row['size'], row['precision'], row['direction'], row['trial'])
         value = row['ns_per_transform']
@@ -68,10 +68,14 @@ def analyze(path):
     if set(trials) != expected:
         raise ValueError('missing or unexpected size/precision/direction/trial combinations')
     ratios = defaultdict(lambda: defaultdict(list))
-    avx_sizes = set(document['metadata'].get('variants', {}).get('avx_backend', {}).get('sizes', []))
+    variants = document['metadata'].get('variants', {})
+    avx_sizes = set(variants.get('avx_backend', {}).get('sizes', []))
+    fma_sizes = set(variants.get('avx_fma', {}).get('sizes', []))
     for (size, precision, direction, _), values in trials.items():
         if size in avx_sizes and 'avx_backend' not in values:
             raise ValueError(f'missing AVX trial: {size} {precision} {direction}')
+        if size in fma_sizes and 'avx_fma' not in values:
+            raise ValueError(f'missing FMA trial: {size} {precision} {direction}')
         if 'candidate' not in values or 'rustfft' not in values:
             raise ValueError(f'missing candidate or RustFFT trial: {size} {precision} {direction}')
         key = (size, precision, direction)
@@ -79,6 +83,9 @@ def analyze(path):
             ('candidate_over_auto', 'candidate', 'rustfft'),
             ('avx_over_candidate', 'avx_backend', 'candidate'),
             ('avx_over_auto', 'avx_backend', 'rustfft'),
+            ('fma_over_avx', 'avx_fma', 'avx_backend'),
+            ('fma_over_candidate', 'avx_fma', 'candidate'),
+            ('fma_over_auto', 'avx_fma', 'rustfft'),
             ('candidate_over_sse', 'candidate', 'rustfft_sse'),
             ('candidate_over_scalar', 'candidate', 'rustfft_scalar'),
             ('sse_over_auto', 'rustfft_sse', 'rustfft'),
@@ -118,7 +125,8 @@ def main():
     fields = ['size', 'precision', 'direction', 'planner_inferred', 'factors',
               'power_of_two_factor', 'candidate_over_auto', 'candidate_over_sse',
               'candidate_over_scalar', 'sse_over_auto', 'scalar_over_auto',
-              'avx_over_candidate', 'avx_over_auto']
+              'avx_over_candidate', 'avx_over_auto', 'fma_over_avx',
+              'fma_over_candidate', 'fma_over_auto']
     args.csv.parent.mkdir(parents=True, exist_ok=True)
     with args.csv.open('w', newline='') as output:
         writer = csv.DictWriter(output, fieldnames=fields)
@@ -151,6 +159,14 @@ def main():
         for row in sorted(avx_rows, key=lambda r: r['avx_over_candidate'], reverse=True)[:20]:
             print(f"{row['size']:4} {row['precision']:9} {row['direction']:9} "
                   f"{row['planner_inferred']:18} {row['avx_over_candidate']:.3f}")
+    fma_rows = [r for r in rows if 'fma_over_avx' in r]
+    if fma_rows:
+        print('\nFMA/AVX by inferred planner (below 1 favors FMA):')
+        for group in sorted({r['planner_inferred'] for r in fma_rows}):
+            values = [r['fma_over_avx'] for r in fma_rows if r['planner_inferred'] == group]
+            print(f'{group:18} {len(values):4} median {median(values):.3f} '
+                  f'8%+ faster {sum(v < 0.92 for v in values):3} '
+                  f'8%+ slower {sum(v > 1.08 for v in values):3}')
     print(f'\nSaved {len(rows)} cases to {args.csv}')
 
 

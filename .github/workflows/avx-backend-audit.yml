@@ -35,12 +35,13 @@ jobs:
         run: |
           test -z "$(git status --porcelain)"
           grep -qw avx /proc/cpuinfo
+          grep -qw fma /proc/cpuinfo
           rustc -C target-cpu=native --print cfg | grep -Fx 'target_feature="avx"'
-      - name: Check 256-bit lane reversal
+          rustc -C target-cpu=native --print cfg | grep -Fx 'target_feature="fma"'
+      - name: Check 256-bit lane reversal and fused operations
         run: |
           cargo generate-lockfile
-          cargo test --locked --features simd-audit-avx --lib \
-            avx_audit_tests::reverses_all_lanes -- --exact
+          cargo test --locked --features simd-audit-fma --lib avx_audit_tests::
       - name: Verify and measure identical plans on the same runner
         shell: bash
         run: |
@@ -48,7 +49,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/avx-backend-audit"
           rustc -C target-cpu=native --print cfg > "$RUNNER_TEMP/avx-backend-audit/target-cfg.txt"
           python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
-            --variant avx_backend --trials 3 --rounds 3 --budget-ms 3 \
+            --variant avx_backend --variant avx_fma --trials 3 --rounds 3 --budget-ms 3 \
             --output "$RUNNER_TEMP/avx-backend-audit/results.json" \
             | tee "$RUNNER_TEMP/avx-backend-audit/summary.txt"
           python3 crates/benches/analyze_families.py "$RUNNER_TEMP/avx-backend-audit/results.json" \

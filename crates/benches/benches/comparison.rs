@@ -80,7 +80,7 @@ fn bench_comparisons(c: &mut Criterion) {
     // bench_size::<9>(c);
     // bench_size::<10>(c);
     // bench_size::<11>(c);
-    // bench_size::<12>(c);
+    bench_size::<12>(c);
     // bench_size::<13>(c);
     // bench_size::<14>(c);
     // bench_size::<15>(c);
@@ -100,11 +100,11 @@ fn bench_comparisons(c: &mut Criterion) {
     // bench_size::<29>(c);
     // bench_size::<30>(c);
     // bench_size::<31>(c);
-    // bench_size::<32>(c);
+    bench_size::<32>(c);
     // bench_size::<33>(c);
     // bench_size::<34>(c);
     // bench_size::<35>(c);
-    // bench_size::<36>(c);
+    bench_size::<36>(c);
     // bench_size::<37>(c);
     // bench_size::<38>(c);
     // bench_size::<39>(c);
@@ -132,7 +132,7 @@ fn bench_comparisons(c: &mut Criterion) {
     // bench_size::<61>(c);
     // bench_size::<62>(c);
     // bench_size::<63>(c);
-    // bench_size::<64>(c);
+    bench_size::<64>(c);
     // bench_size::<65>(c);
     // bench_size::<66>(c);
     // bench_size::<67>(c);
@@ -140,7 +140,7 @@ fn bench_comparisons(c: &mut Criterion) {
     // bench_size::<69>(c);
     // bench_size::<70>(c);
     // bench_size::<71>(c);
-    // bench_size::<72>(c);
+    bench_size::<72>(c);
     // bench_size::<73>(c);
     // bench_size::<74>(c);
     // bench_size::<75>(c);
@@ -152,7 +152,7 @@ fn bench_comparisons(c: &mut Criterion) {
     bench_size::<81>(c);
     // bench_size::<82>(c);
     // bench_size::<83>(c);
-    // bench_size::<84>(c);
+    bench_size::<84>(c);
     // bench_size::<85>(c);
     // bench_size::<86>(c);
     // bench_size::<87>(c);
@@ -164,7 +164,7 @@ fn bench_comparisons(c: &mut Criterion) {
     // bench_size::<93>(c);
     // bench_size::<94>(c);
     // bench_size::<95>(c);
-    // bench_size::<96>(c);
+    bench_size::<96>(c);
     // bench_size::<97>(c);
     // bench_size::<98>(c);
     // bench_size::<99>(c);
@@ -196,7 +196,7 @@ fn bench_comparisons(c: &mut Criterion) {
     // bench_size::<125>(c);
     // bench_size::<126>(c);
     // bench_size::<127>(c);
-    // bench_size::<128>(c);
+    bench_size::<128>(c);
     // bench_size::<129>(c);
     // bench_size::<130>(c);
     // bench_size::<131>(c);
@@ -212,7 +212,7 @@ fn bench_comparisons(c: &mut Criterion) {
     // bench_size::<141>(c);
     // bench_size::<142>(c);
     // bench_size::<143>(c);
-    // bench_size::<144>(c);
+    bench_size::<144>(c);
     // bench_size::<145>(c);
     // bench_size::<146>(c);
     // bench_size::<147>(c);
@@ -260,7 +260,7 @@ fn bench_comparisons(c: &mut Criterion) {
     // bench_size::<189>(c);
     // bench_size::<190>(c);
     // bench_size::<191>(c);
-    // bench_size::<192>(c);
+    bench_size::<192>(c);
     // bench_size::<193>(c);
     // bench_size::<194>(c);
     // bench_size::<195>(c);

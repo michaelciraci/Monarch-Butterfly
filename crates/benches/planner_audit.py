@@ -44,6 +44,8 @@ def main():
     parser.add_argument('--trials', type=int, default=3)
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--budget-ms', type=int, default=3)
+    parser.add_argument('--single-binary', action='store_true',
+                        help='compile up to 20 selected sizes together for each implementation')
     parser.add_argument('--verify-only', action='store_true', help='verify all selected variants without timing')
     parser.add_argument('--variant', action='append', help='only measure this named alternative; may be repeated')
     parser.add_argument('--output', type=Path)
@@ -53,6 +55,8 @@ def main():
     if not args.verify_only and args.output is None:
         parser.error('--output is required unless --verify-only is set')
     sizes = sizes_from_spec(args.sizes)
+    if args.single_binary and len(sizes) > 20:
+        parser.error('--single-binary accepts at most 20 sizes')
     source = args.source.resolve()
     env = os.environ.copy()
     env.setdefault('RUSTFLAGS', '-C target-cpu=native')
@@ -72,7 +76,11 @@ def main():
         'radix3_first': ('planner-audit-radix3-first',
                          [n for n in sizes if n >= 96 and n % 3 == 0
                           and (n // 3) & (n // 3 - 1) == 0]),
+        'batched': ('planner-audit-batched', [n for n in sizes if n in (32, 36, 64, 72, 128, 144)]),
+        'base12': ('planner-audit-base12', [n for n in sizes if n in (12, 72, 84, 96, 144, 192)]),
+        'shared_radix3': ('planner-audit-shared-radix3', [n for n in sizes if n in (6, 12, 24, 48)]),
         'avx_backend': ('simd-audit-avx', sizes),
+        'avx_fma': ('simd-audit-fma', sizes),
         'fused_radix4': ('planner-audit-fused-radix4',
                          [n for n in sizes if n % 4 == 0 and n & (n - 1) != 0
                           and n not in (12, 24, 48)]),
@@ -84,11 +92,18 @@ def main():
         variants = {name: value for name, value in variants.items()
                     if name == 'candidate' or name in args.variant}
     else:
-        # These experiments have their own focused workflows.
+        # Run these experiments only when requested explicitly.
+        del variants['batched']
+        del variants['base12']
+        del variants['shared_radix3']
         del variants['fused_radix4']
         del variants['avx_backend']
+        del variants['avx_fma']
     groups = {low: [n for n in sizes if low <= n < low + 20] for low in range(1, 201, 20)}
     groups = {low: group for low, group in groups.items() if group}
+    if args.single_binary:
+        # Reuse the first scan target in the temporary harness.
+        groups = {1: sizes}
     records = []
     with tempfile.TemporaryDirectory(prefix='monarch-planner-audit-') as temporary:
         binaries = {}
@@ -102,7 +117,9 @@ def main():
             binaries[name] = prepare(HARNESS, source, Path(temporary) / name, env, shards, enabled,
                                      shared_target=Path(temporary) / 'target',
                                      include_rustfft=not args.verify_only,
-                                     selected_sizes=selected if args.verify_only else None)
+                                     selected_sizes=sizes if args.single_binary else (
+                                         selected if args.verify_only else None),
+                                     single_binary=args.single_binary)
         # Verify every measured implementation and case against RustFFT before timing.
         for low, group in groups.items():
             shard = f'scan_{low:03d}_{low + 19:03d}'
@@ -138,6 +155,7 @@ def main():
                 'revision': command(['git', 'rev-parse', 'HEAD'], cwd=source),
                 'dirty_checkout': bool(command(['git', 'status', '--porcelain'], cwd=source)),
                 'rustflags': env['RUSTFLAGS'], 'sizes': sizes,
+                'single_binary': args.single_binary,
                 'budget_ms': args.budget_ms, 'rounds': args.rounds, 'trials': args.trials,
                 'correctness_check': 'each measured size/precision/direction against RustFFT on deterministic input',
                 'harness_lock_sha256': hashlib.sha256((HARNESS / 'Cargo.lock').read_bytes()).hexdigest(),

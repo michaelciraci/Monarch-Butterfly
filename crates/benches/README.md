@@ -277,26 +277,115 @@ python3 crates/benches/planner_audit.py --source . --sizes 72,96,192 \
   --output crates/benches/results/fused-radix4.json
 ```
 
-## AVX backend experiment
+## AVX and FMA backend experiment
 
-The `AVX backend experiment` workflow compares the existing x86 SSE2 backend
-with a benchmark-only AVX backend for all 200 sizes, precisions and directions.
-It runs four x86 jobs with the same source revision, FFT plans and
-`-C target-cpu=native` compiler settings for both builds. Each case is checked
-against RustFFT before timing. The CSV and raw JSON retain paired comparisons
-and CPU/toolchain metadata; compare ratios within each job. Vector lane count,
-scalar tails and instruction scheduling can all differ, and the compiler may
-auto-vectorize either build, so the result is not a pure measurement of width.
+The `AVX backend experiment` workflow compares three versions of the same FFT
+plans for all 200 sizes, precisions and directions on x86: the normal SSE2
+backend, 256-bit AVX using separate multiply and add, and 256-bit AVX with FMA.
+All three builds use the same source revision and `-C target-cpu=native` flags.
+Each case is checked against RustFFT before timing. The CSV and raw JSON retain
+paired AVX/SSE2, FMA/AVX and RustFFT comparisons plus CPU/toolchain metadata;
+compare ratios within each job. Lane count, scalar tails, rounding and scheduling
+can differ, and the compiler may auto-vectorize either build, so these are
+end-to-end implementation comparisons, not pure hardware-instruction costs.
 
-The `simd-audit-avx` feature selects 256-bit vectors only when compiling for
-x86-64 with AVX already enabled in the target. On other targets or generic x86-64
-builds it leaves the normal backend in place. This is a compile-time experiment,
-not runtime CPU dispatch: an AVX-targeted binary must only run on a compatible
-CPU. The workflow checks both the runner's CPU flags and rustc's target features
-before execution. Production use would need runtime detection and an SSE2
-fallback; the audit feature does not supply that dispatch.
+The `simd-audit-avx` feature selects 256-bit vectors only when compiling x86-64
+with the target AVX feature enabled. `simd-audit-fma` also selects fused
+multiply-add when the target FMA feature is enabled. Generic x86 builds keep
+SSE2; non-FMA AVX builds use separate multiply and add. These are compile-time
+experiments, not runtime CPU dispatch: binaries targeting AVX and FMA must only
+run on compatible CPUs. The workflow checks the runner and compiler target for
+both features before execution. Production use needs runtime detection and an
+SSE2 fallback; these audit features do not supply that dispatch.
 
 The workflow is available by manual dispatch after it reaches the default
 branch; before then, pushing a change to its workflow on the working branch
 starts it. Measurements use three paired trials with three 3 ms rounds;
 confirm meaningful gains and regressions with longer runs before adopting them.
+
+## Shared radix-3 kernel experiment
+
+The benchmark-only `planner-audit-shared-radix3` feature reuses the existing
+vector-capable radix-2 stages and mixed-radix radix-3 combine inside the
+specialized 3×power-of-two plan. It does not change the default plan. The
+`Shared radix-3 kernel experiment` workflow verifies and compares the feature
+with the default and RustFFT on x86 Linux, ARM Linux and Apple Silicon. It
+measures sizes 6, 12, 24 and 48, plus 96 and 192 as controls, using five paired
+trials with three 8 ms rounds. The feature also applies to 96 and 192 when the
+separate alternative-planner feature forces the specialized plan.
+
+Trigger the workflow manually after it reaches the default branch. Before then,
+pushing a change to its workflow on the working branch starts it. Ratios in the
+summary are ratios of medians; the JSON artifact retains individual trials for
+paired analysis.
+
+## Batched 12-point experiment
+
+The opt-in `planner-audit-base12` feature tests a 3×4 Good-Thomas butterfly
+on its own and as the first pass of larger transforms. Each SIMD lane
+computes one strided 12-point transform. The pass writes the results in
+the order consumed by the next stage. Leftover columns use the same
+butterfly with a one-lane backend.
+
+| Length | Stages in execution order |
+| --- | --- |
+| 12 | 12 |
+| 72 | 12 × 3 × 2 |
+| 84 | 12 × 7 |
+| 96 | 12 × 4 × 2 |
+| 144 | 12 × 3 × 4 |
+| 192 | 12 × 4 × 4 |
+
+Use the variant by itself. The forced composite and alternative planner
+features take precedence when combined with this experiment.
+
+```sh
+cargo test --features planner-audit-base12 --test base12
+python3 crates/benches/planner_audit.py --source . --variant base12 \
+  --sizes 12,72,84,96,144,192 --trials 5 --rounds 3 --budget-ms 8 \
+  --output crates/benches/results/base12-local.json
+```
+
+The audit verifies both directions and precisions before timing and reuses
+RustFFT's work buffer. For a separate forward comparison with fixed-size
+arrays consumed by value on both sides, run the Criterion benchmark with
+and without the feature. Both harnesses reuse RustFFT plans and scratch.
+Compare ratios within each harness.
+
+```sh
+cargo bench --manifest-path crates/benches/Cargo.toml --bench comparison -- 'f(32|64)-(12|72|84|96|144|192)$'
+cargo bench --manifest-path crates/benches/Cargo.toml --bench comparison --features planner-audit-base12 -- 'f(32|64)-(12|72|84|96|144|192)$'
+```
+
+## Comparing batched butterflies
+
+`planner-audit-batched` runs the 8-point kernel at lengths 32, 64 and 128,
+and the existing 9-point kernel at 36, 72 and 144. Each group combines
+four child spectra, followed by a final radix of 1, 2 or 4 respectively
+(1 means no extra stage). The 12-point experiment uses the same row
+permutation and the same finishing code at lengths 96 and 192.
+
+Run both variants as separate builds to compare base lengths at 72 and 144.
+If both Cargo features are enabled in one build, the batched variant takes
+precedence at those lengths. The forced composite and alternative planner
+features override both experiments.
+
+```sh
+cargo test --features planner-audit-batched --test batched
+python3 crates/benches/planner_audit.py --source . --single-binary \
+  --variant batched --variant base12 --sizes 32,36,64,72,96,128,144,192 \
+  --trials 5 --rounds 3 --budget-ms 8 --output crates/benches/results/batched-local.json
+```
+
+The optional `--single-binary` flag compiles the same list of up to 20
+lengths into one scan executable per Monarch variant. The audit still
+verifies and times only the applicable cases for each variant. Use the
+same size list and binary layout on both sides of a comparison. Omitting
+the flag preserves the normal 20-size shards. The JSON metadata records
+which mode was used.
+
+For the forward comparison with both input and output arrays passed by value:
+
+```sh
+cargo bench --manifest-path crates/benches/Cargo.toml --bench comparison --features planner-audit-batched -- 'f(32|64)-(32|36|64|72|128|144)$'
+```
