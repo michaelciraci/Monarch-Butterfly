@@ -50,91 +50,182 @@ fn stack<const PAD: usize>(label: &str, measure: fn(u64) -> Duration) {
     black_box(&padding);
 }
 
+// Traverse 4 KiB in cache-line steps, then reverse the order in the same
+// process. Use the recorded marker to check how the frames were lowered.
+fn sweep() {
+    macro_rules! frames {
+        ($($i:literal),*) => {
+            [$(stack::<{ 16 + 64 * $i }>),*]
+        };
+    }
+    let mut frames = frames!(
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
+    );
+    for _ in 0..2 {
+        for frame in frames {
+            frame("64,f32,forward", scan::measure_f32::<64, false>);
+        }
+        frames.reverse();
+    }
+}
+
+// Use identical caller buffers and optimizer barriers for both libraries.
 #[inline(never)]
-fn borrowed<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+fn borrowed<T, const N: usize>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
     iterations: u64,
+    mut transform: impl FnMut(&[Complex<T>; N], &mut [Complex<T>; N]),
 ) -> Duration {
     let start = Instant::now();
     for _ in 0..iterations {
-        *black_box(&mut *output) = if INVERSE {
-            ifft::<N, _, _>(black_box(input))
-        } else {
-            fft::<N, _, _>(black_box(input))
-        };
+        transform(black_box(input), black_box(&mut *output));
+        black_box(&*output);
     }
     start.elapsed()
 }
 
 #[inline(never)]
-fn offsets<T: FftRoots<N>, const N: usize, const INVERSE: bool>(label: &str, launch: usize) {
-    // Slide one buffer at a time. All offsets use the same compiled loop.
+fn offsets<T: FftRoots<N> + FftRoots<64> + rustfft::FftNum, const N: usize, const INVERSE: bool>(
+    label: &str,
+    launch: usize,
+) {
     #[repr(align(64))]
-    struct Aligned<T>([Complex<T>; 72]);
+    struct Aligned<T>([Complex<T>; 136]);
     let zero = Complex::new(T::zero(), T::zero());
-    let mut src = Box::new(Aligned([zero; 72]));
-    let mut dst = Box::new(Aligned([zero; 72]));
+    let mut src = Box::new(Aligned([zero; 136]));
+    let mut dst = Box::new(Aligned([zero; 136]));
+    let cast = <T as monarch_butterfly::FftScalar>::from_f64;
     let values: [Complex<T>; N] = std::array::from_fn(|i| {
-        let i = T::from_f64(i as f64);
-        Complex::new(
-            i * T::from_f64(0.1) + T::from_f64(0.25),
-            -(i * T::from_f64(0.05) + T::from_f64(0.1)),
-        )
+        let i = cast(i as f64);
+        Complex::new(i * cast(0.1) + cast(0.25), -(i * cast(0.05) + cast(0.1)))
     });
-    let expected = if INVERSE {
-        ifft::<N, _, _>(values)
+    let direction = if INVERSE {
+        rustfft::FftDirection::Inverse
     } else {
-        fft::<N, _, _>(values)
+        rustfft::FftDirection::Forward
     };
+    let plan = rustfft::FftPlanner::<T>::new().plan_fft(N, direction);
+    let mut scratch = vec![zero; plan.get_immutable_scratch_len()];
+    let mut expected = values;
+    plan.process(&mut expected);
+
     let mut layouts = [(0, 0), (16, 0), (32, 0), (48, 0), (0, 16), (0, 32), (0, 48)];
-    let count = layouts.len();
+    let count = if matches!(N, 8 | 64) {
+        layouts.len()
+    } else {
+        1
+    };
+    let layouts = &mut layouts[..count];
     layouts.rotate_left(launch % count);
-    for (a, b) in layouts {
+    for &(a, b) in layouts.iter() {
         let i = a / size_of::<Complex<T>>();
         let j = b / size_of::<Complex<T>>();
-        let input = &mut src.0[i..i + N];
-        input.copy_from_slice(&values);
-        let input: &[_; N] = (&*input).try_into().unwrap();
+        src.0[i..i + N].copy_from_slice(&values);
+        let input: &[_; N] = src.0[i..i + N].try_into().unwrap();
         let output: &mut [_; N] = (&mut dst.0[j..j + N]).try_into().unwrap();
         assert_eq!(input.as_ptr().addr() % 64, a);
         assert_eq!(output.as_ptr().addr() % 64, b);
-        let tag = format!("{label},borrowed,,{a},{b}");
-        sample(&tag, |iterations| {
-            borrowed::<T, N, INVERSE>(input, output, iterations)
-        });
-        // Allow for rounding differences between borrowed and by-value calls.
-        let tolerance = T::epsilon() * T::from_f64(128.0);
-        for (got, want) in output.iter().zip(expected) {
-            let scale = T::one() + want.re.abs() + want.im.abs();
-            assert!(
-                (*got - want).norm() <= tolerance * scale,
-                "wrong result at {tag}"
-            );
+
+        let mut order = ["borrowed", "rustfft", "wide", "narrow"];
+        let variants = if N == 64
+            && cfg!(all(
+                feature = "planner-audit-batched",
+                feature = "simd-audit-fma"
+            )) {
+            4
+        } else {
+            2
+        };
+        if launch % 2 == 1 {
+            order[..variants].reverse();
+        }
+        order[..variants].rotate_left((launch / 2) % variants);
+        for mode in &order[..variants] {
+            let tag = format!("{label},{mode},,{a},{b}");
+            output.fill(zero);
+            match *mode {
+                "borrowed" => sample(&tag, |n| {
+                    borrowed(input, output, n, |x, y| {
+                        *y = if INVERSE {
+                            ifft::<N, _, _>(x)
+                        } else {
+                            fft::<N, _, _>(x)
+                        };
+                    })
+                }),
+                "rustfft" => sample(&tag, |n| {
+                    borrowed(input, output, n, |x, y| {
+                        plan.process_immutable_with_scratch(x, y, &mut scratch);
+                    })
+                }),
+                #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+                "wide" | "narrow" => {
+                    let x = input.as_slice().try_into().unwrap();
+                    let y: &mut [_; 64] = output.as_mut_slice().try_into().unwrap();
+                    // Both widths have the same entry point and inlining policy.
+                    macro_rules! width {
+                        ($narrow:literal) => {
+                            sample(&tag, |n| {
+                                borrowed::<T, 64>(x, y, n, |x, y| {
+                                    *y = monarch_butterfly::audit_fft64::<T, INVERSE, $narrow>(x);
+                                })
+                            })
+                        };
+                    }
+                    if *mode == "wide" {
+                        width!(false);
+                    } else {
+                        width!(true);
+                    }
+                }
+                _ => unreachable!(),
+            }
+            let tolerance = if size_of::<T>() == 4 {
+                cast(1e-3)
+            } else {
+                cast(1e-8)
+            };
+            for (got, want) in output.iter().zip(expected) {
+                assert!(
+                    (*got - want).norm() <= tolerance * (T::one() + want.norm()),
+                    "wrong result at {tag}"
+                );
+            }
         }
     }
 }
 
 pub fn main(groups: &[[scan::Case; 4]]) {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() != Some("--stability") {
-        return scan::main(groups);
-    }
-    let launch: usize = args.next().unwrap().parse().unwrap();
+    let launch: Option<usize> = match args.next().as_deref() {
+        Some("--stability") => Some(args.next().unwrap().parse().unwrap()),
+        Some("--stack-sweep") => None,
+        _ => return scan::main(groups),
+    };
     let warmup = Instant::now();
     while warmup.elapsed() < Duration::from_millis(500) {
-        scan::measure_f32::<8, false>(1000);
+        if launch.is_some() {
+            scan::measure_f32::<8, false>(1000);
+        } else {
+            scan::measure_f32::<64, false>(1000);
+        }
     }
     println!(
         "size,precision,direction,mode,padding,input_mod64,output_mod64,stack_mod4096,round,iterations,cpu_start,cpu_end,ns"
     );
+    let Some(launch) = launch else { return sweep() };
     macro_rules! probe {
         ($n:literal, $ty:ty, $measure:ident, $inverse:literal, $direction:literal) => {{
             let label = concat!(stringify!($n), ",", stringify!($ty), ",", $direction);
-            let mut frames = [stack::<16>, stack::<32>, stack::<48>, stack::<64>];
-            frames.rotate_left(launch % 4);
-            for frame in frames {
-                frame(label, scan::$measure::<$n, $inverse>);
+            if matches!($n, 8 | 64) {
+                let mut frames = [stack::<16>, stack::<32>, stack::<48>, stack::<64>];
+                frames.rotate_left(launch % 4);
+                for frame in frames {
+                    frame(label, scan::$measure::<$n, $inverse>);
+                }
             }
             offsets::<$ty, $n, $inverse>(label, launch);
         }};
@@ -149,4 +240,18 @@ pub fn main(groups: &[[scan::Case; 4]]) {
     }
     size!(8);
     size!(64);
+    for n in args {
+        match n.as_str() {
+            "16" => {
+                size!(16);
+            }
+            "32" => {
+                size!(32);
+            }
+            "128" => {
+                size!(128);
+            }
+            _ => panic!("unexpected extra size {n}"),
+        }
+    }
 }

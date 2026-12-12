@@ -231,9 +231,10 @@ The baseline is the parent of the most recent first-parent commit touching
 the baseline. Both revisions must support `simd-audit-fma`.
 
 All builds use the current benchmark harness and `-C target-cpu=native`.
-Each Monarch build is checked against RustFFT before timing. Seven trials
-rotate the execution order with three 8 ms rounds per case. The job summary
-and CSV report median paired time ratios. A value of 0.90 in
+Each Monarch build is checked against RustFFT before timing. The historical
+comparison in `results.json` and `families.csv` passes Monarch an array by
+value and copies input to RustFFT's in-place buffer. Seven trials rotate
+the execution order with three 8 ms rounds per case. A value of 0.90 in
 `fma_over_previous_fma` means the new build took 10% less time. The JSON
 includes both revisions, the CPU, compiler and individual trial results.
 
@@ -252,9 +253,37 @@ dispatch is available, select `full_sweep` to measure 1–200 in four jobs
 and include AVX without FMA. The sweep runs three trials of three 3 ms
 rounds. Compare ratios within each job.
 
+### Comparing identical input and output buffers
+
+Use `matched.csv` for the focused comparison against RustFFT. Each pair
+uses the same immutable input and separate output arrays in one process.
+Both calls use the same optimizer barriers. Monarch returns an array that
+is assigned to the output. RustFFT uses `process_immutable_with_scratch`.
+Planning, scratch allocation, initialization and correctness checks happen
+outside the timing loop. Each output is checked against RustFFT in place.
+The original by-value results remain available separately.
+
+The report pairs five-round medians within each launch and takes the
+median of those ratios across launches. The job summary shows 64-byte
+aligned buffers on the pinned CPU when available. The CSV also covers
+ordinary scheduling and the offset tests at 8 and 64. A ratio below 1
+favors the numerator.
+
+| Column | Comparison |
+| --- | --- |
+| `monarch_over_rustfft` | Public Monarch call divided by RustFFT |
+| `wide_over_monarch` | Inlined 64-point batched kernel divided by the public call using the same backend |
+| `narrow_over_wide` | First batch using 128-bit vectors divided by the same kernel using 256-bit vectors on AVX+FMA |
+
+The two width controls use the same inlined benchmark entry point with
+identical radix-4 and radix-2 finishing stages. They are available only
+in the batched AVX+FMA build. On ARM both use the same backend, so their
+ratio is a control for benchmark variation.
+
 ### Diagnosing variation at 8 and 64
 
-The focused AVX workflow adds `--stability` to the single-binary audit.
+The focused AVX workflow adds `--stability` to the single-binary audit
+for both the matched comparison and the layout diagnostics.
 It runs the same binaries again after saving the ordinary results. Each
 of seven launches per implementation runs once with the normal CPU set
 and once pinned to the first allowed Linux CPU. The order alternates.
@@ -275,10 +304,16 @@ max/min ratios for four comparisons, where 1 means equal times.
 The stack marker is a local address modulo 4096. Grouping by its low
 six bits can reveal sensitivity to caller layout. Compiler temporaries
 can have different offsets. The borrowed test checks the actual offsets
-of both buffers and verifies its output against a by-value call.
+of both buffers.
 The last table compares batched AVX+FMA and batched default across
 the four stack layouts and again with both borrowed buffers aligned.
 Compare backends within each calling convention.
+
+`stack-sweep.csv` records a separate 64-point f32 forward test for
+both batched backends. Within one process per backend, it visits 64
+caller padding sizes in 64-byte steps, then repeats in reverse order.
+Use `stack_mod4096` to check actual coverage and whether a slow region
+repeats on the return pass.
 
 To reproduce on an AVX+FMA host, run
 

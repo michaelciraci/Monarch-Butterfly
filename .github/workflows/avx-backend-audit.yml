@@ -64,7 +64,7 @@ jobs:
           cargo test --locked --features simd-audit-fma --lib avx_audit_tests::
           cargo test --locked --features simd-audit-fma --test avx_backend
           cargo test --locked --features planner-audit-batched,simd-audit-fma --test batched
-      - name: Compare plans and vector backends on the same runner
+      - name: Compare plans, vector backends and buffer handling on the same runner
         shell: bash
         run: |
           set -o pipefail
@@ -83,11 +83,14 @@ jobs:
             --csv "$RUNNER_TEMP/avx-backend-audit/families.csv" \
             | tee "$RUNNER_TEMP/avx-backend-audit/families.txt"
           {
-            echo '```'
             if [[ -f "$RUNNER_TEMP/avx-backend-audit/stability.txt" ]]; then
+              echo '### Matched buffers and timing stability'
+              echo '```'
               cat "$RUNNER_TEMP/avx-backend-audit/stability.txt"
-              echo
+              echo '```'
             fi
+            echo '### Historical comparison using Monarch by value and RustFFT in place'
+            echo '```'
             cat "$RUNNER_TEMP/avx-backend-audit/families.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

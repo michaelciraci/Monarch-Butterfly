@@ -148,7 +148,7 @@ def main():
             import stability
             print('Checking process, stack and buffer variability at 8 and 64', file=sys.stderr, flush=True)
             with args.output.with_name('stability.txt').open('w') as summary, redirect_stdout(summary):
-                stability.run(binaries, args.output.with_name('stability.csv'), env, args.trials)
+                stability.run(binaries, args.output.with_name('stability.csv'), env, args.trials, sizes)
 
 
 def save_results(args, source, sources, sizes, env, variants, records):

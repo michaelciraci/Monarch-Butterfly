@@ -38,7 +38,7 @@ pub(super) fn apply_complex<T: FftRoots<N>, const N: usize, const INVERSE: bool>
         re: [T::zero(); N],
         im: [T::zero(); N],
     };
-    batched::rows::<T, N, 12>(
+    batched::rows::<T, T::Simd, N, 12>(
         input,
         &mut rows,
         inner,

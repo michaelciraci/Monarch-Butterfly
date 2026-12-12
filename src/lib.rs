@@ -44,7 +44,10 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     match const { FftPlan::<N, INVERSE>::algorithm::<T>() } {
         #[cfg(feature = "planner-audit-batched")]
         Algorithm::Batched => {
-            return batched::apply_complex::<T, N, INVERSE>(input.try_into().unwrap())
+            return batched::apply_complex::<T, T::Simd, N, INVERSE>(
+                input.try_into().unwrap(),
+                core::marker::PhantomData,
+            )
         }
         #[cfg(feature = "planner-audit-base12")]
         Algorithm::Base12 => {
@@ -2821,6 +2824,21 @@ fn vector_radix3<T: FftScalar, B: SimdBackend<T>, const INVERSE: bool>(
 mod base12;
 #[cfg(any(feature = "planner-audit-base12", feature = "planner-audit-batched"))]
 mod batched;
+
+/// Benchmark control for the first batch only. The final radix-4 and radix-2
+/// stages use the same backend as the ordinary batched transform.
+#[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+#[doc(hidden)]
+#[inline(always)]
+pub fn audit_fft64<T: FftRoots<64>, const INVERSE: bool, const NARROW: bool>(
+    input: &[Complex<T>; 64],
+) -> [Complex<T>; 64] {
+    if NARROW {
+        batched::apply_complex::<T, _, 64, INVERSE>(input, T::Simd::narrow())
+    } else {
+        batched::apply_complex::<T, T::Simd, 64, INVERSE>(input, core::marker::PhantomData)
+    }
+}
 
 // A const-data 9-point kernel: the three nontrivial twiddles are fixed at
 // compile time, while its generic backend runs the same butterfly on SIMD
