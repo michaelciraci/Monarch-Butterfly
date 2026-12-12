@@ -219,15 +219,19 @@ branch, changes to its workflow or script on the working branch also trigger it.
 
 ## AVX and FMA backend experiment
 
-The `AVX backend experiment` workflow compares three versions of the same FFT
-plans for all 200 sizes, precisions and directions on x86: the normal SSE2
-backend, 256-bit AVX using separate multiply and add, and 256-bit AVX with FMA.
-All three builds use the same source revision and `-C target-cpu=native` flags.
-Each case is checked against RustFFT before timing. The CSV and raw JSON retain
-paired AVX/SSE2, FMA/AVX and RustFFT comparisons plus CPU/toolchain metadata;
-compare ratios within each job. Lane count, scalar tails, rounding and scheduling
-can differ, and the compiler may auto-vectorize either build, so these are
-end-to-end implementation comparisons, not pure hardware-instruction costs.
+The `AVX backend experiment` workflow measures sizes 8, 16, 32, 64 and 128
+on one x86 runner. It compares the previous and current AVX+FMA builds, the
+current default SSE2 backend and RustFFT in both precisions and directions.
+The baseline is the parent of the most recent first-parent commit touching
+`src/` or `Cargo.toml`. This keeps a separate workflow commit from changing
+the baseline. Both revisions must support `simd-audit-fma`.
+
+All builds use the current benchmark harness and `-C target-cpu=native`.
+Each Monarch build is checked against RustFFT before timing. Seven trials
+rotate the execution order with three 8 ms rounds per case. The job summary
+and CSV report median paired time ratios. A value of 0.90 in
+`fma_over_previous_fma` means the new build took 10% less time. The JSON
+includes both revisions, the CPU, compiler and individual trial results.
 
 The `simd-audit-avx` feature selects 256-bit vectors only when compiling x86-64
 with the target AVX feature enabled. `simd-audit-fma` also selects fused
@@ -238,10 +242,11 @@ run on compatible CPUs. The workflow checks the runner and compiler target for
 both features before execution. Production use needs runtime detection and an
 SSE2 fallback; these audit features do not supply that dispatch.
 
-The workflow is available by manual dispatch after it reaches the default
-branch; before then, pushing a change to its workflow on the working branch
-starts it. Measurements use three paired trials with three 3 ms rounds;
-confirm meaningful gains and regressions with longer runs before adopting them.
+Pushing changes to the workflow, `src/` or `Cargo.toml` on
+`convert-proc-macro-to-const-generics` starts the focused run. Once manual
+dispatch is available, select `full_sweep` to measure 1–200 in four jobs
+and include AVX without FMA. The sweep runs three trials of three 3 ms
+rounds. Compare ratios within each job.
 
 ## Shared radix-3 kernel experiment
 

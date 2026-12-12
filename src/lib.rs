@@ -144,6 +144,17 @@ pub trait SimdBackend<T: FftScalar> {
     type Vector: Copy;
     const LANES: usize;
 
+    #[cfg(feature = "simd-audit-avx")]
+    /// A narrower backend for a partial vector. The default leaves the
+    /// remainder to the scalar loop. The marker carries only a type.
+    #[inline(always)]
+    fn narrow() -> core::marker::PhantomData<impl SimdBackend<T>>
+    where
+        Self: Sized,
+    {
+        core::marker::PhantomData::<Self>
+    }
+
     unsafe fn load(ptr: *const T) -> Self::Vector;
 
     /// Load the real and imaginary components of one contiguous complex batch.
@@ -350,7 +361,10 @@ mod simd_backend {
     target_arch = "x86_64",
     not(all(feature = "simd-audit-avx", target_feature = "avx"))
 ))]
-mod simd_backend {
+use sse_backend as simd_backend;
+
+#[cfg(target_arch = "x86_64")]
+mod sse_backend {
     use super::SimdBackend;
     use core::arch::x86_64::*;
 
@@ -395,8 +409,16 @@ mod simd_backend {
         }
         #[inline(always)]
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
+            #[cfg(all(feature = "simd-audit-fma", target_feature = "fma"))]
+            // SAFETY: The AVX backend uses these lanes only with FMA enabled.
+            unsafe {
+                _mm_fmadd_ps(a, b, c)
+            }
+            #[cfg(not(all(feature = "simd-audit-fma", target_feature = "fma")))]
             // SAFETY: SSE and SSE2 are guaranteed on x86_64.
-            unsafe { _mm_add_ps(_mm_mul_ps(a, b), c) }
+            unsafe {
+                _mm_add_ps(_mm_mul_ps(a, b), c)
+            }
         }
         #[inline(always)]
         fn reverse_lanes(value: Self::Vector) -> Self::Vector {
@@ -443,8 +465,16 @@ mod simd_backend {
         }
         #[inline(always)]
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
+            #[cfg(all(feature = "simd-audit-fma", target_feature = "fma"))]
+            // SAFETY: The AVX backend uses these lanes only with FMA enabled.
+            unsafe {
+                _mm_fmadd_pd(a, b, c)
+            }
+            #[cfg(not(all(feature = "simd-audit-fma", target_feature = "fma")))]
             // SAFETY: SSE and SSE2 are guaranteed on x86_64.
-            unsafe { _mm_add_pd(_mm_mul_pd(a, b), c) }
+            unsafe {
+                _mm_add_pd(_mm_mul_pd(a, b), c)
+            }
         }
         #[inline(always)]
         fn reverse_lanes(value: Self::Vector) -> Self::Vector {
@@ -471,6 +501,12 @@ mod simd_backend {
     impl SimdBackend<f32> for F32 {
         type Vector = __m256;
         const LANES: usize = 8;
+
+        #[inline(always)]
+        fn narrow() -> core::marker::PhantomData<impl SimdBackend<f32>> {
+            core::marker::PhantomData::<super::sse_backend::F32>
+        }
+
         #[inline(always)]
         unsafe fn load(ptr: *const f32) -> Self::Vector {
             // SAFETY: AVX is enabled for this binary; the caller supplies eight lanes.
@@ -521,6 +557,12 @@ mod simd_backend {
     impl SimdBackend<f64> for F64 {
         type Vector = __m256d;
         const LANES: usize = 4;
+
+        #[inline(always)]
+        fn narrow() -> core::marker::PhantomData<impl SimdBackend<f64>> {
+            core::marker::PhantomData::<super::sse_backend::F64>
+        }
+
         #[inline(always)]
         unsafe fn load(ptr: *const f64) -> Self::Vector {
             // SAFETY: AVX is enabled for this binary; the caller supplies four lanes.
@@ -576,7 +618,38 @@ mod simd_backend {
     target_feature = "avx"
 ))]
 mod avx_audit_tests {
-    use super::{simd_backend, SimdBackend};
+    use super::{simd_backend, Radix2Butterfly, SimdBackend, Split};
+
+    #[test]
+    fn radix4_tail_consumes_only_complete_narrow_vectors() {
+        // A 48-point stage has twelve columns. The first eight are already done.
+        let mut data = Split {
+            re: [0.0_f32; 48],
+            im: [0.0; 48],
+        };
+        data.re[..12].fill(1.0);
+        let end = Radix2Butterfly::<48, false>::stage4_tail::<f32, _, 48>(
+            &mut data,
+            0,
+            8,
+            simd_backend::F32::narrow(),
+        );
+        assert_eq!(end, 12);
+        for row in data.re[12..].chunks_exact(12) {
+            assert_eq!(&row[..8], &[0.0; 8]);
+            assert_eq!(&row[8..], &[1.0; 4]);
+        }
+        // Three remaining columns must be left to the scalar loop.
+        assert_eq!(
+            Radix2Butterfly::<48, false>::stage4_tail::<f32, _, 48>(
+                &mut data,
+                0,
+                9,
+                simd_backend::F32::narrow(),
+            ),
+            9
+        );
+    }
 
     #[cfg(all(feature = "simd-audit-fma", target_feature = "fma"))]
     #[test]
@@ -1984,6 +2057,10 @@ macro_rules! radix4_stage {
                     Self::stage4::<T, T::Simd, $len>(&mut $output, base, q);
                     q += lanes;
                 }
+                #[cfg(feature = "simd-audit-avx")]
+                if q < $len / 4 {
+                    q = Self::stage4_tail::<T, _, $len>(&mut $output, base, q, T::Simd::narrow());
+                }
                 while q < $len / 4 {
                     radix4_butterfly!($output, base, $len, q);
                     q += 1;
@@ -2047,6 +2124,24 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
         }
         indices
     };
+
+    // Use full vectors first, then a narrower vector if one fits. For
+    // example, a 16-point radix-4 stage has just four independent lanes.
+    #[cfg(feature = "simd-audit-avx")]
+    #[inline(always)]
+    fn stage4_tail<T: FftRoots<N>, B: SimdBackend<T>, const LEN: usize>(
+        output: &mut Split<T, N>,
+        base: usize,
+        mut q: usize,
+        _: core::marker::PhantomData<B>,
+    ) -> usize {
+        const { assert!(B::LANES > 0) };
+        while B::LANES <= LEN / 4 - q {
+            Self::stage4::<T, B, LEN>(output, base, q);
+            q += B::LANES;
+        }
+        q
+    }
 
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]

@@ -54,7 +54,8 @@ def analyze(path):
     trials = defaultdict(dict)
     for row in results:
         impl = row['implementation']
-        if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar', 'avx_backend', 'avx_fma'):
+        if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar',
+                        'avx_backend', 'avx_fma', 'previous_avx_fma'):
             continue
         key = (row['size'], row['precision'], row['direction'], row['trial'])
         value = row['ns_per_transform']
@@ -69,13 +70,12 @@ def analyze(path):
         raise ValueError('missing or unexpected size/precision/direction/trial combinations')
     ratios = defaultdict(lambda: defaultdict(list))
     variants = document['metadata'].get('variants', {})
-    avx_sizes = set(variants.get('avx_backend', {}).get('sizes', []))
-    fma_sizes = set(variants.get('avx_fma', {}).get('sizes', []))
+    backend_sizes = {name: set(variants.get(name, {}).get('sizes', []))
+                     for name in ('avx_backend', 'avx_fma', 'previous_avx_fma')}
     for (size, precision, direction, _), values in trials.items():
-        if size in avx_sizes and 'avx_backend' not in values:
-            raise ValueError(f'missing AVX trial: {size} {precision} {direction}')
-        if size in fma_sizes and 'avx_fma' not in values:
-            raise ValueError(f'missing FMA trial: {size} {precision} {direction}')
+        for name, sizes in backend_sizes.items():
+            if size in sizes and name not in values:
+                raise ValueError(f'missing {name} trial: {size} {precision} {direction}')
         if 'candidate' not in values or 'rustfft' not in values:
             raise ValueError(f'missing candidate or RustFFT trial: {size} {precision} {direction}')
         key = (size, precision, direction)
@@ -84,6 +84,7 @@ def analyze(path):
             ('avx_over_candidate', 'avx_backend', 'candidate'),
             ('avx_over_auto', 'avx_backend', 'rustfft'),
             ('fma_over_avx', 'avx_fma', 'avx_backend'),
+            ('fma_over_previous_fma', 'avx_fma', 'previous_avx_fma'),
             ('fma_over_candidate', 'avx_fma', 'candidate'),
             ('fma_over_auto', 'avx_fma', 'rustfft'),
             ('candidate_over_sse', 'candidate', 'rustfft_sse'),
@@ -126,13 +127,24 @@ def main():
               'power_of_two_factor', 'candidate_over_auto', 'candidate_over_sse',
               'candidate_over_scalar', 'sse_over_auto', 'scalar_over_auto',
               'avx_over_candidate', 'avx_over_auto', 'fma_over_avx',
-              'fma_over_candidate', 'fma_over_auto']
+              'fma_over_candidate', 'fma_over_auto', 'fma_over_previous_fma']
     args.csv.parent.mkdir(parents=True, exist_ok=True)
     with args.csv.open('w', newline='') as output:
         writer = csv.DictWriter(output, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
-    print('Ratios are median paired trial ratios; planner labels are inferred from default rules.')
+    comparison = [r for r in rows if 'fma_over_previous_fma' in r]
+    if comparison:
+        if machine not in ('x86_64', 'AMD64'):
+            print('AVX is inactive on this architecture. These are control measurements.')
+        print('Median paired time ratios below 1 favor the new AVX+FMA build.')
+        print('size precision direction new/previous new/SSE2 new/RustFFT')
+        for row in comparison:
+            print(f"{row['size']:4} {row['precision']:9} {row['direction']:9} "
+                  f"{row['fma_over_previous_fma']:12.3f} {row['fma_over_candidate']:8.3f} "
+                  f"{row['fma_over_auto']:11.3f}")
+        print()
+    print('Ratios are median paired trial ratios. Planner labels are inferred from default rules.')
     print('planner cases median_monarch/auto cases_2x+ cases_3x+')
     for group in sorted({r['planner_inferred'] for r in rows}):
         selected = [r for r in rows if r['planner_inferred'] == group]

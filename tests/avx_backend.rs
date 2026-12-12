@@ -57,11 +57,14 @@ macro_rules! compare_against_rustfft {
 }
 
 compare_against_rustfft!(size_5, 5);
+compare_against_rustfft!(size_16, 16);
 compare_against_rustfft!(size_17, 17);
 compare_against_rustfft!(size_20, 20);
 compare_against_rustfft!(size_31, 31);
+compare_against_rustfft!(size_32, 32);
 compare_against_rustfft!(size_48, 48);
 compare_against_rustfft!(size_53, 53);
+compare_against_rustfft!(size_64, 64);
 compare_against_rustfft!(size_68, 68);
 compare_against_rustfft!(size_72, 72);
 compare_against_rustfft!(size_81, 81);

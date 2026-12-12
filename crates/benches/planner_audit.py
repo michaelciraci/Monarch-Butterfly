@@ -34,6 +34,8 @@ def rader(n):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
+    parser.add_argument('--avx-fma-baseline', type=Path,
+                        help='also measure AVX+FMA from this checkout alongside --variant avx_fma')
     parser.add_argument('--sizes', default='1-200')
     parser.add_argument('--trials', type=int, default=3)
     parser.add_argument('--rounds', type=int, default=3)
@@ -75,6 +77,12 @@ def main():
         parser.error('unknown variants: ' + ', '.join(sorted(unknown)))
     variants = {name: value for name, value in variants.items()
                 if name == 'candidate' or name in requested}
+    sources = {name: source for name in variants}
+    if args.avx_fma_baseline:
+        if 'avx_fma' not in variants:
+            parser.error('--avx-fma-baseline requires --variant avx_fma')
+        variants['previous_avx_fma'] = variants['avx_fma']
+        sources['previous_avx_fma'] = args.avx_fma_baseline.resolve()
     groups = {low: [n for n in sizes if low <= n < low + 20] for low in range(1, 201, 20)}
     groups = {low: group for low, group in groups.items() if group}
     if args.single_binary:
@@ -90,7 +98,7 @@ def main():
                       if any(n in selected for n in group)]
             verifier = 'planner-audit-verify-only' if args.verify_only else 'planner-audit-verify'
             enabled = verifier if feature is None else feature + ',' + verifier
-            binaries[name] = prepare(HARNESS, source, Path(temporary) / name, env, shards, enabled,
+            binaries[name] = prepare(HARNESS, sources[name], Path(temporary) / name, env, shards, enabled,
                                      shared_target=Path(temporary) / 'target',
                                      include_rustfft=not args.verify_only,
                                      selected_sizes=sizes if args.single_binary else (
@@ -137,6 +145,10 @@ def main():
                 'harness_lock_sha256': hashlib.sha256((HARNESS / 'Cargo.lock').read_bytes()).hexdigest(),
                 'variants': {name: {'feature': feature, 'sizes': selected}
                              for name, (feature, selected) in variants.items()}}
+    if args.avx_fma_baseline:
+        previous = sources['previous_avx_fma']
+        metadata['avx_fma_baseline_revision'] = command(['git', 'rev-parse', 'HEAD'], cwd=previous)
+        metadata['avx_fma_baseline_dirty'] = bool(command(['git', 'status', '--porcelain'], cwd=previous))
     cpuinfo = Path('/proc/cpuinfo')
     if cpuinfo.exists():
         metadata['cpuinfo'] = cpuinfo.read_text()

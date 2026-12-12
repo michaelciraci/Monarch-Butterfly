@@ -1,5 +1,11 @@
 use monarch_butterfly::*;
 use num_complex::Complex;
+// RustFFT 6.4.1's AVX Butterfly12 uses an 8-byte load on a 4-byte-aligned
+// f32 pair under Miri. Keep Monarch's SIMD enabled and use a scalar reference.
+#[cfg(all(miri, target_arch = "x86_64", target_feature = "avx"))]
+use rustfft::FftPlannerScalar as ReferencePlanner;
+#[cfg(not(all(miri, target_arch = "x86_64", target_feature = "avx")))]
+use rustfft::FftPlanner as ReferencePlanner;
 
 macro_rules! assert_slice_equal {
     ($lhs:expr,$rhs:expr) => {
@@ -32,7 +38,7 @@ macro_rules! compare_against_rustfft {
     ($test:ident, $n:expr) => {
         #[test]
         fn $test() {
-            let mut p = rustfft::FftPlanner::new();
+            let mut p = ReferencePlanner::new();
             let plan = p.plan_fft_forward($n);
             let mut buf: Vec<_> = (0..$n)
                 .map(|i| Complex::<f64>::new(i as f64 + 7.0, (i * i % 31) as f64))
@@ -41,7 +47,7 @@ macro_rules! compare_against_rustfft {
             plan.process(&mut buf);
             assert_slice_equal!(monarch, buf);
 
-            let mut p = rustfft::FftPlanner::new();
+            let mut p = ReferencePlanner::new();
             let plan = p.plan_fft_inverse($n);
             let monarch = ifft::<$n, _, _>(&buf)
                 .map(|value| Complex::new(value.re / $n as f64, value.im / $n as f64));
@@ -52,7 +58,7 @@ macro_rules! compare_against_rustfft {
             }
             assert_slice_equal!(monarch, buf);
 
-            let mut p = rustfft::FftPlanner::new();
+            let mut p = ReferencePlanner::new();
             let plan = p.plan_fft_forward($n);
             let mut buf: Vec<_> = (0..$n)
                 .map(|i| Complex::<f32>::new(i as f32 + 7.0, (i * i % 31) as f32))
@@ -61,7 +67,7 @@ macro_rules! compare_against_rustfft {
             plan.process(&mut buf);
             assert_slice_equal!(monarch, buf, 0.001);
 
-            let mut p = rustfft::FftPlanner::new();
+            let mut p = ReferencePlanner::new();
             let plan = p.plan_fft_inverse($n);
             let monarch = ifft::<$n, _, _>(&buf)
                 .map(|value| Complex::new(value.re / $n as f32, value.im / $n as f32));
