@@ -11,12 +11,6 @@ planner-audit-verify = ["perf-scan", "dep:rustfft"]
 planner-audit-verify-only = ["planner-audit-verify"]
 force-direct-primes = ["perf-scan", "monarch-butterfly/force-direct-primes"]
 experimental-rader = ["perf-scan", "monarch-butterfly/experimental-rader"]
-planner-audit-alternative = ["perf-scan", "monarch-butterfly/planner-audit-alternative"]
-planner-audit-composite = ["perf-scan", "monarch-butterfly/planner-audit-composite"]
-planner-audit-bluestein = ["perf-scan", "monarch-butterfly/planner-audit-bluestein"]
-planner-audit-odd = ["perf-scan", "monarch-butterfly/planner-audit-odd"]
-planner-audit-radix3-first = ["perf-scan", "monarch-butterfly/planner-audit-radix3-first"]
-planner-audit-fused-radix4 = ["perf-scan", "monarch-butterfly/planner-audit-fused-radix4"]
 planner-audit-shared-radix3 = ["perf-scan", "monarch-butterfly/planner-audit-shared-radix3"]
 planner-audit-base12 = ["perf-scan", "monarch-butterfly/planner-audit-base12"]
 planner-audit-batched = ["perf-scan", "monarch-butterfly/planner-audit-batched"]
@@ -102,12 +96,6 @@ test = false
 [[bin]]
 name = "compare_rustfft"
 path = "src/bin/compare_rustfft.rs"
-required-features = ["rustfft-compare"]
-test = false
-
-[[bin]]
-name = "profile_192"
-path = "src/bin/profile_192.rs"
 required-features = ["rustfft-compare"]
 test = false
 

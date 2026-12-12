@@ -18,12 +18,6 @@ force-direct-primes = []
 # Experimental generic Rader planner for smooth prime-minus-one lengths.
 experimental-rader = []
 # Benchmark-only planner alternatives, enabled individually for audits.
-planner-audit-alternative = []
-planner-audit-composite = []
-planner-audit-bluestein = []
-planner-audit-odd = []
-planner-audit-radix3-first = []
-planner-audit-fused-radix4 = []
 planner-audit-shared-radix3 = []
 planner-audit-base12 = []
 planner-audit-batched = []

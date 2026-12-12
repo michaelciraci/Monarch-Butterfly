@@ -130,28 +130,18 @@ renamed.
 
 ## Full planner audit
 
-The separate `Planner audit` workflow compares the current planner with existing
-alternatives for every supported size, both precisions, and both directions on
-each runner. It divides the work into four size ranges per runner and saves
-individual trial medians and CPU/toolchain metadata in the artifacts. Trigger it
-manually from Actions; its first version also runs when this branch pushes a
-change to the workflow file. This is a substantially larger run than the
-regular performance comparison.
+The `Planner audit` workflow compares Monarch with RustFFT for all 200
+lengths, both precisions and both directions on each runner. It splits the
+work into four size ranges per runner and saves individual trial medians
+and CPU and toolchain metadata. Run it manually from Actions or push a
+change to the workflow file on the working branch.
 
-The audit uses benchmark-only Cargo features, individually enabled in isolated
-builds. `alternative` forces generic mixed radix for powers of two and 81,
-swaps between the specialized and generic paths for 3×2^k, selects the radix-3
-square for 9, and uses direct butterflies for other odd composites.
-`odd81` separately compares direct with the specialized 81 path, and
-`generic9` compares generic mixed radix with the direct path at 9. `bluestein`
-forces Bluestein for odd primes; `rader` forces it for eligible primes; and
-`direct` forces direct butterflies for large eligible primes. Feature builds
-do not change the default planner. Results omit alternatives that do not apply
-to a size; ratios below 1 favor that alternative over the current planner.
-`radix3_first` tests the same mixed-radix algorithm with the radix-3 stage
-outermost for the larger 3×2^k family.
-Not every mathematically possible algorithm is implemented: in particular,
-Good-Thomas is not an available planner choice.
+The default audit also compares two prime strategies in separate builds.
+`rader` forces Rader for supported primes. `direct` forces direct
+butterflies for large primes eligible for Rader. Pass `--variant` once
+per desired experiment to replace that list. The default planner and
+RustFFT remain the controls. Ratios below 1 in a variant/candidate column
+favor the variant.
 
 Before timing, each measured algorithm, size, precision, and direction is
 checked against RustFFT on a deterministic complex input. These checks catch
@@ -161,10 +151,10 @@ unoptimized build to make the full correctness sweep faster.
 Audit binaries include the verification code, which can affect code layout;
 confirm promising planner changes with the regular paired performance run.
 
-To audit locally, for example:
+Run a focused prime comparison locally with the following command.
 
 ```sh
-python3 crates/benches/planner_audit.py --source . --sizes 9,15,21,25,27,81,96,192 \
+python3 crates/benches/planner_audit.py --source . --sizes 17,31,103,163,193,199 \
   --trials 3 --rounds 3 --budget-ms 3 --output crates/benches/results/planner-audit.json
 ```
 
@@ -172,33 +162,6 @@ The figures are screens, not performance guarantees. Confirm close decisions
 with longer, alternating trials and compare ratios within each runner. RustFFT
 may choose different algorithms and instructions, and its benchmark copies the
 input into an in-place buffer.
-
-## N=192 CPU profiling
-
-The `Profile N=192` workflow runs on an x86-64 Linux runner. It builds the
-current and `planner-audit-radix3-first` plans with release optimization, native
-CPU instructions, line information, and frame pointers. For each build it checks
-forward f32 and f64 outputs against RustFFT before running a repeated workload;
-it also profiles RustFFT's automatic planner on the same inputs. RustFFT copies
-its input to an in-place buffer on each iteration and reuses its plan and scratch,
-while Monarch returns a new array. Profiles are separate processes, so compare
-hotspots and call paths, not absolute sample counts.
-
-The workflow uses `perf record` with the user-space `cpu-clock` software event
-and DWARF call stacks, and saves both self-time and inclusive reports, raw perf
-data, binaries, and CPU/toolchain metadata for seven days. The workflow attempts
-to set `perf_event_paranoid=2` on its temporary runner to allow user-space
-sampling. If unprivileged sampling fails, it retries with `sudo perf` on that
-runner; both attempts request user-space samples only. Sampling may still be
-unavailable. In that case the job runs the checked workload and saves a status
-file and the perf error; no profile is implied by a successful job. The printed iteration rates are diagnostic
-only: sampling overhead and runner load differ between processes. Use the paired
-performance workflow for timing comparisons.
-
-Choose **Actions → Profile N=192 → Run workflow** and select the branch after
-the workflow is available on the default branch. Before then, pushes to
-`convert-proc-macro-to-const-generics` that change the workflow or its script
-trigger it. The workflow does not change planner selection in the library.
 
 ## Full x86 backend audit
 
@@ -243,39 +206,16 @@ The `Profile FFT families` workflow profiles sizes 48, 72, 81, 128, 192 and
 193 on x86 Linux, with one runner per size. For each size it records forward
 `f32` and `f64` call stacks for Monarch, RustFFT's automatic planner, and
 RustFFT's SSE planner. Each selected implementation is checked against the
-automatic planner on the same input before sampling. The workflow uses the same
-user-space `perf` event and permission fallback as the N=192 workflow, and saves
-self-time and inclusive reports, raw samples, binaries, disassembly and runner
-metadata. Each size may run on a different CPU; use these profiles to investigate call
-paths, and use paired benchmarks for timing comparisons. RustFFT's planners may
-select different algorithms, so a comparison does not isolate SIMD width.
+automatic planner on the same input before sampling. The workflow samples user-space
+CPU time with `perf` and retries with `sudo perf` if needed. Check the status
+files to confirm sampling succeeded. Artifacts include self-time and inclusive
+reports, raw samples, binaries, disassembly and runner metadata. Each size
+may run on a different CPU. Use these profiles to investigate call paths
+and paired benchmarks for timing comparisons. RustFFT's planners may select
+different algorithms, so a comparison does not isolate SIMD width.
 
 Trigger this workflow manually from Actions. Until it is present on the default
 branch, changes to its workflow or script on the working branch also trigger it.
-
-## Fused radix-4 experiment
-
-The benchmark-only `planner-audit-fused-radix4` feature fuses consecutive
-radix-2 factors in generic mixed-radix plans and uses a shared radix-4 combine
-kernel. It does not change the default planner. The `Fused radix-4 experiment`
-workflow compares the feature with the default planner on x86 Linux, ARM Linux
-and Apple Silicon, with four size shards per runner. Before timing, the audit
-checks every measured size, precision and direction against RustFFT. The feature
-is measured for sizes whose default plan can actually use it: multiples of four
-excluding standalone powers of two and the smaller specialized 3×power-of-two
-plans. Other sizes remain in the default and RustFFT measurements as controls.
-
-The workflow runs three paired trials; its raw JSON preserves individual trial
-medians. Ratios in its summary are ratios of medians, so use the raw trials for
-paired analysis, and remeasure suspected changes with longer benchmarks. Trigger
-it manually, or by pushing a change to the workflow on the working branch until
-it exists on the default branch. A focused local check can be run with:
-
-```sh
-python3 crates/benches/planner_audit.py --source . --sizes 72,96,192 \
-  --variant fused_radix4 --trials 3 --rounds 3 --budget-ms 3 \
-  --output crates/benches/results/fused-radix4.json
-```
 
 ## AVX and FMA backend experiment
 
@@ -311,8 +251,7 @@ specialized 3×power-of-two plan. It does not change the default plan. The
 `Shared radix-3 kernel experiment` workflow verifies and compares the feature
 with the default and RustFFT on x86 Linux, ARM Linux and Apple Silicon. It
 measures sizes 6, 12, 24 and 48, plus 96 and 192 as controls, using five paired
-trials with three 8 ms rounds. The feature also applies to 96 and 192 when the
-separate alternative-planner feature forces the specialized plan.
+trials with three 8 ms rounds.
 
 Trigger the workflow manually after it reaches the default branch. Before then,
 pushing a change to its workflow on the working branch starts it. Ratios in the
@@ -336,8 +275,7 @@ butterfly with a one-lane backend.
 | 144 | 12 × 3 × 4 |
 | 192 | 12 × 4 × 4 |
 
-Use the variant by itself. The forced composite and alternative planner
-features take precedence when combined with this experiment.
+Run the variant by itself to measure the 12-point plan at every listed length.
 
 ```sh
 cargo test --features planner-audit-base12 --test base12
@@ -367,8 +305,7 @@ permutation and the same finishing code at lengths 96 and 192.
 
 Run both variants as separate builds to compare base lengths at 72 and 144.
 If both Cargo features are enabled in one build, the batched variant takes
-precedence at those lengths. The forced composite and alternative planner
-features override both experiments.
+precedence at those lengths.
 
 ```sh
 cargo test --features planner-audit-batched --test batched

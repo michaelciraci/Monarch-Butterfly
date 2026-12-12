@@ -31,12 +31,6 @@ def rader(n):
     return rest == 1
 
 
-def alternative(n):
-    return (n > 1 and (n & (n - 1) == 0 or n in (9, 81)
-                       or (n >= 6 and n % 3 == 0 and (n // 3) & (n // 3 - 1) == 0)
-                       or (n > 9 and n % 2 == 1 and not prime(n))))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
@@ -67,38 +61,20 @@ def main():
 
     variants = {
         'candidate': (None, sizes),
-        'alternative': ('planner-audit-alternative', [n for n in sizes if alternative(n)]),
-        'bluestein': ('planner-audit-bluestein', [n for n in sizes if n > 2 and prime(n)]),
         'rader': ('experimental-rader', [n for n in sizes if rader(n)]),
         'direct': ('force-direct-primes', [n for n in sizes if n >= 160 and rader(n)]),
-        'odd81': ('planner-audit-odd', [n for n in sizes if n == 81]),
-        'generic9': ('planner-audit-composite', [n for n in sizes if n == 9]),
-        'radix3_first': ('planner-audit-radix3-first',
-                         [n for n in sizes if n >= 96 and n % 3 == 0
-                          and (n // 3) & (n // 3 - 1) == 0]),
         'batched': ('planner-audit-batched', [n for n in sizes if n in (32, 36, 64, 72, 128, 144)]),
         'base12': ('planner-audit-base12', [n for n in sizes if n in (12, 72, 84, 96, 144, 192)]),
         'shared_radix3': ('planner-audit-shared-radix3', [n for n in sizes if n in (6, 12, 24, 48)]),
         'avx_backend': ('simd-audit-avx', sizes),
         'avx_fma': ('simd-audit-fma', sizes),
-        'fused_radix4': ('planner-audit-fused-radix4',
-                         [n for n in sizes if n % 4 == 0 and n & (n - 1) != 0
-                          and n not in (12, 24, 48)]),
     }
-    if args.variant:
-        unknown = set(args.variant) - (set(variants) - {'candidate'})
-        if unknown:
-            parser.error('unknown variants: ' + ', '.join(sorted(unknown)))
-        variants = {name: value for name, value in variants.items()
-                    if name == 'candidate' or name in args.variant}
-    else:
-        # Run these experiments only when requested explicitly.
-        del variants['batched']
-        del variants['base12']
-        del variants['shared_radix3']
-        del variants['fused_radix4']
-        del variants['avx_backend']
-        del variants['avx_fma']
+    requested = set(args.variant or ('rader', 'direct'))
+    unknown = requested - (set(variants) - {'candidate'})
+    if unknown:
+        parser.error('unknown variants: ' + ', '.join(sorted(unknown)))
+    variants = {name: value for name, value in variants.items()
+                if name == 'candidate' or name in requested}
     groups = {low: [n for n in sizes if low <= n < low + 20] for low in range(1, 201, 20)}
     groups = {low: group for low, group in groups.items() if group}
     if args.single_binary:

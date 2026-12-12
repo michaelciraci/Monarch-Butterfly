@@ -725,23 +725,6 @@ macro_rules! impl_fft_roots {
 }
 
 impl_fft_roots!(f32);
-#[cfg(all(
-    test,
-    feature = "planner-audit-fused-radix4",
-    not(feature = "planner-audit-radix3-first")
-))]
-mod fused_radix4_audit_tests {
-    use super::CooleyTukey;
-
-    #[test]
-    fn fuses_consecutive_radix_two_factors() {
-        let plan = CooleyTukey::<192, false>::FACTORIZATION;
-        assert_eq!(&plan.factors[..plan.len], &[4, 4, 4, 3]);
-        let plan = CooleyTukey::<72, false>::FACTORIZATION;
-        assert_eq!(&plan.factors[..plan.len], &[4, 2, 3, 3]);
-    }
-}
-
 impl_fft_roots!(f64);
 
 #[inline(always)]
@@ -1271,7 +1254,7 @@ mod rader_planner_tests {
     }
 }
 
-#[cfg(all(test, not(feature = "planner-audit-bluestein")))]
+#[cfg(test)]
 mod measured_planner_tests {
     use super::{Algorithm, FftPlan};
 
@@ -1315,44 +1298,7 @@ mod measured_planner_tests {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "planner-audit-alternative",
-    not(feature = "planner-audit-composite")
-))]
-mod alternative_planner_tests {
-    use super::{Algorithm, FftPlan};
-
-    #[test]
-    fn selects_requested_alternatives() {
-        assert!(matches!(
-            FftPlan::<9, false>::algorithm::<f32>(),
-            Algorithm::Radix3Square
-        ));
-        assert!(matches!(
-            FftPlan::<27, false>::algorithm::<f32>(),
-            Algorithm::OddButterfly
-        ));
-        assert!(matches!(
-            FftPlan::<64, false>::algorithm::<f64>(),
-            Algorithm::Composite
-        ));
-        assert!(matches!(
-            FftPlan::<81, false>::algorithm::<f32>(),
-            Algorithm::Composite
-        ));
-        assert!(matches!(
-            FftPlan::<192, false>::algorithm::<f64>(),
-            Algorithm::Radix3PowerOfTwo
-        ));
-    }
-}
-
-#[cfg(all(
-    test,
-    not(feature = "planner-audit-alternative"),
-    not(feature = "planner-audit-composite")
-))]
+#[cfg(test)]
 mod radix3_power_of_two_planner_tests {
     use super::{Algorithm, FftPlan};
 
@@ -1377,99 +1323,10 @@ mod radix3_power_of_two_planner_tests {
         }
     }
 
-    #[cfg(not(any(
-        feature = "planner-audit-radix3-first",
-        feature = "planner-audit-fused-radix4"
-    )))]
     #[test]
     fn default_factor_order_is_unchanged() {
         let plan = super::CooleyTukey::<192, false>::FACTORIZATION;
         assert_eq!(&plan.factors[..plan.len], &[2, 2, 2, 2, 2, 2, 3]);
-    }
-}
-
-#[cfg(all(test, feature = "planner-audit-composite"))]
-mod composite_audit_tests {
-    use super::{Algorithm, FftPlan};
-
-    #[test]
-    fn selects_generic_mixed_radix() {
-        assert!(matches!(
-            FftPlan::<9, false>::algorithm::<f32>(),
-            Algorithm::Composite
-        ));
-        assert!(matches!(
-            FftPlan::<81, false>::algorithm::<f64>(),
-            Algorithm::Composite
-        ));
-        assert!(matches!(
-            FftPlan::<192, false>::algorithm::<f64>(),
-            Algorithm::Composite
-        ));
-    }
-}
-
-#[cfg(all(
-    test,
-    feature = "planner-audit-bluestein",
-    not(feature = "force-direct-primes"),
-    not(feature = "experimental-rader")
-))]
-mod bluestein_audit_tests {
-    use super::{Algorithm, FftPlan};
-
-    #[test]
-    fn selects_bluestein_for_both_precisions() {
-        assert!(matches!(
-            FftPlan::<103, false>::algorithm::<f32>(),
-            Algorithm::Bluestein
-        ));
-        assert!(matches!(
-            FftPlan::<163, false>::algorithm::<f64>(),
-            Algorithm::Bluestein
-        ));
-    }
-}
-
-#[cfg(all(
-    test,
-    feature = "planner-audit-odd",
-    not(feature = "planner-audit-alternative"),
-    not(feature = "planner-audit-composite")
-))]
-mod odd_audit_tests {
-    use super::{Algorithm, FftPlan};
-
-    #[test]
-    fn selects_direct_odd_butterfly() {
-        assert!(matches!(
-            FftPlan::<81, false>::algorithm::<f32>(),
-            Algorithm::OddButterfly
-        ));
-    }
-}
-
-#[cfg(all(test, feature = "planner-audit-radix3-first"))]
-mod radix3_order_audit_tests {
-    use super::CooleyTukey;
-
-    #[test]
-    fn places_radix_three_before_power_of_two_stages() {
-        let plan = CooleyTukey::<192, false>::FACTORIZATION;
-        if cfg!(feature = "planner-audit-fused-radix4") {
-            assert_eq!(&plan.factors[..plan.len], &[3, 4, 4, 4]);
-        } else {
-            assert_eq!(&plan.factors[..plan.len], &[3, 2, 2, 2, 2, 2, 2]);
-        }
-        let other = CooleyTukey::<64, false>::FACTORIZATION;
-        let expected = if cfg!(feature = "planner-audit-fused-radix4") {
-            4
-        } else {
-            2
-        };
-        assert!(other.factors[..other.len]
-            .iter()
-            .all(|&factor| factor == expected));
     }
 }
 
@@ -1497,27 +1354,6 @@ struct FftPlan<const N: usize, const INVERSE: bool>;
 impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     const ALGORITHM: Algorithm = if N == 1 {
         Algorithm::Identity
-    } else if cfg!(feature = "planner-audit-composite")
-        && (N.is_power_of_two() || N == 9 || N == 81 || has_radix3_power_of_two(N))
-    {
-        Algorithm::Composite
-    } else if cfg!(feature = "planner-audit-alternative") && N == 9 {
-        Algorithm::Radix3Square
-    } else if cfg!(feature = "planner-audit-alternative")
-        && has_radix3_power_of_two(N)
-        && N >= MIN_GENERIC_RADIX3_POWER_OF_TWO
-    {
-        Algorithm::Radix3PowerOfTwo
-    } else if cfg!(feature = "planner-audit-alternative")
-        && (N.is_power_of_two() || N == 81 || has_radix3_power_of_two(N))
-    {
-        Algorithm::Composite
-    } else if (cfg!(feature = "planner-audit-alternative") || cfg!(feature = "planner-audit-odd"))
-        && N > 9
-        && N % 2 == 1
-        && !is_prime(N)
-    {
-        Algorithm::OddButterfly
     } else if N.is_power_of_two() {
         Algorithm::Radix2
     } else if cfg!(feature = "experimental-rader")
@@ -1525,13 +1361,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         && supports_rader(N)
     {
         Algorithm::Rader
-    } else if N % 2 == 1
-        && is_prime(N)
-        && (prefer_bluestein(N)
-            || (cfg!(feature = "planner-audit-bluestein")
-                && !cfg!(feature = "force-direct-primes")
-                && !cfg!(feature = "experimental-rader")))
-    {
+    } else if N % 2 == 1 && is_prime(N) && prefer_bluestein(N) {
         Algorithm::Bluestein
     } else if has_radix3_square(N) && !prefer_direct_odd::<N>() {
         Algorithm::Radix3Square
@@ -1549,26 +1379,19 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     // f64 family; smaller lengths and f32 did not consistently benefit.
     const fn measured_rader<T: FftScalar>() -> bool {
         !cfg!(feature = "force-direct-primes")
-            && !(cfg!(feature = "planner-audit-bluestein") && !cfg!(feature = "experimental-rader"))
             && T::PREFER_LARGE_RADER
             && N >= 160
             && supports_rader(N)
     }
 
     const fn algorithm<T: FftScalar>() -> Algorithm {
-        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
-        if !cfg!(any(
-            feature = "planner-audit-composite",
-            feature = "planner-audit-alternative"
-        )) {
-            #[cfg(feature = "planner-audit-batched")]
-            if matches!(N, 32 | 36 | 64 | 72 | 128 | 144) {
-                return Algorithm::Batched;
-            }
-            #[cfg(feature = "planner-audit-base12")]
-            if base12::inner_radix(N).is_some() {
-                return Algorithm::Base12;
-            }
+        #[cfg(feature = "planner-audit-batched")]
+        if matches!(N, 32 | 36 | 64 | 72 | 128 | 144) {
+            return Algorithm::Batched;
+        }
+        #[cfg(feature = "planner-audit-base12")]
+        if base12::inner_radix(N).is_some() {
+            return Algorithm::Base12;
         }
         if Self::measured_rader::<T>() {
             Algorithm::Rader
@@ -3684,13 +3507,6 @@ macro_rules! cooley_stage {
                     sub_len,
                     root_scale,
                 );
-            } else if radix == 4 {
-                Self::combine_radix4_range_in_place::<T, T::Simd>(
-                    output,
-                    output_start,
-                    sub_len,
-                    root_scale,
-                );
             } else if radix == 3 {
                 Self::combine_radix3_range_in_place::<T, T::Simd>(
                     output,
@@ -3712,33 +3528,7 @@ macro_rules! cooley_stage {
 }
 
 impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
-    const FACTORIZATION: Factorization = {
-        let mut plan = factorize(N);
-        if cfg!(feature = "planner-audit-radix3-first") && has_radix3_power_of_two(N) {
-            let mut i = plan.len - 1;
-            while i > 0 {
-                plan.factors[i] = plan.factors[i - 1];
-                i -= 1;
-            }
-            plan.factors[0] = 3;
-        }
-        if cfg!(feature = "planner-audit-fused-radix4") {
-            let mut read = 0;
-            let mut write = 0;
-            while read < plan.len {
-                if plan.factors[read] == 2 && read + 1 < plan.len && plan.factors[read + 1] == 2 {
-                    plan.factors[write] = 4;
-                    read += 2;
-                } else {
-                    plan.factors[write] = plan.factors[read];
-                    read += 1;
-                }
-                write += 1;
-            }
-            plan.len = write;
-        }
-        plan
-    };
+    const FACTORIZATION: Factorization = factorize(N);
 
     #[inline(always)]
     fn combine_radix_in_place<const R: usize, T: FftRoots<N>>(
@@ -3891,6 +3681,7 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
 
     // Four child transforms occupy contiguous, initialized subranges. The
     // twiddled child results are combined with a four-point DFT in place.
+    #[cfg(feature = "planner-audit-base12")]
     #[inline(always)]
     fn combine_radix4_range_in_place<T: FftRoots<N>, B: SimdBackend<T>>(
         buffer: &mut CooleyBuffer<T, N>,

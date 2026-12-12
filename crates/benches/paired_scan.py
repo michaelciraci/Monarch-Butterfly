@@ -47,15 +47,11 @@ def prepare(root, source, destination, env, shards, feature=None, shared_target=
         raise ValueError('unexpected Monarch dependency in benchmark manifest')
     contents = contents.replace(old, 'path = ' + json.dumps(str(source)))
     if destination.name == 'baseline':
-        # The shared harness must also compile against revisions that predate
-        # either benchmark-only feature; the baseline never enables them.
-        contents = contents.replace('"monarch-butterfly/force-direct-primes"', '')
-        contents = contents.replace('"monarch-butterfly/experimental-rader"', '')
-        for feature in ('planner-audit-alternative', 'planner-audit-composite',
-                        'planner-audit-bluestein', 'planner-audit-odd', 'planner-audit-radix3-first',
-                        'planner-audit-fused-radix4', 'planner-audit-shared-radix3', 'planner-audit-base12',
-                        'planner-audit-batched', 'simd-audit-avx', 'simd-audit-fma'):
-            contents = contents.replace(f'"monarch-butterfly/{feature}"', '')
+        # Baselines never enable experiments and may predate their Cargo features.
+        for dependency_feature in ('force-direct-primes', 'experimental-rader',
+                                   'planner-audit-shared-radix3', 'planner-audit-base12',
+                                   'planner-audit-batched', 'simd-audit-avx', 'simd-audit-fma'):
+            contents = contents.replace(f'"monarch-butterfly/{dependency_feature}"', '')
     manifest.write_text(contents)
     build_env = env.copy()
     target = shared_target if shared_target is not None else destination / 'target'
