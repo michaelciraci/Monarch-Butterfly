@@ -99,7 +99,7 @@ verifier!(verify_f64, f64, 1e-8);
 
 #[inline(never)]
 #[cfg(not(feature = "planner-audit-verify-only"))]
-fn measure_f32<const N: usize, const INVERSE: bool>(iterations: u64) -> Duration {
+pub(super) fn measure_f32<const N: usize, const INVERSE: bool>(iterations: u64) -> Duration {
     let input: [Complex<f32>; N] =
         std::array::from_fn(|i| Complex::new(i as f32 * 0.1 + 0.25, -(i as f32 * 0.05 + 0.1)));
     let start = Instant::now();
@@ -116,7 +116,7 @@ fn measure_f32<const N: usize, const INVERSE: bool>(iterations: u64) -> Duration
 
 #[inline(never)]
 #[cfg(not(feature = "planner-audit-verify-only"))]
-fn measure_f64<const N: usize, const INVERSE: bool>(iterations: u64) -> Duration {
+pub(super) fn measure_f64<const N: usize, const INVERSE: bool>(iterations: u64) -> Duration {
     let input: [Complex<f64>; N] =
         std::array::from_fn(|i| Complex::new(i as f64 * 0.1 + 0.25, -(i as f64 * 0.05 + 0.1)));
     let start = Instant::now();

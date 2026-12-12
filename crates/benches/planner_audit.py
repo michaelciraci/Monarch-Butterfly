@@ -2,6 +2,7 @@
 """Compare available planner alternatives on one host and a range of FFT sizes."""
 
 import argparse
+from contextlib import redirect_stdout
 import hashlib
 import json
 import os
@@ -42,6 +43,8 @@ def main():
     parser.add_argument('--budget-ms', type=int, default=3)
     parser.add_argument('--single-binary', action='store_true',
                         help='compile up to 20 selected sizes together for each implementation')
+    parser.add_argument('--stability', action='store_true',
+                        help='diagnose timing variability at 8 and 64 after the focused AVX audit')
     parser.add_argument('--verify-only', action='store_true', help='verify all selected variants without timing')
     parser.add_argument('--variant', action='append', help='only measure this named alternative; may be repeated')
     parser.add_argument('--output', type=Path)
@@ -74,6 +77,10 @@ def main():
         'avx_fma': ('simd-audit-fma', sizes),
     }
     requested = set(args.variant or ('rader', 'direct'))
+    if args.stability and (args.verify_only or not args.single_binary or not {8, 64} <= set(sizes)
+                           or not {'batched', 'avx_fma', 'batched_avx_fma'} <= requested):
+        parser.error('--stability needs a timed --single-binary scan including 8 and 64 '
+                     'with batched, avx_fma and batched_avx_fma variants')
     unknown = requested - (set(variants) - {'candidate'})
     if unknown:
         parser.error('unknown variants: ' + ', '.join(sorted(unknown)))
@@ -105,7 +112,7 @@ def main():
                                      include_rustfft=not args.verify_only,
                                      selected_sizes=sizes if args.single_binary else (
                                          selected if args.verify_only else None),
-                                     single_binary=args.single_binary)
+                                     single_binary=args.single_binary, stability=args.stability)
         # Verify every measured implementation and case against RustFFT before timing.
         for low, group in groups.items():
             shard = f'scan_{low:03d}_{low + 19:03d}'
@@ -136,12 +143,22 @@ def main():
                         records.append({'size': size, 'precision': precision, 'direction': direction,
                                         'trial': trial + 1, 'implementation': name,
                                         'ns_per_transform': value})
+        save_results(args, source, sources, sizes, env, variants, records)
+        if args.stability:
+            import stability
+            print('Checking process, stack and buffer variability at 8 and 64', file=sys.stderr, flush=True)
+            with args.output.with_name('stability.txt').open('w') as summary, redirect_stdout(summary):
+                stability.run(binaries, args.output.with_name('stability.csv'), env, args.trials)
+
+
+def save_results(args, source, sources, sizes, env, variants, records):
     metadata = {'machine': platform.machine(), 'platform': platform.platform(),
                 'rustc': command(['rustc', '--version', '--verbose']),
                 'revision': command(['git', 'rev-parse', 'HEAD'], cwd=source),
                 'dirty_checkout': bool(command(['git', 'status', '--porcelain'], cwd=source)),
                 'rustflags': env['RUSTFLAGS'], 'sizes': sizes,
                 'single_binary': args.single_binary,
+                'stability': args.stability,
                 'budget_ms': args.budget_ms, 'rounds': args.rounds, 'trials': args.trials,
                 'correctness_check': 'each measured size/precision/direction against RustFFT on deterministic input',
                 'harness_lock_sha256': hashlib.sha256((HARNESS / 'Cargo.lock').read_bytes()).hexdigest(),

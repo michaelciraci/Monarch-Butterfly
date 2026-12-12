@@ -252,6 +252,43 @@ dispatch is available, select `full_sweep` to measure 1–200 in four jobs
 and include AVX without FMA. The sweep runs three trials of three 3 ms
 rounds. Compare ratios within each job.
 
+### Diagnosing variation at 8 and 64
+
+The focused AVX workflow adds `--stability` to the single-binary audit.
+It runs the same binaries again after saving the ordinary results. Each
+of seven launches per implementation runs once with the normal CPU set
+and once pinned to the first allowed Linux CPU. The order alternates.
+Each layout gets five timed rounds after calibration. CPU IDs are sampled
+at round boundaries, so a thread that migrates and returns may go undetected.
+On macOS the diagnostic skips pinning and reports CPU IDs as -1.
+
+`stability.csv` records individual rounds. `stability.txt` reports
+max/min ratios for four comparisons, where 1 means equal times.
+
+| Column | What varies |
+| --- | --- |
+| Within | Rounds in one process with fixed caller padding |
+| Across | Process medians with fixed caller padding |
+| Frame | Four amounts of caller stack padding in one process, using the ordinary by-value timing loop |
+| Buffer | Borrowed input or output shifted by 0, 16, 32 or 48 bytes from a 64-byte boundary, one at a time |
+
+The stack marker is a local address modulo 4096. Grouping by its low
+six bits can reveal sensitivity to caller layout. Compiler temporaries
+can have different offsets. The borrowed test checks the actual offsets
+of both buffers and verifies its output against a by-value call.
+The last table compares batched AVX+FMA and batched default across
+the four stack layouts and again with both borrowed buffers aligned.
+Compare backends within each calling convention.
+
+To reproduce on an AVX+FMA host, run
+
+```sh
+python3 crates/benches/planner_audit.py --source . --single-binary --stability \
+  --variant avx_fma --variant batched --variant batched_avx_fma \
+  --sizes 8,16,32,64,128 --trials 7 --rounds 3 --budget-ms 8 \
+  --output crates/benches/results/stability/results.json
+```
+
 ## Shared radix-3 kernel experiment
 
 The benchmark-only `planner-audit-shared-radix3` feature reuses the existing
