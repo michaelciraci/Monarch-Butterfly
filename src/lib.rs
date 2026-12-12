@@ -175,6 +175,26 @@ pub trait SimdBackend<T: FftScalar> {
         unsafe { (Self::load(re.as_ptr()), Self::load(im.as_ptr())) }
     }
 
+    /// Multiply four interleaved samples by -i (forward) or i (inverse).
+    #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+    #[inline(always)]
+    fn rotate4<const INVERSE: bool>(row: [Complex<T>; 4]) -> [Complex<T>; 4] {
+        row.map(|x| {
+            if INVERSE {
+                Complex::new(-x.im, x.re)
+            } else {
+                Complex::new(x.im, -x.re)
+            }
+        })
+    }
+
+    /// Transpose four interleaved rows, keeping real and imaginary parts together.
+    #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+    #[inline(always)]
+    fn transpose4(rows: [[Complex<T>; 4]; 4]) -> [[Complex<T>; 4]; 4] {
+        core::array::from_fn(|i| core::array::from_fn(|j| rows[j][i]))
+    }
+
     unsafe fn store(ptr: *mut T, value: Self::Vector);
     fn splat(value: T) -> Self::Vector;
     fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector;
@@ -563,6 +583,41 @@ mod simd_backend {
             }
         }
 
+        #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+        #[inline(always)]
+        fn rotate4<const INVERSE: bool>(row: [super::Complex<f32>; 4]) -> [super::Complex<f32>; 4] {
+            // SAFETY: AVX is enabled. Four repr(C) pairs fill a vector.
+            unsafe {
+                let mask = if INVERSE { [-0.0f32, 0.0] } else { [0.0, -0.0] };
+                let sign: __m256 = core::mem::transmute([mask; 4]);
+                let x: __m256 = core::mem::transmute(row);
+                core::mem::transmute::<_, [super::Complex<f32>; 4]>(_mm256_xor_ps(
+                    _mm256_permute_ps::<0xb1>(x),
+                    sign,
+                ))
+            }
+        }
+
+        #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+        #[inline(always)]
+        fn transpose4(rows: [[super::Complex<f32>; 4]; 4]) -> [[super::Complex<f32>; 4]; 4] {
+            // SAFETY: AVX is enabled for this target. Each repr(C) f32 pair
+            // occupies one 64-bit lane. Only shuffle its bits, never convert.
+            unsafe {
+                let [a, b, c, d]: [__m256d; 4] = core::mem::transmute(rows);
+                let ab_even = _mm256_unpacklo_pd(a, b);
+                let ab_odd = _mm256_unpackhi_pd(a, b);
+                let cd_even = _mm256_unpacklo_pd(c, d);
+                let cd_odd = _mm256_unpackhi_pd(c, d);
+                core::mem::transmute::<[__m256d; 4], [[super::Complex<f32>; 4]; 4]>([
+                    _mm256_permute2f128_pd::<0x20>(ab_even, cd_even),
+                    _mm256_permute2f128_pd::<0x20>(ab_odd, cd_odd),
+                    _mm256_permute2f128_pd::<0x31>(ab_even, cd_even),
+                    _mm256_permute2f128_pd::<0x31>(ab_odd, cd_odd),
+                ])
+            }
+        }
+
         #[inline(always)]
         unsafe fn store(ptr: *mut f32, value: Self::Vector) {
             // SAFETY: AVX is enabled and the caller supplies eight writable lanes.
@@ -633,6 +688,19 @@ mod simd_backend {
                 let lo = _mm256_permute2f128_pd::<0x20>(a, b);
                 let hi = _mm256_permute2f128_pd::<0x31>(a, b);
                 (_mm256_unpacklo_pd(lo, hi), _mm256_unpackhi_pd(lo, hi))
+            }
+        }
+
+        #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+        #[inline(always)]
+        fn rotate4<const INVERSE: bool>(row: [super::Complex<f64>; 4]) -> [super::Complex<f64>; 4] {
+            // SAFETY: AVX is enabled. Four repr(C) pairs fill two vectors.
+            unsafe {
+                let mask = if INVERSE { [-0.0f64, 0.0] } else { [0.0, -0.0] };
+                let sign: __m256d = core::mem::transmute([mask; 2]);
+                let x: [__m256d; 2] = core::mem::transmute(row);
+                let result = x.map(|v| _mm256_xor_pd(_mm256_permute_pd::<0b0101>(v), sign));
+                core::mem::transmute::<_, [super::Complex<f64>; 4]>(result)
             }
         }
 
@@ -2824,6 +2892,12 @@ fn vector_radix3<T: FftScalar, B: SimdBackend<T>, const INVERSE: bool>(
 mod base12;
 #[cfg(any(feature = "planner-audit-base12", feature = "planner-audit-batched"))]
 mod batched;
+
+#[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+mod square;
+#[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+#[doc(hidden)]
+pub use square::audit_square;
 
 /// Benchmark control for the first batch only. The final radix-4 and radix-2
 /// stages use the same backend as the ordinary batched transform.

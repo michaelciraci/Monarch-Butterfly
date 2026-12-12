@@ -26,3 +26,28 @@ fn first_batch_width_preserves_fft64() {
     compare!(f32);
     compare!(f64);
 }
+
+#[cfg(feature = "simd-audit-fma")]
+#[test]
+fn square_matches_rustfft() {
+    macro_rules! check {
+        ($ty:ty, $n:literal, $tol:literal) => {{
+            let mut planner = ReferencePlanner::<$ty>::new();
+            let input: [_; $n] = std::array::from_fn(|i| {
+                Complex::new((i * i % 31) as $ty / 7.0, (i * 11 % 17) as $ty / 5.0)
+            });
+            let mut expected = input;
+            planner.plan_fft_forward($n).process(&mut expected);
+            let forward = audit_square::<_, $n, false>(&input);
+            assert_slice_equal!(forward, expected, $tol);
+            expected = input;
+            planner.plan_fft_inverse($n).process(&mut expected);
+            let inverse = audit_square::<_, $n, true>(&input);
+            assert_slice_equal!(inverse, expected, $tol);
+        }};
+    }
+    check!(f32, 16, 0.0001);
+    check!(f32, 64, 0.0001);
+    check!(f64, 16, 1e-11);
+    check!(f64, 64, 1e-11);
+}

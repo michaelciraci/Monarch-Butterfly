@@ -225,7 +225,8 @@ current default SSE2 backend and RustFFT in both precisions and directions.
 At 8, 32, 64 and 128 it also measures the batched plan with SSE2 and
 AVX+FMA. The `batch+FMA/FMA` column isolates the plan change on AVX+FMA.
 `batch+FMA/batch` compares the two backends on the same batched plan.
-Size 16 remains a control for the ordinary plan.
+Size 16 uses the ordinary plan in the by-value comparison. The matched
+comparison also tests a direct 4×4 kernel at that length.
 The baseline is the parent of the most recent first-parent commit touching
 `src/` or `Cargo.toml`. This keeps a separate workflow commit from changing
 the baseline. Both revisions must support `simd-audit-fma`.
@@ -274,6 +275,18 @@ favors the numerator.
 | `monarch_over_rustfft` | Public Monarch call divided by RustFFT |
 | `wide_over_monarch` | Inlined 64-point batched kernel divided by the public call using the same backend |
 | `narrow_over_wide` | First batch using 128-bit vectors divided by the same kernel using 256-bit vectors on AVX+FMA |
+| `square_over_monarch` | Direct interleaved kernel divided by the public call at 16 or 64 |
+| `square_over_rustfft` | Direct interleaved kernel divided by RustFFT immutable |
+| `square_over_wide`, `square_over_narrow` | Direct 8×8 kernel divided by each inlined 64-point control |
+| `square_wins_vs_rustfft` | Launches where the interleaved kernel beat RustFFT, out of `pairs` |
+
+The batched AVX+FMA build also times `audit_square` in the same process.
+It runs two passes of four-point or eight-point butterflies with twiddle
+multiplication and a transpose between passes. Complex pairs stay
+interleaved. The direct call is forced inline and bypasses public dispatch.
+At 64, use the wide and narrow controls to compare kernels with the same
+inlining policy. At 16, the comparison to the public call includes any
+difference in inlining. The experiment leaves planner selection unchanged.
 
 The two width controls use the same inlined benchmark entry point with
 identical radix-4 and radix-2 finishing stages. They are available only

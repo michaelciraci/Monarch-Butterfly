@@ -17,15 +17,18 @@ for offset in ('16', '32', '48'):
     BUFFERS.extend([('borrowed', '', offset, '0'), ('borrowed', '', '0', offset)])
 
 
-def read_samples(text, pinned, narrow=False, extra=()):
+def read_samples(text, pinned, controls=False, extra=()):
     rows = list(csv.DictReader(io.StringIO(text)))
     expected = set(product(CASES, FRAMES + BUFFERS, range(1, 6)))
     for case in CASES:
-        modes = ['rustfft', 'wide', 'narrow'] if narrow and case[0] == 64 else ['rustfft']
+        modes = ['rustfft', 'square', 'wide', 'narrow'] if controls and case[0] == 64 else ['rustfft']
         for mode in modes:
             expected.update((case, (mode, *layout[1:]), r) for layout in BUFFERS for r in range(1, 6))
     for case in product(extra, ('f32', 'f64'), ('forward', 'inverse')):
-        for mode in ('borrowed', 'rustfft'):
+        modes = ['borrowed', 'rustfft']
+        if controls and case[0] == 16:
+            modes.append('square')
+        for mode in modes:
             expected.update((case, (mode, '', '0', '0'), r) for r in range(1, 6))
     for row in rows:
         case = int(row['size']), row['precision'], row['direction']
@@ -102,6 +105,9 @@ def matched(rows, output):
               'output_mod64', 'pairs', 'monarch_ns', 'rustfft_ns', 'monarch_over_rustfft',
               'monarch_wins', 'wide_over_monarch', 'narrow_over_wide', 'narrow_wins',
               'wide_ns', 'narrow_ns', 'wide_over_rustfft', 'narrow_over_rustfft']
+    fields += ['square_ns', 'square_over_monarch', 'square_over_rustfft',
+               'square_over_wide', 'square_over_narrow', 'square_wins_vs_rustfft']
+    squares = []
     with output.open('w', newline='') as f:
         writer = csv.writer(f)
         writer.writerow(fields)
@@ -121,13 +127,31 @@ def matched(rows, output):
                                 median(t['wide'] for t in trials), median(t['narrow'] for t in trials),
                                 median(t['wide'] / t['rustfft'] for t in trials),
                                 median(t['narrow'] / t['rustfft'] for t in trials)]
+                square = [''] * 6
+                if 'square' in trials[0]:
+                    ns = median(t['square'] for t in trials)
+                    comparisons = [median(t['square'] / t[mode] for t in trials)
+                                   if mode in trials[0] else ''
+                                   for mode in ('borrowed', 'rustfft', 'wide', 'narrow')]
+                    wins = sum(t['square'] < t['rustfft'] for t in trials)
+                    square = [ns, *comparisons, wins]
+                    if case[-1] == displayed and a == b == 0:
+                        squares.append((case, ns, m, r, comparisons, wins, len(trials)))
                 writer.writerow([*case, a, b, len(trials), m, r, median(ratios),
-                                 sum(x < 1 for x in ratios), *controls])
+                                 sum(x < 1 for x in ratios), *controls, *square])
                 name, size, precision, direction, affinity = case
                 if affinity == displayed and a == b == 0:
                     control = f'{wide:7.3f} {narrow:11.3f}' if 'wide' in trials[0] else '      -           -'
                     print(f'{name:16} {size:4} {precision:4} {direction:9} {m:8.2f} {r:7.2f} '
                           f'{median(ratios):10.3f} {control}')
+
+    if squares:
+        print('\nInterleaved square FFTs, aligned buffers. Ratios are square time divided by each control.')
+        print('size type direction  square  public RustFFT  /public /RustFFT  /wide /narrow  wins vs RustFFT')
+        for (_, size, precision, direction, _), ns, m, r, ratios, wins, total in squares:
+            values = ' '.join(f'{v:7.3f}' if v != '' else '      -' for v in ratios)
+            print(f'{size:4} {precision:4} {direction:9} {ns:7.2f} {m:7.2f} {r:7.2f} '
+                  f'{values}  {wins}/{total}')
 
 
 def sweep(binaries, output, env, cpu):

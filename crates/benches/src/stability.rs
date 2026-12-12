@@ -129,15 +129,15 @@ fn offsets<T: FftRoots<N> + FftRoots<64> + rustfft::FftNum, const N: usize, cons
         assert_eq!(input.as_ptr().addr() % 64, a);
         assert_eq!(output.as_ptr().addr() % 64, b);
 
-        let mut order = ["borrowed", "rustfft", "wide", "narrow"];
-        let variants = if N == 64
-            && cfg!(all(
-                feature = "planner-audit-batched",
-                feature = "simd-audit-fma"
-            )) {
-            4
-        } else {
-            2
+        let mut order = ["borrowed", "rustfft", "square", "wide", "narrow"];
+        let controls = cfg!(all(
+            feature = "planner-audit-batched",
+            feature = "simd-audit-fma"
+        ));
+        let variants = match N {
+            16 if controls => 3,
+            64 if controls => 5,
+            _ => 2,
         };
         if launch % 2 == 1 {
             order[..variants].reverse();
@@ -159,6 +159,12 @@ fn offsets<T: FftRoots<N> + FftRoots<64> + rustfft::FftNum, const N: usize, cons
                 "rustfft" => sample(&tag, |n| {
                     borrowed(input, output, n, |x, y| {
                         plan.process_immutable_with_scratch(x, y, &mut scratch);
+                    })
+                }),
+                #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+                "square" => sample(&tag, |n| {
+                    borrowed(input, output, n, |x, y| {
+                        *y = monarch_butterfly::audit_square::<T, N, INVERSE>(x);
                     })
                 }),
                 #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
