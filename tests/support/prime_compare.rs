@@ -43,13 +43,15 @@ macro_rules! compare_against_rustfft {
             let mut buf: Vec<_> = (0..$n)
                 .map(|i| Complex::<f64>::new(i as f64 + 7.0, (i * i % 31) as f64))
                 .collect();
-            let monarch = fft::<$n, _, _>(&buf);
+            let mut monarch = [Complex::default(); $n];
+            fft::<$n, _>(&buf, &mut monarch);
             plan.process(&mut buf);
             assert_slice_equal!(monarch, buf);
 
             let mut p = ReferencePlanner::new();
             let plan = p.plan_fft_inverse($n);
-            let monarch = ifft::<$n, _, _>(&buf)
+            ifft::<$n, _>(&buf, &mut monarch);
+            let monarch = monarch
                 .map(|value| Complex::new(value.re / $n as f64, value.im / $n as f64));
             plan.process(&mut buf);
             for value in &mut buf {
@@ -62,7 +64,8 @@ macro_rules! compare_against_rustfft {
             let mut spectrum: Vec<_> = (0..$n)
                 .map(|i| Complex::<f64>::new(i as f64, (i * i % 23) as f64))
                 .collect();
-            let inverse = ifft::<$n, _, _>(&spectrum);
+            let mut inverse = [Complex::default(); $n];
+            ifft::<$n, _>(&spectrum, &mut inverse);
             plan.process(&mut spectrum);
             assert_slice_equal!(inverse, spectrum);
 
@@ -71,13 +74,15 @@ macro_rules! compare_against_rustfft {
             let mut buf: Vec<_> = (0..$n)
                 .map(|i| Complex::<f32>::new(i as f32 + 7.0, (i * i % 31) as f32))
                 .collect();
-            let monarch = fft::<$n, _, _>(&buf);
+            let mut monarch = [Complex::default(); $n];
+            fft::<$n, _>(&buf, &mut monarch);
             plan.process(&mut buf);
             assert_slice_equal!(monarch, buf, 0.001);
 
             let mut p = ReferencePlanner::new();
             let plan = p.plan_fft_inverse($n);
-            let monarch = ifft::<$n, _, _>(&buf)
+            ifft::<$n, _>(&buf, &mut monarch);
+            let monarch = monarch
                 .map(|value| Complex::new(value.re / $n as f32, value.im / $n as f32));
             plan.process(&mut buf);
             for value in &mut buf {

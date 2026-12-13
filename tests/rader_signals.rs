@@ -24,11 +24,12 @@ macro_rules! check_signals {
                             }
                         })
                         .collect();
-                    let actual = if inverse {
-                        ifft::<$n, _, _>(&input)
+                    let mut actual = [Complex::default(); $n];
+                    if inverse {
+                        ifft::<$n, _>(&input, &mut actual);
                     } else {
-                        fft::<$n, _, _>(&input)
-                    };
+                        fft::<$n, _>(&input, &mut actual);
+                    }
                     let mut expected = input;
                     let mut planner = rustfft::FftPlanner::<$scalar>::new();
                     let plan = if inverse {

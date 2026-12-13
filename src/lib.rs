@@ -1,3 +1,5 @@
+#![cfg_attr(not(feature = "std"), no_std)]
+
 use core::mem::MaybeUninit;
 use num_complex::Complex;
 use num_traits::{Float, FloatConst};
@@ -8,82 +10,49 @@ const MAX_FACTORS: usize = 8;
 const MAX_SIMD_LANES: usize = 16;
 const MAX_CONV_LEN: usize = 512;
 
-/// Returns the forward FFT of exactly `N` samples, where `1 <= N <= 200`.
+/// Writes the forward FFT of `input` into `output`, leaving `input` unchanged.
+///
+/// `N` must be between 1 and 200 inclusive. Every output sample is overwritten.
 ///
 /// # Panics
-/// Panics if `N` is outside the supported range or the input length is not `N`.
-#[cfg_attr(feature = "planner-audit-interleaved", inline(always))]
-pub fn fft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> [Complex<T>; N] {
-    const {
-        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
-    }
-    transform::<N, false, T>(input.as_ref())
+/// Panics if either slice has a length other than `N`.
+#[inline(always)]
+pub fn fft<const N: usize, T: FftRoots<N>>(input: &[Complex<T>], output: &mut [Complex<T>]) {
+    transform::<N, false, T>(input, output)
 }
 
-/// Returns the unnormalized inverse FFT of exactly `N` samples, where `1 <= N <= 200`.
+/// Writes the unnormalized inverse FFT of `input` into `output`.
+///
+/// `N` must be between 1 and 200 inclusive. A forward transform followed by
+/// this inverse scales each input sample by `N`.
 ///
 /// # Panics
-/// Panics if `N` is outside the supported range or the input length is not `N`.
-#[cfg_attr(feature = "planner-audit-interleaved", inline(always))]
-pub fn ifft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> [Complex<T>; N] {
-    const {
-        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
-    }
-    transform::<N, true, T>(input.as_ref())
+/// Panics if either slice has a length other than `N`.
+#[inline(always)]
+pub fn ifft<const N: usize, T: FftRoots<N>>(input: &[Complex<T>], output: &mut [Complex<T>]) {
+    transform::<N, true, T>(input, output)
 }
 
 #[inline(always)]
 fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     input: &[Complex<T>],
-) -> [Complex<T>; N] {
+    output: &mut [Complex<T>],
+) {
     const {
         assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
     }
-    assert_eq!(input.len(), N, "input length must match FFT size");
+    let input: &[_; N] = input.try_into().expect("input length must match FFT size");
+    let output: &mut [_; N] = output
+        .try_into()
+        .expect("output length must match FFT size");
+
+    // Keep interleaved passes inlined through the caller's final stores.
     #[cfg(feature = "planner-audit-interleaved")]
-    if const { !interleaved::supports(N) } {
-        return fallback::<N, INVERSE, T>(input.try_into().unwrap());
+    if const { interleaved::supports(N) } {
+        *output = interleaved::apply::<T, N, INVERSE>(input);
+        return;
     }
-    apply_plan::<N, INVERSE, T>(input)
-}
-
-// Borrow across this boundary. Moving an owned array into a second
-// by-value function can copy the entire input again after inlining.
-#[cfg(feature = "planner-audit-interleaved")]
-fn fallback<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
-    input: &[Complex<T>; N],
-) -> [Complex<T>; N] {
-    apply_plan::<N, INVERSE, T>(input)
-}
-
-#[inline(always)]
-fn apply_plan<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
-    input: &[Complex<T>],
-) -> [Complex<T>; N] {
-    // These first stages consume the original interleaved samples. Keep the
-    // ordinary plans' input conversion and inlining decisions unchanged.
-    #[cfg(any(
-        feature = "planner-audit-batched",
-        feature = "planner-audit-base12",
-        feature = "planner-audit-interleaved"
-    ))]
-    match const { FftPlan::<N, INVERSE>::algorithm::<T>() } {
-        #[cfg(feature = "planner-audit-interleaved")]
-        Algorithm::Interleaved => {
-            return interleaved::apply::<T, N, INVERSE>(input.try_into().unwrap())
-        }
-        #[cfg(feature = "planner-audit-batched")]
-        Algorithm::Batched => {
-            return batched::apply_complex::<T, N, INVERSE>(input.try_into().unwrap())
-        }
-        #[cfg(feature = "planner-audit-base12")]
-        Algorithm::Base12 => {
-            return base12::apply_complex::<T, N, INVERSE>(input.try_into().unwrap())
-        }
-        _ => {}
-    }
-    let array = core::array::from_fn(|i| input[i]);
-    FftPlan::<N, INVERSE>::apply_complex(array)
+    FftPlan::<N, INVERSE>::apply_complex(input, output)
 }
 
 /// Scalar operations required by the fixed-size FFT kernels.
@@ -1079,9 +1048,7 @@ impl<const N: usize, const INVERSE: bool> Bluestein<N, INVERSE> {
             }
             j ^= bit;
             if i < j {
-                let temp = values[i];
-                values[i] = values[j];
-                values[j] = temp;
+                values.swap(i, j);
             }
             i += 1;
         }
@@ -1358,7 +1325,7 @@ impl<T: Copy, const N: usize> CooleyBuffer<T, N> {
 
 impl<T: Float + Copy, const N: usize> Split<T, N> {
     #[inline(always)]
-    fn from_complex(input: [Complex<T>; N]) -> Self {
+    fn from_complex(input: &[Complex<T>; N]) -> Self {
         let mut re = [T::zero(); N];
         let mut im = [T::zero(); N];
         let mut i = 0;
@@ -1371,14 +1338,12 @@ impl<T: Float + Copy, const N: usize> Split<T, N> {
     }
 
     #[inline(always)]
-    fn into_complex(self) -> [Complex<T>; N] {
-        let mut out = [Complex::new(T::zero(), T::zero()); N];
+    fn write_complex(self, out: &mut [Complex<T>; N]) {
         let mut i = 0;
         while i < N {
             out[i] = Complex::new(self.re[i], self.im[i]);
             i += 1;
         }
-        out
     }
 }
 
@@ -1415,7 +1380,7 @@ const fn has_radix9_square(n: usize) -> bool {
 }
 
 const fn has_radix3_power_of_two(n: usize) -> bool {
-    if n < 6 || n % 3 != 0 {
+    if n < 6 || !n.is_multiple_of(3) {
         return false;
     }
     let m = n / 3;
@@ -1655,9 +1620,9 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     fn apply<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
         match const { Self::algorithm::<T>() } {
             #[cfg(feature = "planner-audit-base12")]
-            Algorithm::Base12 => unreachable!("base12 input handled by transform"),
+            Algorithm::Base12 => unreachable!("base12 input handled by apply_complex"),
             #[cfg(feature = "planner-audit-batched")]
-            Algorithm::Batched => unreachable!("batched input handled by transform"),
+            Algorithm::Batched => unreachable!("batched input handled by apply_complex"),
             #[cfg(feature = "planner-audit-interleaved")]
             Algorithm::Interleaved => unreachable!("interleaved input handled by transform"),
             Algorithm::Identity => input,
@@ -1672,17 +1637,20 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         }
     }
 
-    #[inline(always)]
-    fn apply_complex<T: FftRoots<N>>(input: [Complex<T>; N]) -> [Complex<T>; N] {
+    fn apply_complex<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         match const { Self::algorithm::<T>() } {
+            #[cfg(feature = "planner-audit-batched")]
+            Algorithm::Batched => *output = batched::apply_complex::<T, N, INVERSE>(input),
+            #[cfg(feature = "planner-audit-base12")]
+            Algorithm::Base12 => *output = base12::apply_complex::<T, N, INVERSE>(input),
             Algorithm::OddButterfly if N > 15 => {
                 PrimeButterfly::<T, N, INVERSE, MAX_FACTORS>::split(Split::from_complex(input))
-                    .into_complex()
+                    .write_complex(output)
             }
             Algorithm::OddButterfly if N / 2 > 2 => {
-                OddButterfly::<N>::split_complex::<INVERSE, T>(input)
+                OddButterfly::<N>::split_complex::<INVERSE, T>(input, output)
             }
-            _ => Self::apply(Split::from_complex(input)).into_complex(),
+            _ => Self::apply(Split::from_complex(input)).write_complex(output),
         }
     }
 }
@@ -2523,7 +2491,10 @@ impl<const N: usize> OddButterfly<N> {
     };
 
     #[inline(always)]
-    fn split_complex<const INVERSE: bool, T: FftScalar>(input: [Complex<T>; N]) -> [Complex<T>; N] {
+    fn split_complex<const INVERSE: bool, T: FftScalar>(
+        input: &[Complex<T>; N],
+        output: &mut [Complex<T>; N],
+    ) {
         let zero = T::zero();
         let half = N / 2;
         let mut dc = input[0];
@@ -2535,7 +2506,6 @@ impl<const N: usize> OddButterfly<N> {
             r += 1;
         }
 
-        let mut output = [Complex::new(zero, zero); N];
         output[0] = dc;
         let mut k = 0;
         while k < half {
@@ -2568,7 +2538,6 @@ impl<const N: usize> OddButterfly<N> {
             output[N - 1 - k] = Complex::new(even_re - odd_out_re, even_im - odd_out_im);
             k += 1;
         }
-        output
     }
 
     #[inline(always)]
@@ -4533,18 +4502,18 @@ fn rotate_odd<const INVERSE: bool, T: Float>(raw_odd: Complex<T>) -> Complex<T> 
 }
 
 const fn smallest_factor(n: usize) -> usize {
-    if n % 2 == 0 {
+    if n.is_multiple_of(2) {
         return 2;
     }
-    if n % 3 == 0 {
+    if n.is_multiple_of(3) {
         return 3;
     }
-    if n % 5 == 0 {
+    if n.is_multiple_of(5) {
         return 5;
     }
     let mut d = 7;
     while d * d <= n {
-        if n % d == 0 {
+        if n.is_multiple_of(d) {
             return d;
         }
         d += 2;

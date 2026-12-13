@@ -87,14 +87,15 @@ Manual runs can supply other sizes or ranges, such as `31,53-61,199`.
 The comparison uses the candidate's benchmark harness and pinned benchmark
 `Cargo.lock` for both Monarch revisions, building different revisions in
 separate directories with `-C target-cpu=native`. When both checkouts are the
-same clean revision, the default-planner binary is reused. Both revisions must
-expose the current `fft` and `ifft` API and compile on the selected runner.
+same clean revision, the default-planner binary is reused. For revisions with the
+old `AsRef` API, the temporary build uses `legacy_scan_api.rs` to call
+the array-returning functions. Both builds use the same timing loops.
 RustFFT uses its own runtime planner and may use instruction sets beyond
 Monarch's SSE2 backend on x86. The RustFFT timing includes copying the
-input into an in-place buffer and reuses its plan and scratch space; Monarch
-receives its input by value. Read the ratios as results for these measurement
-conditions, not as a universal speed ranking. CPU metadata, compiler version,
-flags, revision IDs and benchmark settings accompany the trial medians. A
+input into an in-place buffer and reuses its plan and scratch space. The
+historical Monarch scan consumes its input and output arrays by value. These
+ratios apply to this workload. CPU metadata, compiler version, flags,
+revision IDs and benchmark settings accompany the trial medians. A
 `candidate/baseline` ratio below 1 means the candidate was faster; likewise,
 `candidate/rustfft` below 1 means Monarch was faster than RustFFT on that runner.
 `direct/candidate` compares the feature-enabled direct planner with the
@@ -176,8 +177,11 @@ lengths only and leave the full results unchanged.
 Each backend has 800 comparisons against RustFFT's automatic planner, covering
 lengths 1–200, f32 and f64, forward and inverse. Each case uses the median of
 three within-trial Monarch/RustFFT time ratios. Ratios below one count as
-Monarch wins and exact ties count separately. These timings include passing
-Monarch an array by value and copying RustFFT's input before its in-place FFT.
+Monarch wins and exact ties count separately. The scan keeps the historical
+by-value workload by passing the input and result arrays through `black_box`.
+The benchmark adapter creates an output array inside each iteration and
+calls Monarch with borrowed slices. RustFFT copies the input before its
+in-place FFT.
 Use the [matched buffers comparison](#comparing-identical-input-and-output-buffers)
 for immutable input.
 
@@ -342,8 +346,8 @@ the baseline. Both revisions must support `simd-audit-fma`.
 
 All builds use the current benchmark harness and `-C target-cpu=native`.
 Each Monarch build is checked against RustFFT before timing. The historical
-comparison in `results.json` and `families.csv` passes Monarch an array by
-value and copies input to RustFFT's in-place buffer. Seven trials rotate
+comparison in `results.json` and `families.csv` uses the by-value benchmark
+adapter for Monarch and copies input to RustFFT's in-place buffer. Seven trials rotate
 the execution order with three 8 ms rounds per case. A value of 0.90 in
 `fma_over_previous_fma` means the new build took 10% less time. The JSON
 includes both revisions, the CPU, compiler and individual trial results.
@@ -371,8 +375,8 @@ rounds. Compare ratios within each job.
 
 Use `matched.csv` for the focused comparison against RustFFT. Each pair
 uses the same immutable input and separate output arrays in one process.
-Both calls use the same optimizer barriers. Monarch returns an array that
-is assigned to the output. RustFFT uses `process_immutable_with_scratch`.
+Both calls use the same optimizer barriers. Monarch writes into the supplied
+output slice. RustFFT uses `process_immutable_with_scratch`.
 Planning, scratch allocation, initialization and correctness checks happen
 outside the timing loop. Each output is checked against RustFFT in place.
 The original by-value results remain available separately.

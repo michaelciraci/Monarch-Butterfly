@@ -21,11 +21,12 @@ macro_rules! compare_against_rustfft {
                         })
                         .collect();
                     for inverse in [false, true] {
-                        let actual = if inverse {
-                            ifft::<$n, _, _>(&input)
+                        let mut actual = [Complex::default(); $n];
+                        if inverse {
+                            ifft::<$n, _>(&input, &mut actual);
                         } else {
-                            fft::<$n, _, _>(&input)
-                        };
+                            fft::<$n, _>(&input, &mut actual);
+                        }
                         let mut expected = input.clone();
                         let direction = if inverse {
                             FftDirection::Inverse

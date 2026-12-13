@@ -1,4 +1,5 @@
-use monarch_butterfly::{fft, ifft};
+#[path = "scan_api.rs"]
+pub mod api;
 use num_complex::Complex;
 #[cfg(not(feature = "planner-audit-verify-only"))]
 use std::hint::black_box;
@@ -75,7 +76,7 @@ macro_rules! verifier {
             let input: [Complex<$scalar>; N] = std::array::from_fn(|i| {
                 Complex::new((i * 17 % 97) as $scalar / 37.0, (i * i % 89) as $scalar / 31.0)
             });
-            let actual = if INVERSE { ifft::<N, _, _>(input) } else { fft::<N, _, _>(input) };
+            let actual = api::by_value::<N, INVERSE, _>(input);
             let mut expected = input.to_vec();
             let mut planner = rustfft::FftPlanner::<$scalar>::new();
             let fft = if INVERSE { planner.plan_fft_inverse(N) } else { planner.plan_fft_forward(N) };
@@ -104,11 +105,7 @@ pub(super) fn measure_f32<const N: usize, const INVERSE: bool>(iterations: u64) 
         std::array::from_fn(|i| Complex::new(i as f32 * 0.1 + 0.25, -(i as f32 * 0.05 + 0.1)));
     let start = Instant::now();
     for _ in 0..iterations {
-        let output = if INVERSE {
-            ifft::<N, _, _>(black_box(input))
-        } else {
-            fft::<N, _, _>(black_box(input))
-        };
+        let output = api::by_value::<N, INVERSE, _>(black_box(input));
         black_box(output);
     }
     start.elapsed()
@@ -121,11 +118,7 @@ pub(super) fn measure_f64<const N: usize, const INVERSE: bool>(iterations: u64) 
         std::array::from_fn(|i| Complex::new(i as f64 * 0.1 + 0.25, -(i as f64 * 0.05 + 0.1)));
     let start = Instant::now();
     for _ in 0..iterations {
-        let output = if INVERSE {
-            ifft::<N, _, _>(black_box(input))
-        } else {
-            fft::<N, _, _>(black_box(input))
-        };
+        let output = api::by_value::<N, INVERSE, _>(black_box(input));
         black_box(output);
     }
     start.elapsed()

@@ -1,5 +1,6 @@
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use monarch_butterfly::fft;
+#[path = "../src/scan_api.rs"]
+mod api;
 use num_complex::Complex;
 use num_traits::{Float, NumCast};
 use rustfft::FftPlanner;
@@ -36,7 +37,7 @@ fn bench_size<const N: usize>(c: &mut Criterion) {
         let input: [Complex<f32>; N] = sample_input();
         c.bench_function(&format!("monarch-f32-{N}"), |b| {
             b.iter(|| {
-                black_box(fft::<N, _, _>(black_box(input)));
+                black_box(api::by_value::<N, false, _>(black_box(input)));
             })
         });
     }
@@ -62,7 +63,7 @@ fn bench_size<const N: usize>(c: &mut Criterion) {
         let input: [Complex<f64>; N] = sample_input();
         c.bench_function(&format!("monarch-f64-{N}"), |b| {
             b.iter(|| {
-                black_box(fft::<N, _, _>(black_box(input)));
+                black_box(api::by_value::<N, false, _>(black_box(input)));
             })
         });
     }

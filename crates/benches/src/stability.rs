@@ -4,7 +4,7 @@
 mod scan;
 pub use scan::cases;
 
-use monarch_butterfly::{FftRoots, fft, ifft};
+use monarch_butterfly::FftRoots;
 use num_complex::Complex;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -140,13 +140,7 @@ fn offsets<T: FftRoots<N> + rustfft::FftNum, const N: usize, const INVERSE: bool
             output.fill(zero);
             match mode {
                 "borrowed" => sample(&tag, |n| {
-                    borrowed(input, output, n, |x, y| {
-                        *y = if INVERSE {
-                            ifft::<N, _, _>(x)
-                        } else {
-                            fft::<N, _, _>(x)
-                        };
-                    })
+                    borrowed(input, output, n, scan::api::borrowed::<N, INVERSE, T>)
                 }),
                 "rustfft" => sample(&tag, |n| {
                     borrowed(input, output, n, |x, y| {

@@ -30,6 +30,10 @@ def prepare(root, source, destination, env, shards, feature=None, shared_target=
             include_rustfft=True, selected_sizes=None, single_binary=False, stability=False):
     # Use exactly the same harness and dependencies for both source revisions.
     shutil.copytree(root, destination, ignore=shutil.ignore_patterns('target', 'results', '__pycache__'))
+    # The AVX job also builds the parent of the most recent library change.
+    # Only swap the call adapter so both revisions keep the same timing loop.
+    if 'A: AsRef<[Complex<T>]>' in (source / 'src/lib.rs').read_text():
+        shutil.copyfile(root / 'src/legacy_scan_api.rs', destination / 'src/scan_api.rs')
     if selected_sizes is not None:
         # Focused audits compile the same size list for every variant. Normal
         # timed scans retain the standard shards for historical comparisons.

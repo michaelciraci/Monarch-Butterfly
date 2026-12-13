@@ -32,13 +32,12 @@ fn run<const N: usize, T: FftNum + monarch_butterfly::FftRoots<N>>(
     reference.process_with_scratch(&mut expected, &mut reference_scratch);
     let mut buffer = input;
     let mut scratch = vec![Complex::new(T::zero(), T::zero()); fft.get_inplace_scratch_len()];
-    let actual = if engine == "monarch" {
-        monarch_butterfly::fft::<N, _, _>(&input)
+    if engine == "monarch" {
+        monarch_butterfly::fft::<N, _>(&input, &mut buffer);
     } else {
         fft.process_with_scratch(&mut buffer, &mut scratch);
-        buffer
-    };
-    for (i, (a, b)) in actual.iter().zip(expected.iter()).enumerate() {
+    }
+    for (i, (a, b)) in buffer.iter().zip(expected.iter()).enumerate() {
         let error = (*a - *b).norm().to_f64().unwrap();
         let scale = b.norm().to_f64().unwrap().max(1.0);
         assert!(
@@ -51,7 +50,8 @@ fn run<const N: usize, T: FftNum + monarch_butterfly::FftRoots<N>>(
     if engine == "monarch" {
         while start.elapsed() < duration {
             for _ in 0..BATCH {
-                black_box(monarch_butterfly::fft::<N, _, _>(black_box(&input)));
+                monarch_butterfly::fft::<N, _>(black_box(&input), black_box(&mut buffer));
+                black_box(&buffer);
             }
             iterations += BATCH;
         }

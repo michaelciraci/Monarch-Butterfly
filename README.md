@@ -17,16 +17,20 @@ It is an example implementation, not a performance-optimized release.
 
 ## Usage
 
-The top-level functions `fft` and `ifft` accept an array, slice, or vector
-of exactly `N` samples and return an array of length `N`.
+`fft` and `ifft` borrow the input and overwrite a separate output buffer.
+Both slices must contain exactly `N` complex samples. Arrays and vectors
+can be passed by reference. Use the same buffers across repeated calls.
 
-```
+```rust
 use monarch_butterfly::{fft, ifft};
 use num_complex::Complex;
 
 let input: Vec<_> = (0..8).map(|i| Complex::new(i as f32, 0.0)).collect();
-let spectrum = fft::<8, _, _>(input);
-let scaled_input = ifft::<8, _, _>(spectrum);
+let mut spectrum = [Complex::ZERO; 8];
+let mut scaled_input = [Complex::ZERO; 8];
+
+fft::<8, _>(&input, &mut spectrum);
+ifft::<8, _>(&spectrum, &mut scaled_input);
 ```
 
 The inverse is unnormalized. Applying `ifft` to the result of `fft` scales

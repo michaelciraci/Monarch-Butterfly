@@ -8,6 +8,7 @@ on:
       - '.github/workflows/backend-audit.yml'
       - 'crates/benches/analyze_families.py'
       - 'crates/benches/scorecard.py'
+      - 'crates/benches/src/scan_api.rs'
 
 permissions:
   contents: read

@@ -10,7 +10,10 @@ macro_rules! round_trip {
             let input32: [Complex<f32>; $n] = core::array::from_fn(|i| {
                 Complex::new((i % 13) as f32 / 13.0, (i % 7) as f32 / 7.0)
             });
-            let result32 = ifft::<$n, _, _>(fft::<$n, _, _>(input32));
+            let mut spectrum = [Complex::default(); $n];
+            let mut result32 = [Complex::default(); $n];
+            fft::<$n, _>(&input32, &mut spectrum);
+            ifft::<$n, _>(&spectrum, &mut result32);
             for (result, input) in result32.iter().zip(input32) {
                 let error = (*result / $n as f32 - input).norm();
                 assert!(error < 1e-4, "size {} f32 error {}", $n, error);
@@ -19,7 +22,10 @@ macro_rules! round_trip {
             let input64: [Complex<f64>; $n] = core::array::from_fn(|i| {
                 Complex::new((i % 13) as f64 / 13.0, (i % 7) as f64 / 7.0)
             });
-            let result64 = ifft::<$n, _, _>(fft::<$n, _, _>(input64));
+            let mut spectrum = [Complex::default(); $n];
+            let mut result64 = [Complex::default(); $n];
+            fft::<$n, _>(&input64, &mut spectrum);
+            ifft::<$n, _>(&spectrum, &mut result64);
             for (result, input) in result64.iter().zip(input64) {
                 let error = (*result / $n as f64 - input).norm();
                 assert!(error < 1e-10, "size {} f64 error {}", $n, error);

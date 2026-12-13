@@ -62,12 +62,13 @@ fn interleaved_array_and_slice_inputs_match_rustfft() {
                 });
                 let mut expected = input;
                 planner.plan_fft_forward($n).process(&mut expected);
-                let forward = fft::<$n, _, _>(input);
-                assert_slice_equal!(forward, expected, $tol);
+                let mut output = [Complex::default(); $n];
+                fft::<$n, _>(&input, &mut output);
+                assert_slice_equal!(output, expected, $tol);
                 expected = input;
                 planner.plan_fft_inverse($n).process(&mut expected);
-                let inverse = ifft::<$n, _, _>(input.as_slice());
-                assert_slice_equal!(inverse, expected, $tol);
+                ifft::<$n, _>(input.as_slice(), output.as_mut_slice());
+                assert_slice_equal!(output, expected, $tol);
             }
             check_case();
         }};

@@ -67,7 +67,7 @@ def report(scores, revision, output):
             writer.writerow([revision, label, len(cases), wins, losses, ties, rate])
             print(f'| {label} | {wins} | {losses} | {ties} | {rate:.2%} |')
     print('\nEach row covers 200 lengths × two precisions × two directions. '
-          'Lower median paired time wins. Monarch takes an array by value. '
+          'Lower median paired time wins. The Monarch benchmark consumes input and output arrays by value. '
           'RustFFT uses automatic planning and a timed input copy before the in-place FFT.')
 
 
