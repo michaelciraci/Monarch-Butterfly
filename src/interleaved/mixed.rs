@@ -4,8 +4,18 @@ use super::{
 };
 use core::array::from_fn;
 
+const fn radix(n: usize) -> Option<usize> {
+    match n {
+        24 | 36 => Some(6),
+        40 | 60 | 80 | 120 | 160 => Some(10),
+        44 | 88 | 132 | 176 => Some(11),
+        48 | 72 | 96 | 144 | 192 => Some(12),
+        _ => None,
+    }
+}
+
 pub(super) const fn supports(n: usize) -> bool {
-    matches!(n, 24 | 36 | 44 | 48 | 72 | 88 | 96 | 132 | 144 | 176 | 192)
+    radix(n).is_some()
 }
 
 #[inline(always)]
@@ -86,6 +96,53 @@ fn twelve<T: FftScalar, const INVERSE: bool>(at: impl Fn(usize) -> Row<T>) -> [R
     ]
 }
 
+#[inline(always)]
+fn five<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    [a, b, c, d, e]: [Row<T>; 5],
+) -> [Row<T>; 5] {
+    let w1 = scalar_twiddle::<N, true, T>(N / 5);
+    let w2 = scalar_twiddle::<N, true, T>(2 * (N / 5));
+    let (s1, s2) = (b.add(e), c.add(d));
+    let (d1, d2) = (b.sub(e), c.sub(d));
+    // Bins k and 5-k share the cosine sum and have opposite sine terms.
+    let cosine = |p, q| {
+        Row::combine([a, s1, s2], |[x, y, z]| {
+            let t = T::Simd::mul_add(y, T::Simd::splat(p), x);
+            T::Simd::mul_add(z, T::Simd::splat(q), t)
+        })
+    };
+    let sine = |p, q| {
+        Row::combine([d1, d2], |[y, z]| {
+            let t = T::Simd::mul(y, T::Simd::splat(p));
+            T::Simd::mul_add(z, T::Simd::splat(q), t)
+        })
+        .turn::<INVERSE>()
+    };
+    let (c1, c2) = (cosine(w1.re, w2.re), cosine(w2.re, w1.re));
+    let (s1_rot, s2_rot) = (sine(w1.im, w2.im), sine(w2.im, -w1.im));
+    [
+        a.add(s1).add(s2),
+        c1.add(s1_rot),
+        c2.add(s2_rot),
+        c2.sub(s2_rot),
+        c1.sub(s1_rot),
+    ]
+}
+
+// Good-Thomas with n = 5a + 2b (mod 10). Bin k uses (k mod 2, k mod 5).
+#[inline(always)]
+fn ten<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    at: impl Fn(usize) -> Row<T>,
+) -> [Row<T>; 10] {
+    let [a, b, c, d, e] = [at(0), at(2), at(4), at(6), at(8)];
+    let [f, g, h, i, j] = [at(5), at(7), at(9), at(1), at(3)];
+    let even = five::<_, N, INVERSE>([a.add(f), b.add(g), c.add(h), d.add(i), e.add(j)]);
+    let odd = five::<_, N, INVERSE>([a.sub(f), b.sub(g), c.sub(h), d.sub(i), e.sub(j)]);
+    [
+        even[0], odd[1], even[2], odd[3], even[4], odd[0], even[1], odd[2], even[3], odd[4],
+    ]
+}
+
 // Each pair of bins k and 11-k shares the cosine sum. Only the sign of
 // the rotated sine sum changes. Keep the four columns in complex pairs.
 #[inline(always)]
@@ -145,14 +202,19 @@ fn eleven<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     [y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y0]
 }
 
-#[inline(always)]
+// Keep each set of columns in its own frame in unoptimized builds.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     width: usize,
     start: usize,
 ) -> [[Row<T>; 4]; 3] {
     let at = |i: usize| load(input, i * width + start);
-    let [a, b, c, d, e, f, g, h, i, j, k, l] = if N == 11 * width {
+    let [a, b, c, d, e, f, g, h, i, j, k, l] = if N == 10 * width {
+        let [a, b, c, d, e, f, g, h, i, j] = ten::<_, N, INVERSE>(at);
+        [a, b, c, d, e, f, g, h, i, j, a, b]
+    } else if N == 11 * width {
         eleven::<_, N, INVERSE>(at)
     } else {
         twelve::<_, INVERSE>(at)
@@ -180,7 +242,7 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         );
     }
 
-    let width = if N.is_multiple_of(11) { N / 11 } else { N / 12 };
+    let width = N / radix(N).unwrap();
     let left = columns::<_, N, INVERSE>(input, width, 0);
     if width == 4 {
         // Array::map outlines each f64 butterfly and spills the tiles on ARM.
@@ -225,13 +287,28 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     let [c, d] = sixteen::<_, N, INVERSE>([left[1], middle[1], third[1], right[1]]);
     let [e, f] = sixteen::<_, N, INVERSE>([left[2], middle[2], third[2], right[2]]);
     // sixteen returns even and odd frequencies separately.
+    if N == 10 * 16 {
+        // Fixed indices avoid a packing loop and full output copy on ARM.
+        let pair = |i: usize| [pack_ten(a[i], c[i], e[i]), pack_ten(b[i], d[i], f[i])];
+        let pairs = [
+            pair(0),
+            pair(1),
+            pair(2),
+            pair(3),
+            pair(4),
+            pair(5),
+            pair(6),
+            pair(7),
+        ];
+        return *pairs
+            .as_flattened()
+            .as_flattened()
+            .first_chunk::<N>()
+            .unwrap();
+    }
     if N == 11 * 16 {
-        let pairs: [_; 8] = from_fn(|i| {
-            [
-                strip_padding(a[i], c[i], e[i]),
-                strip_padding(b[i], d[i], f[i]),
-            ]
-        });
+        let pairs: [_; 8] =
+            from_fn(|i| [pack_eleven(a[i], c[i], e[i]), pack_eleven(b[i], d[i], f[i])]);
         return *pairs
             .as_flattened()
             .as_flattened()
@@ -252,7 +329,16 @@ fn finish_twelve<T: FftScalar, const INVERSE: bool>(tiles: [[Row<T>; 4]; 3]) -> 
 }
 
 #[inline(always)]
-fn strip_padding<T>(
+fn pack_ten<T>(
+    Row([a, b, c, d]): Row<T>,
+    Row([e, f, g, h]): Row<T>,
+    Row([i, j, _, _]): Row<T>,
+) -> [Complex<T>; 10] {
+    [a, b, c, d, e, f, g, h, i, j]
+}
+
+#[inline(always)]
+fn pack_eleven<T>(
     Row([a, b, c, d]): Row<T>,
     Row([e, f, g, h]): Row<T>,
     Row([i, j, k, _]): Row<T>,
@@ -264,8 +350,12 @@ fn strip_padding<T>(
 fn collect<T: Copy, const N: usize, const WIDTH: usize>(
     [a, b, c]: [[Row<T>; WIDTH]; 3],
 ) -> [Complex<T>; N] {
+    if N == 10 * WIDTH {
+        let rows: [_; WIDTH] = from_fn(|i| pack_ten(a[i], b[i], c[i]));
+        return *rows.as_flattened().first_chunk::<N>().unwrap();
+    }
     if N == 11 * WIDTH {
-        let rows: [_; WIDTH] = from_fn(|i| strip_padding(a[i], b[i], c[i]));
+        let rows: [_; WIDTH] = from_fn(|i| pack_eleven(a[i], b[i], c[i]));
         return *rows.as_flattened().first_chunk::<N>().unwrap();
     }
     let rows: [_; WIDTH] = from_fn(|i| [a[i].0, b[i].0, c[i].0]);

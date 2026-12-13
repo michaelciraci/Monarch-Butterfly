@@ -255,7 +255,8 @@ def run(binaries, output, env, launches, sizes):
     names.extend(name for name in CONTROLS[1:] if name in binaries)
     if 'interleaved_base' in binaries:
         names.append('interleaved_base')
-    extra = sorted(set(sizes) & {16, 17, 24, 32, 36, 44, 48, 72, 88, 96, 128, 132, 144, 176, 192})
+    supported = {16, 17, 24, 32, 36, 40, 44, 48, 60, 72, 80, 88, 96, 120, 128, 132, 144, 160, 176, 192}
+    extra = sorted(set(sizes) & supported)
     binary_sizes(binaries, output.with_name('binary-sizes.csv'))
     rows = []
     with output.open('w', newline='') as file:

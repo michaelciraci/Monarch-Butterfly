@@ -272,12 +272,12 @@ branch, changes to its workflow or script on the working branch also trigger it.
 
 ## AVX and FMA backend experiment
 
-The `AVX backend experiment` workflow measures 8, 16, 17, 24, 32, 36,
-44, 48, 64, 72, 88, 96, 128, 132, 144, 176 and 192 points on one x86 runner.
-It compares the previous
-and current AVX+FMA builds, the default SSE2 backend and RustFFT in both
-precisions and directions. At 8, 32, 36, 64, 72, 128 and 144 it also tests the
-batched plan with SSE2 and AVX+FMA. The `batch+FMA/FMA` column measures
+The `AVX backend experiment` workflow measures 8, 16, 17, 24, 32, 36, 40, 44,
+48, 60, 64, 72, 80, 88, 96, 120, 128, 132, 144, 160, 176 and 192 points on
+one x86 runner. It compares the previous and current AVX+FMA builds,
+the default SSE2 backend and RustFFT in both precisions and directions.
+At 8, 32, 36, 64, 72, 128 and 144 it also tests the batched plan with
+SSE2 and AVX+FMA. The `batch+FMA/FMA` column measures
 the plan change on AVX+FMA. The `batch+FMA/batch` column compares
 backends with the same plan.
 
@@ -290,7 +290,7 @@ The focused job runs four builds with the same direct controls.
 | `batched_avx_fma` | Batched where available | Compiler choice |
 | `square_public` | 4×4 at 16 and 8×8 at 64, otherwise as above | Compiler choice |
 | `square_inline` | Same as `square_public` | Forced at all sizes |
-| `interleaved` | Sixteen interleaved lengths, otherwise as in `batched_avx_fma` | Forced for interleaved kernels, compiler choice for the fallback |
+| `interleaved` | 21 interleaved lengths, otherwise as in `batched_avx_fma` | Forced for interleaved kernels, compiler choice for the fallback |
 
 The `interleaved_base` build uses the same plans as `interleaved` with
 the default SIMD backend (SSE2 on x86). Only the four builds in the
@@ -301,8 +301,14 @@ table include the direct controls. Both interleaved builds enable
 | --- | --- |
 | 2×4, 4×4, 8×4, 8×8, 8×16 | 8, 16, 32, 64, 128 |
 | 6×4, 6×6 | 24, 36 |
+| 10×4, 10×6, 10×8, 10×12, 10×16 | 40, 60, 80, 120, 160 |
 | 11×4, 11×8, 11×12, 11×16 | 44, 88, 132, 176 |
 | 12×4, 12×6, 12×8, 12×12, 12×16 | 48, 72, 96, 144, 192 |
+
+The 10-point pass uses a 2×5 Good-Thomas decomposition. Each 5-point
+transform shares the cosine and sine sums between opposite bins. The
+last transpose contains two padding lanes that are dropped at output.
+The standalone 10-point FFT keeps its existing plan.
 
 The 11-point pass computes four columns together. It pairs inputs at
 indices `j` and `11 - j` to share work between opposite frequency bins.
@@ -318,7 +324,7 @@ experiments are opt-in.
 Use the public FFT table in `stability.txt` for ratios of aligned borrowed
 calls paired by launch. Compare `new/inline` at 16 and 64 to check that
 selective inlining retains the square kernel gains. Check `new/public` at
-17 for effects on the unchanged fallback plan. At the fourteen other lengths
+17 for effects on the unchanged fallback plan. At the 19 other lengths
 the new build also changes the algorithm. Compare `new/base` for the
 AVX+FMA and SSE2 versions of the same plans. Use `monarch_over_rustfft` in
 `matched.csv` to compare public calls to RustFFT within one process.
@@ -440,7 +446,7 @@ To reproduce on an AVX+FMA host, run
 python3 crates/benches/planner_audit.py --source . --single-binary --stability \
   --variant avx_fma --variant batched --variant batched_avx_fma \
   --variant square_public --variant square_inline --variant interleaved_base --variant interleaved \
-  --sizes 8,16,17,24,32,36,44,48,64,72,88,96,128,132,144,176,192 --trials 7 --rounds 3 --budget-ms 8 \
+  --sizes 8,16,17,24,32,36,40,44,48,60,64,72,80,88,96,120,128,132,144,160,176,192 --trials 7 --rounds 3 --budget-ms 8 \
   --output crates/benches/results/stability/results.json
 ```
 

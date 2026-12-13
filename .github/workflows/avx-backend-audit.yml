@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sizes: ${{ fromJSON(inputs.full_sweep && '["1-50","51-100","101-150","151-200"]' || '["8,16,17,24,32,36,44,48,64,72,88,96,128,132,144,176,192"]') }}
+        sizes: ${{ fromJSON(inputs.full_sweep && '["1-50","51-100","101-150","151-200"]' || '["8,16,17,24,32,36,40,44,48,60,64,72,80,88,96,120,128,132,144,160,176,192"]') }}
     env:
       CARGO_BUILD_JOBS: '1'
       CARGO_PROFILE_TEST_DEBUG: '0'
