@@ -1,6 +1,12 @@
 //! Mixed-radix column transforms on four interleaved complex samples.
-use super::{eight, four, sixteen, tile, Complex, FftRoots, FftScalar, Row, SimdBackend};
+use super::{
+    eight, four, scalar_twiddle, sixteen, tile, Complex, FftRoots, FftScalar, Row, SimdBackend,
+};
 use core::array::from_fn;
+
+pub(super) const fn supports(n: usize) -> bool {
+    matches!(n, 24 | 36 | 44 | 48 | 72 | 88 | 96 | 132 | 144 | 176 | 192)
+}
 
 #[inline(always)]
 fn three<T: FftScalar, const INVERSE: bool>(a: Row<T>, b: Row<T>, c: Row<T>) -> [Row<T>; 3] {
@@ -80,13 +86,77 @@ fn twelve<T: FftScalar, const INVERSE: bool>(at: impl Fn(usize) -> Row<T>) -> [R
     ]
 }
 
+// Each pair of bins k and 11-k shares the cosine sum. Only the sign of
+// the rotated sine sum changes. Keep the four columns in complex pairs.
 #[inline(always)]
-fn twelve_columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+fn bin_pair<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    x0: Row<T>,
+    sums: &[Row<T>; 5],
+    diffs: &[Row<T>; 5],
+    k: usize,
+) -> [Row<T>; 2] {
+    // Use positive sines here. turn() below applies the transform direction.
+    let root = |j| scalar_twiddle::<N, true, T>(j * k * (N / 11));
+    let [a, b, c, d, e] = [root(1), root(2), root(3), root(4), root(5)];
+    let mac = |x, w, y| T::Simd::mul_add(x, T::Simd::splat(w), y);
+    let [s1, s2, s3, s4, s5] = *sums;
+    let even = Row::combine([x0, s1, s2, s3, s4, s5], |[x, p, q, r, s, t]| {
+        let x = mac(p, a.re, x);
+        let x = mac(q, b.re, x);
+        let x = mac(r, c.re, x);
+        let x = mac(s, d.re, x);
+        mac(t, e.re, x)
+    });
+    let odd = Row::combine(*diffs, |[p, q, r, s, t]| {
+        let x = T::Simd::mul(p, T::Simd::splat(a.im));
+        let x = mac(q, b.im, x);
+        let x = mac(r, c.im, x);
+        let x = mac(s, d.im, x);
+        mac(t, e.im, x)
+    })
+    .turn::<INVERSE>();
+    [even.add(odd), even.sub(odd)]
+}
+
+#[inline(always)]
+fn eleven<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    at: impl Fn(usize) -> Row<T>,
+) -> [Row<T>; 12] {
+    let x0 = at(0);
+    let pair = |i: usize| {
+        let (a, b) = (at(i), at(11 - i));
+        (a.add(b), a.sub(b))
+    };
+    let (s1, d1) = pair(1);
+    let (s2, d2) = pair(2);
+    let (s3, d3) = pair(3);
+    let (s4, d4) = pair(4);
+    let (s5, d5) = pair(5);
+    let sums = [s1, s2, s3, s4, s5];
+    let diffs = [d1, d2, d3, d4, d5];
+    let y0 = x0.add(s1).add(s2).add(s3).add(s4).add(s5);
+    let [y1, y10] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 1);
+    let [y2, y9] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 2);
+    let [y3, y8] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 3);
+    let [y4, y7] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 4);
+    let [y5, y6] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 5);
+    // Pad only the last transpose. The second pass operates independently
+    // on each lane, and the padding is dropped when collecting the result.
+    [y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y0]
+}
+
+#[inline(always)]
+fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
+    width: usize,
     start: usize,
 ) -> [[Row<T>; 4]; 3] {
-    let [a, b, c, d, e, f, g, h, i, j, k, l] =
-        twelve::<_, INVERSE>(|i| load(input, i * (N / 12) + start));
+    let at = |i: usize| load(input, i * width + start);
+    let [a, b, c, d, e, f, g, h, i, j, k, l] = if N == 11 * width {
+        eleven::<_, N, INVERSE>(at)
+    } else {
+        twelve::<_, INVERSE>(at)
+    };
     [
         tile::<_, N, INVERSE>([a, b, c, d], 0, start),
         tile::<_, N, INVERSE>([e, f, g, h], 4, start),
@@ -110,8 +180,9 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         );
     }
 
-    let left = twelve_columns::<_, N, INVERSE>(input, 0);
-    if N == 48 {
+    let width = if N.is_multiple_of(11) { N / 11 } else { N / 12 };
+    let left = columns::<_, N, INVERSE>(input, width, 0);
+    if width == 4 {
         // Array::map outlines each f64 butterfly and spills the tiles on ARM.
         let [a, b, c] = left;
         return collect([
@@ -123,12 +194,12 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 
     // The final four columns start at 2 for width six and 4 for width
     // eight. At width six discard the overlapping columns after transpose.
-    let right = twelve_columns::<_, N, INVERSE>(input, N / 12 - 4);
-    if N == 72 {
+    let right = columns::<_, N, INVERSE>(input, width, width - 4);
+    if width == 6 {
         let finish = |i: usize| finish_six::<_, INVERSE>(left[i], right[i]);
         return collect([finish(0), finish(1), finish(2)]);
     }
-    if N == 96 {
+    if width == 8 {
         let finish = |i: usize| {
             let [a, b, c, d] = left[i];
             let [e, f, g, h] = right[i];
@@ -137,8 +208,8 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         return collect([finish(0), finish(1), finish(2)]);
     }
 
-    let middle = twelve_columns::<_, N, INVERSE>(input, 4);
-    if N == 144 {
+    let middle = columns::<_, N, INVERSE>(input, width, 4);
+    if width == 12 {
         // Keep the three large butterflies in the caller. An outlined
         // closure materializes every intermediate tile on the stack.
         return collect([
@@ -148,12 +219,25 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         ]);
     }
 
-    assert_eq!(N, 192);
-    let third = twelve_columns::<_, N, INVERSE>(input, 8);
+    assert_eq!(width, 16);
+    let third = columns::<_, N, INVERSE>(input, width, 8);
     let [a, b] = sixteen::<_, N, INVERSE>([left[0], middle[0], third[0], right[0]]);
     let [c, d] = sixteen::<_, N, INVERSE>([left[1], middle[1], third[1], right[1]]);
     let [e, f] = sixteen::<_, N, INVERSE>([left[2], middle[2], third[2], right[2]]);
     // sixteen returns even and odd frequencies separately.
+    if N == 11 * 16 {
+        let pairs: [_; 8] = from_fn(|i| {
+            [
+                strip_padding(a[i], c[i], e[i]),
+                strip_padding(b[i], d[i], f[i]),
+            ]
+        });
+        return *pairs
+            .as_flattened()
+            .as_flattened()
+            .first_chunk::<N>()
+            .unwrap();
+    }
     let pairs: [_; 8] = from_fn(|i| [a[i].0, c[i].0, e[i].0, b[i].0, d[i].0, f[i].0]);
     *pairs
         .as_flattened()
@@ -168,9 +252,22 @@ fn finish_twelve<T: FftScalar, const INVERSE: bool>(tiles: [[Row<T>; 4]; 3]) -> 
 }
 
 #[inline(always)]
+fn strip_padding<T>(
+    Row([a, b, c, d]): Row<T>,
+    Row([e, f, g, h]): Row<T>,
+    Row([i, j, k, _]): Row<T>,
+) -> [Complex<T>; 11] {
+    [a, b, c, d, e, f, g, h, i, j, k]
+}
+
+#[inline(always)]
 fn collect<T: Copy, const N: usize, const WIDTH: usize>(
     [a, b, c]: [[Row<T>; WIDTH]; 3],
 ) -> [Complex<T>; N] {
+    if N == 11 * WIDTH {
+        let rows: [_; WIDTH] = from_fn(|i| strip_padding(a[i], b[i], c[i]));
+        return *rows.as_flattened().first_chunk::<N>().unwrap();
+    }
     let rows: [_; WIDTH] = from_fn(|i| [a[i].0, b[i].0, c[i].0]);
     *rows
         .as_flattened()

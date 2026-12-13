@@ -167,7 +167,19 @@ input into an in-place buffer.
 
 The `Full x86 backend audit` workflow compares Monarch with RustFFT's automatic,
 SSE, and scalar planners for all sizes 1–200, both precisions, and both
-directions. Four independent x86 runner jobs cover 50 sizes each. The workflow
+directions. It measures the default plans and the experimental interleaved
+plans on both the SSE2 and AVX+FMA backends. The report counts wins
+against automatic RustFFT using three paired trials per case. Each case
+is one length, precision and direction. Monarch receives an array by
+value and RustFFT copies the input before its in-place transform.
+
+In `families.csv`, compare `interleaved_over_fma` to measure the planner
+and inlining change on AVX+FMA. Compare `interleaved_over_base` to
+measure the backend change with the same planner. The columns
+`interleaved_base_over_auto` and `interleaved_over_auto` compare the two
+interleaved builds with automatic RustFFT. A ratio below one favors the numerator.
+
+Four independent x86 runner jobs cover 50 sizes each. The workflow
 uses three alternating trials of three 5 ms measurement rounds, and saves the
 individual trial results, toolchain/CPU metadata, and a CSV grouped by inferred
 planner and factorization. The runner and benchmark settings for each shard are
@@ -220,9 +232,10 @@ branch, changes to its workflow or script on the working branch also trigger it.
 ## AVX and FMA backend experiment
 
 The `AVX backend experiment` workflow measures 8, 16, 17, 24, 32, 36,
-48, 64, 72, 96 and 128 points on one x86 runner. It compares the previous
+44, 48, 64, 72, 88, 96, 128, 132, 144, 176 and 192 points on one x86 runner.
+It compares the previous
 and current AVX+FMA builds, the default SSE2 backend and RustFFT in both
-precisions and directions. At 8, 32, 36, 64, 72 and 128 it also tests the
+precisions and directions. At 8, 32, 36, 64, 72, 128 and 144 it also tests the
 batched plan with SSE2 and AVX+FMA. The `batch+FMA/FMA` column measures
 the plan change on AVX+FMA. The `batch+FMA/batch` column compares
 backends with the same plan.
@@ -236,11 +249,26 @@ The focused job runs four builds with the same direct controls.
 | `batched_avx_fma` | Batched where available | Compiler choice |
 | `square_public` | 4×4 at 16 and 8×8 at 64, otherwise as above | Compiler choice |
 | `square_inline` | Same as `square_public` | Forced at all sizes |
-| `interleaved` | Eight interleaved lengths, otherwise as in `batched_avx_fma` | Forced for interleaved kernels, compiler choice for the fallback |
+| `interleaved` | Sixteen interleaved lengths, otherwise as in `batched_avx_fma` | Forced for interleaved kernels, compiler choice for the fallback |
 
-The last build enables `planner-audit-interleaved`, which includes
-`planner-audit-square`. Its two passes use 4×4, 8×4, 8×8 and 8×16 at the
-four powers of two, and 6×4, 12×4, 12×6 and 12×8 at 24, 48, 72 and 96.
+The `interleaved_base` build uses the same plans as `interleaved` with
+the default SIMD backend (SSE2 on x86). Only the four builds in the
+table include the direct controls. Both interleaved builds enable
+`planner-audit-interleaved`, which includes `planner-audit-square`.
+
+| First pass × second pass | Lengths in the same order |
+| --- | --- |
+| 2×4, 4×4, 8×4, 8×8, 8×16 | 8, 16, 32, 64, 128 |
+| 6×4, 6×6 | 24, 36 |
+| 11×4, 11×8, 11×12, 11×16 | 44, 88, 132, 176 |
+| 12×4, 12×6, 12×8, 12×12, 12×16 | 48, 72, 96, 144, 192 |
+
+The 11-point pass computes four columns together. It pairs inputs at
+indices `j` and `11 - j` to share work between opposite frequency bins.
+The final transpose has three valid rows and a duplicate row. The second
+pass keeps each lane independent and drops the duplicate at output.
+The standalone 11-point FFT keeps its existing plan.
+
 The public wrappers inline the selected kernels. For other lengths they
 borrow the input for a separate function with no inline hint.
 Adding `planner-audit-inline` forces that function inline too. All these
@@ -249,8 +277,9 @@ experiments are opt-in.
 Use the public FFT table in `stability.txt` for ratios of aligned borrowed
 calls paired by launch. Compare `new/inline` at 16 and 64 to check that
 selective inlining retains the square kernel gains. Check `new/public` at
-8, 17 and 36 for effects on unrelated plans. At the six other lengths
-the new build also changes the algorithm. Use `monarch_over_rustfft` in
+17 for effects on the unchanged fallback plan. At the fourteen other lengths
+the new build also changes the algorithm. Compare `new/base` for the
+AVX+FMA and SSE2 versions of the same plans. Use `monarch_over_rustfft` in
 `matched.csv` to compare public calls to RustFFT within one process.
 `binary-sizes.csv` reports file and text section sizes in bytes for the
 focused executables, including RustFFT and the direct controls.
@@ -369,8 +398,8 @@ To reproduce on an AVX+FMA host, run
 ```sh
 python3 crates/benches/planner_audit.py --source . --single-binary --stability \
   --variant avx_fma --variant batched --variant batched_avx_fma \
-  --variant square_public --variant square_inline --variant interleaved \
-  --sizes 8,16,17,24,32,36,48,64,72,96,128 --trials 7 --rounds 3 --budget-ms 8 \
+  --variant square_public --variant square_inline --variant interleaved_base --variant interleaved \
+  --sizes 8,16,17,24,32,36,44,48,64,72,88,96,128,132,144,176,192 --trials 7 --rounds 3 --budget-ms 8 \
   --output crates/benches/results/stability/results.json
 ```
 

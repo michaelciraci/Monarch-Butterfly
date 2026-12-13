@@ -9,9 +9,11 @@ mod mixed;
 
 #[cfg(feature = "planner-audit-square")]
 pub(super) const fn supports(n: usize) -> bool {
+    #[cfg(feature = "planner-audit-interleaved")]
+    if matches!(n, 8 | 32 | 128) || mixed::supports(n) {
+        return true;
+    }
     matches!(n, 16 | 64)
-        || (cfg!(feature = "planner-audit-interleaved")
-            && matches!(n, 8 | 24 | 32 | 36 | 48 | 72 | 96 | 128 | 144 | 192))
 }
 
 #[cfg(feature = "planner-audit-square")]
@@ -26,7 +28,7 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         #[cfg(feature = "planner-audit-interleaved")]
         8 => two_by_four::<_, N, INVERSE>(input),
         #[cfg(feature = "planner-audit-interleaved")]
-        24 | 36 | 48 | 72 | 96 | 144 | 192 => mixed::apply::<_, N, INVERSE>(input),
+        _ if mixed::supports(N) => mixed::apply::<_, N, INVERSE>(input),
         _ => unreachable!("unsupported interleaved length"),
     }
 }
@@ -313,14 +315,18 @@ fn public_dispatch() {
     ));
     for plan in [
         FftPlan::<8, true>::algorithm::<f64>(),
-        FftPlan::<36, false>::algorithm::<f32>(),
         FftPlan::<24, false>::algorithm::<f32>(),
         FftPlan::<32, true>::algorithm::<f64>(),
+        FftPlan::<36, false>::algorithm::<f32>(),
+        FftPlan::<44, false>::algorithm::<f64>(),
         FftPlan::<48, true>::algorithm::<f32>(),
         FftPlan::<72, false>::algorithm::<f64>(),
+        FftPlan::<88, false>::algorithm::<f64>(),
         FftPlan::<96, true>::algorithm::<f32>(),
         FftPlan::<128, false>::algorithm::<f64>(),
+        FftPlan::<132, false>::algorithm::<f64>(),
         FftPlan::<144, false>::algorithm::<f32>(),
+        FftPlan::<176, false>::algorithm::<f64>(),
         FftPlan::<192, true>::algorithm::<f64>(),
     ] {
         assert_eq!(

@@ -20,6 +20,15 @@ compare_against_rustfft!(size_144, 144);
 #[cfg(feature = "planner-audit-interleaved")]
 compare_against_rustfft!(size_192, 192);
 
+#[cfg(feature = "planner-audit-interleaved")]
+mod radix_eleven {
+    use super::*;
+    compare_against_rustfft!(size_44, 44);
+    compare_against_rustfft!(size_88, 88);
+    compare_against_rustfft!(size_132, 132);
+    compare_against_rustfft!(size_176, 176);
+}
+
 #[cfg(all(feature = "simd-audit-fma", not(feature = "planner-audit-square")))]
 #[test]
 fn first_batch_width_preserves_fft64() {
