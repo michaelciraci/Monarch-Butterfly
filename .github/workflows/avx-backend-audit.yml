@@ -65,7 +65,6 @@ jobs:
           cargo test --locked --features simd-audit-fma --lib avx_audit_tests::
           cargo test --locked --features simd-audit-fma --test avx_backend
           cargo test --locked --features planner-audit-batched,simd-audit-fma --test batched
-          cargo test --locked --features planner-audit-batched,simd-audit-fma,planner-audit-square,planner-audit-inline --lib --test batched
           cargo test --locked --features planner-audit-batched,planner-audit-interleaved --lib --test batched
           cargo test --locked --features planner-audit-batched,simd-audit-fma,planner-audit-interleaved --lib --test batched
       - name: Compare plans, vector backends and buffer handling on the same runner
@@ -78,7 +77,7 @@ jobs:
             options=(--variant avx_backend --trials 3 --budget-ms 3)
           else
             options=(--single-binary --stability --variant batched --variant batched_avx_fma
-                     --variant square_public --variant square_inline --trials 7 --budget-ms 8)
+                     --trials 7 --budget-ms 8)
           fi
           python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
             --avx-fma-baseline "$RUNNER_TEMP/previous" --variant avx_fma --variant interleaved_base --variant interleaved --rounds 3 "${options[@]}" \

@@ -39,28 +39,11 @@ mod radix_eleven {
     compare_against_rustfft!(size_176, 176);
 }
 
-#[cfg(all(feature = "simd-audit-fma", not(feature = "planner-audit-square")))]
+#[cfg(feature = "planner-audit-interleaved")]
 #[test]
-fn first_batch_width_preserves_fft64() {
-    macro_rules! compare {
-        ($ty:ty) => {{
-            let x =
-                std::array::from_fn(|i| Complex::new((i * i % 31) as $ty, (i * 11 % 17) as $ty));
-            assert_eq!(audit_fft64::<_, false, true>(&x), fft::<64, _, _>(&x));
-            assert_eq!(audit_fft64::<_, false, false>(&x), fft::<64, _, _>(&x));
-            assert_eq!(audit_fft64::<_, true, true>(&x), ifft::<64, _, _>(&x));
-            assert_eq!(audit_fft64::<_, true, false>(&x), ifft::<64, _, _>(&x));
-        }};
-    }
-    compare!(f32);
-    compare!(f64);
-}
-
-#[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
-#[test]
-fn interleaved_matches_rustfft() {
+fn interleaved_array_and_slice_inputs_match_rustfft() {
     macro_rules! check {
-        ($kernel:ident, $ty:ty, $n:literal, $tol:literal) => {{
+        ($ty:ty, $n:literal, $tol:literal) => {{
             // Keep each monomorphization in its own frame in debug builds.
             #[inline(never)]
             fn check_case() {
@@ -70,27 +53,22 @@ fn interleaved_matches_rustfft() {
                 });
                 let mut expected = input;
                 planner.plan_fft_forward($n).process(&mut expected);
-                let forward = $kernel::<_, $n, false>(&input);
+                let forward = fft::<$n, _, _>(input);
                 assert_slice_equal!(forward, expected, $tol);
                 expected = input;
                 planner.plan_fft_inverse($n).process(&mut expected);
-                let inverse = $kernel::<_, $n, true>(&input);
+                let inverse = ifft::<$n, _, _>(input.as_slice());
                 assert_slice_equal!(inverse, expected, $tol);
-                #[cfg(feature = "planner-audit-square")]
-                if matches!($n, 16 | 64) || cfg!(feature = "planner-audit-interleaved") {
-                    assert_eq!(fft::<$n, _, _>(input), forward);
-                    assert_eq!(ifft::<$n, _, _>(input.as_slice()), inverse);
-                }
             }
             check_case();
         }};
     }
-    check!(audit_square, f32, 16, 0.0001);
-    check!(audit_square, f32, 64, 0.0001);
-    check!(audit_square, f64, 16, 1e-11);
-    check!(audit_square, f64, 64, 1e-11);
-    check!(audit_rectangle, f32, 32, 0.0001);
-    check!(audit_rectangle, f32, 128, 0.0001);
-    check!(audit_rectangle, f64, 32, 1e-11);
-    check!(audit_rectangle, f64, 128, 1e-11);
+    check!(f32, 16, 0.0001);
+    check!(f32, 64, 0.0001);
+    check!(f64, 16, 1e-11);
+    check!(f64, 64, 1e-11);
+    check!(f32, 32, 0.0001);
+    check!(f32, 128, 0.0001);
+    check!(f64, 32, 1e-11);
+    check!(f64, 128, 1e-11);
 }

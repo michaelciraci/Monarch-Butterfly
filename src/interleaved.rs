@@ -4,30 +4,20 @@
 use super::{scalar_twiddle, Complex, FftRoots, FftScalar, SimdBackend};
 use core::array::from_fn;
 
-#[cfg(feature = "planner-audit-interleaved")]
 mod mixed;
 
-#[cfg(feature = "planner-audit-square")]
 pub(super) const fn supports(n: usize) -> bool {
-    #[cfg(feature = "planner-audit-interleaved")]
-    if matches!(n, 8 | 32 | 128) || mixed::supports(n) {
-        return true;
-    }
-    matches!(n, 16 | 64)
+    matches!(n, 8 | 16 | 32 | 64 | 128) || mixed::supports(n)
 }
 
-#[cfg(feature = "planner-audit-square")]
 #[inline(always)]
 pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
     match N {
-        16 | 64 => audit_square::<_, N, INVERSE>(input),
-        #[cfg(feature = "planner-audit-interleaved")]
-        32 | 128 => audit_rectangle::<_, N, INVERSE>(input),
-        #[cfg(feature = "planner-audit-interleaved")]
+        16 | 64 => square::<_, N, INVERSE>(input),
+        32 | 128 => rectangle::<_, N, INVERSE>(input),
         8 => two_by_four::<_, N, INVERSE>(input),
-        #[cfg(feature = "planner-audit-interleaved")]
         _ if mixed::supports(N) => mixed::apply::<_, N, INVERSE>(input),
         _ => unreachable!("unsupported interleaved length"),
     }
@@ -103,7 +93,6 @@ impl<T: FftScalar> Row<T> {
 
 // The two four-point transforms fit side by side. Pair each even bin
 // with its odd neighbor so the last add/sub produces contiguous outputs.
-#[cfg(feature = "planner-audit-interleaved")]
 #[inline(always)]
 fn two_by_four<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
@@ -186,10 +175,8 @@ fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     ]
 }
 
-/// Direct benchmark entry for the interleaved 4×4 and 8×8 plans.
-#[doc(hidden)]
 #[inline(always)]
-pub fn audit_square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+fn square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
     let load = |i: usize| Row(from_fn(|j| input[i + j]));
@@ -221,10 +208,6 @@ pub fn audit_square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 
 // A 16-point column transform by decimation in frequency. The sums
 // produce even bins and the rotated differences produce odd bins.
-#[cfg(any(
-    feature = "planner-audit-interleaved",
-    all(feature = "planner-audit-batched", feature = "simd-audit-fma")
-))]
 #[inline(always)]
 fn sixteen<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     [a, b, c, d]: [[Row<T>; 4]; 4],
@@ -266,14 +249,8 @@ fn sixteen<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     ]
 }
 
-/// Direct control for the 8×4 and 8×16 decompositions.
-#[cfg(any(
-    feature = "planner-audit-interleaved",
-    all(feature = "planner-audit-batched", feature = "simd-audit-fma")
-))]
-#[doc(hidden)]
 #[inline(always)]
-pub fn audit_rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+fn rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
     assert!(matches!(N, 32 | 128));
@@ -301,20 +278,13 @@ pub fn audit_rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         .unwrap()
 }
 
-#[cfg(all(test, feature = "planner-audit-square"))]
+#[cfg(test)]
 #[test]
 fn public_dispatch() {
     use super::{Algorithm, FftPlan};
-    assert!(matches!(
-        FftPlan::<16, false>::algorithm::<f32>(),
-        Algorithm::Interleaved
-    ));
-    assert!(matches!(
-        FftPlan::<64, true>::algorithm::<f64>(),
-        Algorithm::Interleaved
-    ));
     for plan in [
         FftPlan::<8, true>::algorithm::<f64>(),
+        FftPlan::<16, false>::algorithm::<f32>(),
         FftPlan::<24, false>::algorithm::<f32>(),
         FftPlan::<32, true>::algorithm::<f64>(),
         FftPlan::<36, false>::algorithm::<f32>(),
@@ -322,6 +292,7 @@ fn public_dispatch() {
         FftPlan::<44, false>::algorithm::<f64>(),
         FftPlan::<48, true>::algorithm::<f32>(),
         FftPlan::<60, true>::algorithm::<f64>(),
+        FftPlan::<64, true>::algorithm::<f64>(),
         FftPlan::<72, false>::algorithm::<f64>(),
         FftPlan::<80, false>::algorithm::<f32>(),
         FftPlan::<88, false>::algorithm::<f64>(),
@@ -334,10 +305,7 @@ fn public_dispatch() {
         FftPlan::<176, false>::algorithm::<f64>(),
         FftPlan::<192, true>::algorithm::<f64>(),
     ] {
-        assert_eq!(
-            matches!(plan, Algorithm::Interleaved),
-            cfg!(feature = "planner-audit-interleaved")
-        );
+        assert!(matches!(plan, Algorithm::Interleaved));
     }
     assert!(matches!(
         FftPlan::<17, false>::algorithm::<f32>(),

@@ -58,6 +58,14 @@ macro_rules! compare_against_rustfft {
             }
             assert_slice_equal!(monarch, buf);
 
+            // Also check an unscaled inverse with an independent spectrum.
+            let mut spectrum: Vec<_> = (0..$n)
+                .map(|i| Complex::<f64>::new(i as f64, (i * i % 23) as f64))
+                .collect();
+            let inverse = ifft::<$n, _, _>(&spectrum);
+            plan.process(&mut spectrum);
+            assert_slice_equal!(inverse, spectrum);
+
             let mut p = ReferencePlanner::new();
             let plan = p.plan_fft_forward($n);
             let mut buf: Vec<_> = (0..$n)

@@ -1,79 +1,4 @@
-use monarch_butterfly::*;
-use num_complex::Complex;
-
-macro_rules! assert_slice_equal {
-    ($lhs:expr,$rhs:expr) => {
-        assert_slice_equal!($lhs, $rhs, 0.0001);
-    };
-    ($lhs:expr,$rhs:expr,$tol:expr) => {
-        assert_eq!($lhs.len(), $rhs.len());
-        for idx in 0..($lhs.len()) {
-            assert!(
-                ($lhs[idx].re - $rhs[idx].re).abs() < $tol * (1.0 + $rhs[idx].re.abs()),
-                "index {} does not match: ({} - {}).abs() < {}",
-                idx,
-                $lhs[idx].re,
-                $rhs[idx].re,
-                $tol
-            );
-            assert!(
-                ($lhs[idx].im - $rhs[idx].im).abs() < $tol * (1.0 + $rhs[idx].im.abs()),
-                "index {} does not match: ({} - {}).abs() < {}",
-                idx,
-                $lhs[idx].im,
-                $rhs[idx].im,
-                $tol
-            );
-        }
-    };
-}
-
-macro_rules! compare_against_rustfft {
-    ($test:ident, $n:expr) => {
-        #[test]
-        fn $test() {
-            let mut p = rustfft::FftPlanner::new();
-            let plan = p.plan_fft_forward($n);
-            let mut buf: Vec<_> = (0..$n)
-                .map(|i| Complex::<f64>::new(i as f64 + 7.0, (i * i % 31) as f64))
-                .collect();
-            let monarch = fft::<$n, _, _>(&buf);
-            plan.process(&mut buf);
-            assert_slice_equal!(monarch, buf);
-
-            let mut p = rustfft::FftPlanner::new();
-            let plan = p.plan_fft_inverse($n);
-            let monarch = ifft::<$n, _, _>(&buf)
-                .map(|value| Complex::new(value.re / $n as f64, value.im / $n as f64));
-            plan.process(&mut buf);
-            for value in &mut buf {
-                value.re /= $n as f64;
-                value.im /= $n as f64;
-            }
-            assert_slice_equal!(monarch, buf);
-
-            let mut p = rustfft::FftPlanner::new();
-            let plan = p.plan_fft_forward($n);
-            let mut buf: Vec<_> = (0..$n)
-                .map(|i| Complex::<f32>::new(i as f32 + 7.0, (i * i % 31) as f32))
-                .collect();
-            let monarch = fft::<$n, _, _>(&buf);
-            plan.process(&mut buf);
-            assert_slice_equal!(monarch, buf, 0.001);
-
-            let mut p = rustfft::FftPlanner::new();
-            let plan = p.plan_fft_inverse($n);
-            let monarch = ifft::<$n, _, _>(&buf)
-                .map(|value| Complex::new(value.re / $n as f32, value.im / $n as f32));
-            plan.process(&mut buf);
-            for value in &mut buf {
-                value.re /= $n as f32;
-                value.im /= $n as f32;
-            }
-            assert_slice_equal!(monarch, buf, 0.001);
-        }
-    };
-}
+include!("support/prime_compare.rs");
 
 compare_against_rustfft!(forward_1, 1);
 compare_against_rustfft!(forward_2, 2);
@@ -275,3 +200,163 @@ compare_against_rustfft!(forward_197, 197);
 compare_against_rustfft!(forward_198, 198);
 compare_against_rustfft!(forward_199, 199);
 compare_against_rustfft!(forward_200, 200);
+
+#[test]
+fn test_butterfly_2() {
+    assert_eq!(
+        fft::<2, _, _>([Complex::new(1.0_f32, 0.0), Complex::new(2.0, 0.0)]),
+        [Complex::new(3.0, 0.0), Complex::new(-1.0, 0.0)]
+    );
+}
+
+#[test]
+fn test_fft3() {
+    let mut p = ReferencePlanner::new();
+    let plan = p.plan_fft_forward(3);
+    let mut buf = vec![
+        Complex::<f64>::new(0.0, 0.0),
+        Complex::new(1.0, 0.0),
+        Complex::new(2.0, 0.0),
+    ];
+
+    let monarch = fft::<3, _, _>(&buf);
+
+    plan.process(&mut buf);
+
+    assert_slice_equal!(monarch, buf);
+}
+
+#[test]
+fn round_trip_complex_f32() {
+    let input: [Complex<f32>; 15] =
+        core::array::from_fn(|i| Complex::new((i % 7) as f32, (i % 3) as f32));
+    let spectrum = fft::<15, _, _>(&input[..]);
+    let output = ifft::<15, _, _>(spectrum);
+    for (actual, sample) in output.iter().zip(input) {
+        assert!((*actual - sample * 15.0).norm() < 1e-4);
+    }
+}
+
+#[test]
+fn power_of_two_128_matches_rustfft_in_both_directions() {
+    let input: [Complex<f32>; 128] = core::array::from_fn(|i| {
+        Complex::new(
+            (i * 11 % 31) as f32 / 16.0 - 1.0,
+            (i * i % 23) as f32 / 12.0 - 1.0,
+        )
+    });
+    let mut planner = ReferencePlanner::new();
+    for (actual, plan) in [
+        (fft::<128, _, _>(input), planner.plan_fft_forward(128)),
+        (ifft::<128, _, _>(input), planner.plan_fft_inverse(128)),
+    ] {
+        let mut expected = input;
+        plan.process(&mut expected);
+        assert_slice_equal!(actual, expected);
+    }
+}
+
+#[test]
+fn optimized_paths_match_rustfft_in_both_directions() {
+    fn check<const N: usize, T: FftRoots<N> + rustfft::FftNum>(tolerance: T) {
+        let cast = <T as FftScalar>::from_f64;
+        let dense: [Complex<T>; N] = core::array::from_fn(|i| {
+            let re = (i * 13 % 31) as f64 / 31.0 - 0.5;
+            let im = (i * i % 17) as f64 / 17.0 - 0.5;
+            Complex::new(cast(re), cast(im))
+        });
+        let mut impulse = [Complex::new(T::zero(), T::zero()); N];
+        impulse[(N / 4).saturating_sub(1)] = Complex::new(cast(0.75), cast(-0.25));
+
+        let mut planner = ReferencePlanner::new();
+        let forward = planner.plan_fft_forward(N);
+        let inverse = planner.plan_fft_inverse(N);
+        for input in [dense, impulse] {
+            for (actual, plan) in [
+                (fft::<N, _, _>(input), &forward),
+                (ifft::<N, _, _>(&input[..]), &inverse),
+            ] {
+                let mut expected = input;
+                plan.process(&mut expected);
+                for (bin, (actual, expected)) in actual.into_iter().zip(expected).enumerate() {
+                    assert!(
+                        (actual - expected).norm() < tolerance,
+                        "{N}-point {:?} bin {bin}: {actual:?} differs from {expected:?}",
+                        plan.fft_direction()
+                    );
+                }
+            }
+        }
+    }
+
+    check::<3, _>(1e-6_f32);
+    check::<5, _>(1e-6_f32);
+    check::<8, _>(1e-5_f32);
+    check::<9, _>(1e-5_f32);
+    check::<9, _>(1e-11_f64);
+    check::<15, _>(1e-5_f32);
+    check::<16, _>(1e-5_f32);
+    check::<18, _>(1e-5_f32);
+    check::<24, _>(1e-5_f32);
+    check::<25, _>(1e-5_f32);
+    check::<27, _>(1e-5_f32);
+    check::<27, _>(1e-11_f64);
+    check::<81, _>(2e-5_f32);
+    check::<81, _>(1e-11_f64);
+    check::<32, _>(1e-5_f32);
+    check::<48, _>(1e-5_f32);
+    check::<48, _>(1e-11_f64);
+    check::<64, _>(1e-5_f32);
+    check::<96, _>(1e-5_f32);
+    check::<96, _>(1e-11_f64);
+    check::<162, _>(2e-5_f32);
+    check::<192, _>(2e-5_f32);
+    check::<193, _>(2e-5_f32);
+    check::<198, _>(2e-5_f32);
+
+    check::<29, _>(1e-5_f32);
+    check::<97, _>(2e-5_f32);
+    check::<179, _>(2e-5_f32);
+    check::<199, _>(2e-5_f32);
+    check::<199, _>(1e-11_f64);
+
+    check::<47, _>(1e-5_f32);
+    check::<47, _>(1e-11_f64);
+    check::<94, _>(2e-5_f32);
+    check::<167, _>(2e-5_f32);
+    check::<167, _>(1e-11_f64);
+}
+
+#[test]
+fn prime_13_complex_impulse() {
+    let mut input = [Complex::new(0.0_f32, 0.0); 13];
+    input[5] = Complex::new(0.5, -1.0);
+    for (spectrum, sign) in [
+        (fft::<13, _, _>(input), -1.0),
+        (ifft::<13, _, _>(input), 1.0),
+    ] {
+        for (k, bin) in spectrum.iter().enumerate() {
+            let angle = sign * core::f64::consts::TAU * (5 * k) as f64 / 13.0;
+            let expected = Complex::new(0.5, -1.0) * Complex::from_polar(1.0, angle);
+            assert!((Complex::new(bin.re as f64, bin.im as f64) - expected).norm() < 2e-7);
+        }
+    }
+}
+
+#[test]
+fn test_butterfly_4() {
+    assert_eq!(
+        fft::<4, _, _>([
+            Complex::new(1.0_f32, 0.0),
+            Complex::new(2.0, 0.0),
+            Complex::new(3.0, 0.0),
+            Complex::new(4.0, 0.0)
+        ]),
+        [
+            Complex::new(10.0, 0.0),
+            Complex::new(-2.0, 2.0),
+            Complex::new(-2.0, 0.0),
+            Complex::new(-2.0, -2.0),
+        ]
+    );
+}

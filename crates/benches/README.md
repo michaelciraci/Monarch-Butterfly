@@ -283,19 +283,18 @@ backends with the same plan.
 
 ### Public interleaved plans
 
-The focused job runs four builds with the same direct controls.
+The focused job measures the following public FFT paths. It also builds
+the previous AVX+FMA revision for the by-value comparison.
 
-| Build | Public plans | Inlining of `fft` and `ifft` |
+| Planner | Default backend (SSE2 on x86) | AVX+FMA |
 | --- | --- | --- |
-| `batched_avx_fma` | Batched where available | Compiler choice |
-| `square_public` | 4×4 at 16 and 8×8 at 64, otherwise as above | Compiler choice |
-| `square_inline` | Same as `square_public` | Forced at all sizes |
-| `interleaved` | 21 interleaved lengths, otherwise as in `batched_avx_fma` | Forced for interleaved kernels, compiler choice for the fallback |
+| Default | `candidate` | `avx_fma` |
+| Batched where available | `batched` | `batched_avx_fma` |
+| Interleaved at 21 lengths | `interleaved_base` | `interleaved` |
 
-The `interleaved_base` build uses the same plans as `interleaved` with
-the default SIMD backend (SSE2 on x86). Only the four builds in the
-table include the direct controls. Both interleaved builds enable
-`planner-audit-interleaved`, which includes `planner-audit-square`.
+Both interleaved builds enable `planner-audit-interleaved`. Square and
+rectangular plans keep complex pairs together across two butterfly
+passes with twiddle multiplication and a transpose in between.
 
 | First pass × second pass | Lengths in the same order |
 | --- | --- |
@@ -318,18 +317,15 @@ The standalone 11-point FFT keeps its existing plan.
 
 The public wrappers inline the selected kernels. For other lengths they
 borrow the input for a separate function with no inline hint.
-Adding `planner-audit-inline` forces that function inline too. All these
-experiments are opt-in.
+The interleaved plans remain opt-in.
 
-Use the public FFT table in `stability.txt` for ratios of aligned borrowed
-calls paired by launch. Compare `new/inline` at 16 and 64 to check that
-selective inlining retains the square kernel gains. Check `new/public` at
-17 for effects on the unchanged fallback plan. At the 19 other lengths
-the new build also changes the algorithm. Compare `new/base` for the
-AVX+FMA and SSE2 versions of the same plans. Use `monarch_over_rustfft` in
-`matched.csv` to compare public calls to RustFFT within one process.
-`binary-sizes.csv` reports file and text section sizes in bytes for the
-focused executables, including RustFFT and the direct controls.
+The public FFT table in `stability.txt` pairs aligned borrowed calls by
+launch. Each ratio uses `interleaved` as the numerator. Compare `new/FMA`
+and `new/batch` to the default and batched planners on AVX+FMA. Use
+`new/base` to compare backends with the same interleaved plans.
+At 17, the interleaved builds use the fallback plan.
+`binary-sizes.csv` reports file and text section sizes in bytes for
+the six focused executables, including RustFFT.
 
 The baseline is the parent of the most recent first-parent commit touching
 `src/` or `Cargo.toml`. This keeps a separate workflow commit from changing
@@ -342,12 +338,10 @@ value and copies input to RustFFT's in-place buffer. Seven trials rotate
 the execution order with three 8 ms rounds per case. A value of 0.90 in
 `fma_over_previous_fma` means the new build took 10% less time. The JSON
 includes both revisions, the CPU, compiler and individual trial results.
-For by-value calls, `square_inline_over_public` in `families.csv` measures
-the inlining change and `square_inline_over_auto` compares to RustFFT
-with a timed input copy. The `interleaved_over_public`,
-`interleaved_over_inline` and `interleaved_over_auto` columns compare
-the new public path with the two square builds and RustFFT respectively.
-Keep these separate from the matched timings.
+For by-value calls, `interleaved_over_fma`, `interleaved_over_base`
+and `interleaved_over_auto` in `families.csv` compare the interleaved
+AVX+FMA path with the default AVX+FMA plan, interleaved SSE2 and RustFFT
+respectively. Keep these separate from the matched timings.
 
 The `simd-audit-avx` feature selects 256-bit vectors only when compiling x86-64
 with the target AVX feature enabled. `simd-audit-fma` also selects fused
@@ -380,30 +374,9 @@ aligned buffers on the pinned CPU when available. The CSV also covers
 ordinary scheduling and the offset tests at 8 and 64. A ratio below 1
 favors the numerator.
 
-| Column | Comparison |
-| --- | --- |
-| `monarch_over_rustfft` | Public Monarch call divided by RustFFT |
-| `wide_over_monarch` | Inlined 64-point batched kernel divided by the public call using the same backend |
-| `narrow_over_wide` | First batch using 128-bit vectors divided by the same kernel using 256-bit vectors on AVX+FMA |
-| `square_over_monarch` | Direct interleaved kernel divided by the public call at 16 or 64 |
-| `square_over_rustfft` | Direct interleaved kernel divided by RustFFT immutable |
-| `square_over_wide`, `square_over_narrow` | Direct 8×8 kernel divided by each inlined 64-point control |
-| `square_wins_vs_rustfft` | Launches where the interleaved kernel beat RustFFT, out of `pairs` |
-| `rectangle_over_monarch`, `rectangle_over_rustfft` | Direct rectangular kernel divided by the public call and RustFFT at 32 or 128 |
-| `rectangle_wins_vs_rustfft` | Launches where the rectangular kernel beat RustFFT, out of `pairs` |
-
-All four builds above call `audit_square` at 16 and 64 and
-`audit_rectangle` at 32 and 128. These direct calls are forced inline.
-Both kernels keep complex pairs interleaved across two butterfly passes
-with twiddle multiplication and a transpose in between. The `interleaved`
-build also uses the rectangular kernels through the public API.
-
-At 64 the wide and narrow controls always use the earlier batched
-algorithm with the same radix-4 and radix-2 finishing stages. Compare
-the direct square kernel against both to isolate the algorithm change.
-On ARM both widths use the same backend, so their ratio checks timing
-variation. Compare `square_over_monarch` in the two square builds to see
-how closely public calls track direct entry.
+In `matched.csv`, `monarch_over_rustfft` is the median paired ratio of
+public Monarch time to RustFFT time. `monarch_wins` counts how many of
+the `pairs` launches favored Monarch.
 
 ### Diagnosing variation at 8 and 64
 
@@ -445,7 +418,7 @@ To reproduce on an AVX+FMA host, run
 ```sh
 python3 crates/benches/planner_audit.py --source . --single-binary --stability \
   --variant avx_fma --variant batched --variant batched_avx_fma \
-  --variant square_public --variant square_inline --variant interleaved_base --variant interleaved \
+  --variant interleaved_base --variant interleaved \
   --sizes 8,16,17,24,32,36,40,44,48,60,64,72,80,88,96,120,128,132,144,160,176,192 --trials 7 --rounds 3 --budget-ms 8 \
   --output crates/benches/results/stability/results.json
 ```

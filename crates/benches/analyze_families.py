@@ -53,7 +53,7 @@ def analyze(path):
     results = document['results']
     trials = defaultdict(dict)
     backends = ('avx_backend', 'avx_fma', 'previous_avx_fma', 'batched', 'batched_avx_fma',
-                'square_public', 'square_inline', 'interleaved_base', 'interleaved')
+                'interleaved_base', 'interleaved')
     for row in results:
         impl = row['implementation']
         if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar', *backends):
@@ -94,10 +94,6 @@ def analyze(path):
             ('batched_fma_over_fma', 'batched_avx_fma', 'avx_fma'),
             ('batched_fma_over_batched', 'batched_avx_fma', 'batched'),
             ('batched_fma_over_auto', 'batched_avx_fma', 'rustfft'),
-            ('square_inline_over_public', 'square_inline', 'square_public'),
-            ('square_inline_over_auto', 'square_inline', 'rustfft'),
-            ('interleaved_over_public', 'interleaved', 'square_public'),
-            ('interleaved_over_inline', 'interleaved', 'square_inline'),
             ('interleaved_over_candidate', 'interleaved', 'candidate'),
             ('interleaved_over_fma', 'interleaved', 'avx_fma'),
             ('interleaved_over_base', 'interleaved', 'interleaved_base'),
@@ -145,8 +141,8 @@ def main():
               'avx_over_candidate', 'avx_over_auto', 'fma_over_avx',
               'fma_over_candidate', 'fma_over_auto', 'fma_over_previous_fma',
               'batched_over_candidate', 'batched_fma_over_fma', 'batched_fma_over_batched',
-              'batched_fma_over_auto', 'square_inline_over_public', 'square_inline_over_auto',
-              'interleaved_over_public', 'interleaved_over_inline', 'interleaved_over_candidate',
+              'batched_fma_over_auto',
+              'interleaved_over_candidate',
               'interleaved_over_fma', 'interleaved_over_base', 'interleaved_base_over_auto',
               'interleaved_over_auto']
     args.csv.parent.mkdir(parents=True, exist_ok=True)
@@ -176,7 +172,7 @@ def main():
             if times:
                 print(f'{build:18} {sum(t < 1 for t in times):4}/{len(times):<5} '
                       f'{median(times):16.3f} {sum(t >= 2 for t in times):8}')
-        controls = ['candidate', 'fma', 'base', 'public', 'inline', 'auto']
+        controls = ['candidate', 'fma', 'base', 'auto']
         controls = [k for k in controls if any('interleaved_over_' + k in r for r in interleaved)]
         print('New uses interleaved AVX+FMA on supported x86 targets. Base uses the default SIMD backend.')
         print('size precision direction', *(f"{'new/' + k:>13}" for k in controls))

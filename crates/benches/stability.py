@@ -10,7 +10,7 @@ from statistics import median
 
 from paired_scan import command
 
-CONTROLS = ('batched_avx_fma', 'square_public', 'square_inline', 'interleaved')
+BUILDS = ('candidate', 'avx_fma', 'batched', 'batched_avx_fma', 'interleaved', 'interleaved_base')
 CASES = list(product((8, 64), ('f32', 'f64'), ('forward', 'inverse')))
 FRAMES = [('value', pad, '', '') for pad in ('16', '32', '48', '64')]
 BUFFERS = [('borrowed', '', '0', '0')]
@@ -18,20 +18,13 @@ for offset in ('16', '32', '48'):
     BUFFERS.extend([('borrowed', '', offset, '0'), ('borrowed', '', '0', offset)])
 
 
-def read_samples(text, pinned, controls=False, extra=()):
+def read_samples(text, pinned, extra=()):
     rows = list(csv.DictReader(io.StringIO(text)))
     expected = set(product(CASES, FRAMES + BUFFERS, range(1, 6)))
     for case in CASES:
-        modes = ['rustfft', 'square', 'wide', 'narrow'] if controls and case[0] == 64 else ['rustfft']
-        for mode in modes:
-            expected.update((case, (mode, *layout[1:]), r) for layout in BUFFERS for r in range(1, 6))
+        expected.update((case, ('rustfft', *layout[1:]), r) for layout in BUFFERS for r in range(1, 6))
     for case in product(extra, ('f32', 'f64'), ('forward', 'inverse')):
-        modes = ['borrowed', 'rustfft']
-        if controls and case[0] == 16:
-            modes.append('square')
-        if controls and case[0] in (32, 128):
-            modes.append('rectangle')
-        for mode in modes:
+        for mode in ('borrowed', 'rustfft'):
             expected.update((case, (mode, '', '0', '0'), r) for r in range(1, 6))
     for row in rows:
         case = int(row['size']), row['precision'], row['direction']
@@ -100,19 +93,12 @@ def matched(rows, output):
         samples[case][key][r['mode']].append(float(r['ns']))
 
     print('\nMatched immutable input, aligned buffers. Time ratios below 1 favor the numerator.')
-    print('Wide and narrow use the prior batched kernel. On AVX only the first batch changes width.')
-    print('implementation   size type direction  Monarch RustFFT  M/RustFFT  wide/M narrow/wide')
+    print('implementation   size type direction  Monarch RustFFT  M/RustFFT')
     displayed = 'pinned' if any(k[-1] == 'pinned' for k in samples) else 'normal'
     print(f'CPU placement = {displayed}')
     fields = ['implementation', 'size', 'precision', 'direction', 'affinity', 'input_mod64',
               'output_mod64', 'pairs', 'monarch_ns', 'rustfft_ns', 'monarch_over_rustfft',
-              'monarch_wins', 'wide_over_monarch', 'narrow_over_wide', 'narrow_wins',
-              'wide_ns', 'narrow_ns', 'wide_over_rustfft', 'narrow_over_rustfft']
-    fields += ['square_ns', 'square_over_monarch', 'square_over_rustfft',
-               'square_over_wide', 'square_over_narrow', 'square_wins_vs_rustfft']
-    fields += ['rectangle_ns', 'rectangle_over_monarch', 'rectangle_over_rustfft',
-               'rectangle_wins_vs_rustfft']
-    direct = []
+              'monarch_wins']
     aligned = defaultdict(dict)
     with output.open('w', newline='') as f:
         writer = csv.writer(f)
@@ -128,59 +114,24 @@ def matched(rows, output):
                 m = median(t['borrowed'] for t in trials)
                 r = median(t['rustfft'] for t in trials)
                 ratios = [t['borrowed'] / t['rustfft'] for t in trials]
-                controls = [''] * 7
-                if 'wide' in trials[0]:
-                    wide = median(t['wide'] / t['borrowed'] for t in trials)
-                    narrow = median(t['narrow'] / t['wide'] for t in trials)
-                    controls = [wide, narrow, sum(t['narrow'] < t['wide'] for t in trials),
-                                median(t['wide'] for t in trials), median(t['narrow'] for t in trials),
-                                median(t['wide'] / t['rustfft'] for t in trials),
-                                median(t['narrow'] / t['rustfft'] for t in trials)]
-                square = [''] * 6
-                rectangle = [''] * 4
-                for kernel in ('square', 'rectangle'):
-                    if kernel not in trials[0]:
-                        continue
-                    ns = median(t[kernel] for t in trials)
-                    comparisons = [median(t[kernel] / t[mode] for t in trials)
-                                   if mode in trials[0] else ''
-                                   for mode in ('borrowed', 'rustfft', 'wide', 'narrow')]
-                    wins = sum(t[kernel] < t['rustfft'] for t in trials)
-                    if kernel == 'square':
-                        square = [ns, *comparisons, wins]
-                    else:
-                        rectangle = [ns, *comparisons[:2], wins]
-                    if case[-1] == displayed and a == b == 0:
-                        direct.append((case, ns, m, r, comparisons, wins, len(trials)))
                 writer.writerow([*case, a, b, len(trials), m, r, median(ratios),
-                                 sum(x < 1 for x in ratios), *controls, *square, *rectangle])
+                                 sum(x < 1 for x in ratios)])
                 name, size, precision, direction, affinity = case
                 if affinity == displayed and a == b == 0:
-                    control = f'{wide:7.3f} {narrow:11.3f}' if 'wide' in trials[0] else '      -           -'
                     print(f'{name:16} {size:4} {precision:4} {direction:9} {m:8.2f} {r:7.2f} '
-                          f'{median(ratios):10.3f} {control}')
-
-    if direct:
-        print('\nDirect interleaved FFTs, aligned buffers. Ratios are direct time divided by each control.')
-        print('implementation   size type direction  direct  public RustFFT  /public /RustFFT  /wide /narrow  wins vs RustFFT')
-        for (name, size, precision, direction, _), ns, m, r, ratios, wins, total in direct:
-            values = ' '.join(f'{v:7.3f}' if v != '' else '      -' for v in ratios)
-            print(f'{name:16} {size:4} {precision:4} {direction:9} {ns:7.2f} {m:7.2f} {r:7.2f} '
-                  f'{values}  {wins}/{total}')
+                          f'{median(ratios):10.3f}')
 
     comparisons = [
-        ('square_public', 'batched_avx_fma', 'public/batch'),
-        ('square_inline', 'square_public', 'inline/public'),
-        ('square_inline', 'batched_avx_fma', 'inline/batch'),
-        ('interleaved', 'square_public', 'new/public'),
-        ('interleaved', 'square_inline', 'new/inline'),
+        ('interleaved', 'avx_fma', 'new/FMA'),
+        ('interleaved', 'batched_avx_fma', 'new/batch'),
         ('interleaved', 'interleaved_base', 'new/base'),
     ]
     available = [(a, b, label) for a, b, label in comparisons
                  if aligned and all(a in runs and b in runs for runs in aligned.values())]
     if available:
         print('\nPublic FFT, aligned buffers. Paired by launch across builds, lower is better.')
-        print('Public and inline select squares. New selects all interleaved plans with selective inlining.')
+        print('New and base use interleaved plans with AVX+FMA and the default backend respectively.')
+        print('FMA and batch use AVX+FMA with the default and batched plans respectively.')
         print('Check the unchanged fallback at 17.')
         print('size type direction', *(f'{label:>14}' for _, _, label in available))
         for (size, precision, direction), runs in sorted(aligned.items()):
@@ -193,12 +144,12 @@ def matched(rows, output):
 
 
 def binary_sizes(binaries, output):
-    print('\nFocused benchmark binaries including the direct controls and RustFFT.')
+    print('\nFocused benchmark binaries including RustFFT.')
     print('implementation   file_bytes text_bytes')
     with output.open('w', newline='') as file:
         writer = csv.writer(file)
         writer.writerow(['implementation', 'file_bytes', 'text_bytes'])
-        for name in CONTROLS:
+        for name in BUILDS:
             if name not in binaries:
                 continue
             binary = binaries[name] / 'scan_001_020'
@@ -251,10 +202,7 @@ def run(binaries, output, env, launches, sizes):
     placements = [('normal', None)]
     if cpus:
         placements.append(('pinned', cpus[0]))
-    names = ['candidate', 'avx_fma', 'batched', 'batched_avx_fma']
-    names.extend(name for name in CONTROLS[1:] if name in binaries)
-    if 'interleaved_base' in binaries:
-        names.append('interleaved_base')
+    names = [name for name in BUILDS if name in binaries]
     supported = {16, 17, 24, 32, 36, 40, 44, 48, 60, 72, 80, 88, 96, 120, 128, 132, 144, 160, 176, 192}
     extra = sorted(set(sizes) & supported)
     binary_sizes(binaries, output.with_name('binary-sizes.csv'))
@@ -267,7 +215,7 @@ def run(binaries, output, env, launches, sizes):
                     binary = binaries[name] / 'scan_001_020'
                     data = command([*prefix, str(binary), '--stability', str(launch), *map(str, extra)], env=env)
                     batch = [dict(implementation=name, affinity=affinity, launch=launch, **r)
-                             for r in read_samples(data, cpu, name in CONTROLS, extra)]
+                             for r in read_samples(data, cpu, extra)]
                     if not rows:
                         writer = csv.DictWriter(file, fieldnames=batch[0].keys())
                         writer.writeheader()

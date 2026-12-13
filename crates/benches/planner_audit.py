@@ -68,7 +68,6 @@ def main():
 
     batched_sizes = [n for n in sizes if n in (8, 32, 36, 64, 72, 128, 144)]
     batched_fma = 'planner-audit-batched,simd-audit-fma'
-    square = batched_fma + ',monarch-butterfly/planner-audit-square'
     interleaved = ',monarch-butterfly/planner-audit-interleaved'
     variants = {
         'candidate': (None, sizes),
@@ -76,10 +75,8 @@ def main():
         'direct': ('force-direct-primes', [n for n in sizes if n >= 160 and rader(n)]),
         'batched': ('planner-audit-batched', batched_sizes),
         'batched_avx_fma': (batched_fma, batched_sizes),
-        'square_public': (square, sizes),
         'interleaved_base': ('planner-audit-batched' + interleaved, sizes),
         'interleaved': (batched_fma + interleaved, sizes),
-        'square_inline': (square + ',monarch-butterfly/planner-audit-inline', sizes),
         'base12': ('planner-audit-base12', [n for n in sizes if n in (12, 72, 84, 96, 144, 192)]),
         'shared_radix3': ('planner-audit-shared-radix3', [n for n in sizes if n in (6, 12, 24, 48)]),
         'avx_backend': ('simd-audit-avx', sizes),

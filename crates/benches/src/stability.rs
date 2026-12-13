@@ -88,7 +88,7 @@ fn borrowed<T, const N: usize>(
 }
 
 #[inline(never)]
-fn offsets<T: FftRoots<N> + FftRoots<64> + rustfft::FftNum, const N: usize, const INVERSE: bool>(
+fn offsets<T: FftRoots<N> + rustfft::FftNum, const N: usize, const INVERSE: bool>(
     label: &str,
     launch: usize,
 ) {
@@ -131,29 +131,14 @@ fn offsets<T: FftRoots<N> + FftRoots<64> + rustfft::FftNum, const N: usize, cons
         assert_eq!(input.as_ptr().addr() % 64, a);
         assert_eq!(output.as_ptr().addr() % 64, b);
 
-        let direct = if matches!(N, 32 | 128) {
-            "rectangle"
-        } else {
-            "square"
-        };
-        let mut order = ["borrowed", "rustfft", direct, "wide", "narrow"];
-        let controls = cfg!(all(
-            feature = "planner-audit-batched",
-            feature = "simd-audit-fma"
-        ));
-        let variants = match N {
-            16 | 32 | 128 if controls => 3,
-            64 if controls => 5,
-            _ => 2,
-        };
+        let mut order = ["borrowed", "rustfft"];
         if launch % 2 == 1 {
-            order[..variants].reverse();
+            order.reverse();
         }
-        order[..variants].rotate_left((launch / 2) % variants);
-        for mode in &order[..variants] {
+        for mode in order {
             let tag = format!("{label},{mode},,{a},{b}");
             output.fill(zero);
-            match *mode {
+            match mode {
                 "borrowed" => sample(&tag, |n| {
                     borrowed(input, output, n, |x, y| {
                         *y = if INVERSE {
@@ -168,38 +153,6 @@ fn offsets<T: FftRoots<N> + FftRoots<64> + rustfft::FftNum, const N: usize, cons
                         plan.process_immutable_with_scratch(x, y, &mut scratch);
                     })
                 }),
-                #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
-                "rectangle" => sample(&tag, |n| {
-                    borrowed(input, output, n, |x, y| {
-                        *y = monarch_butterfly::audit_rectangle::<T, N, INVERSE>(x);
-                    })
-                }),
-                #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
-                "square" => sample(&tag, |n| {
-                    borrowed(input, output, n, |x, y| {
-                        *y = monarch_butterfly::audit_square::<T, N, INVERSE>(x);
-                    })
-                }),
-                #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
-                "wide" | "narrow" => {
-                    let x = input.as_slice().try_into().unwrap();
-                    let y: &mut [_; 64] = output.as_mut_slice().try_into().unwrap();
-                    // Both widths have the same entry point and inlining policy.
-                    macro_rules! width {
-                        ($narrow:literal) => {
-                            sample(&tag, |n| {
-                                borrowed::<T, 64>(x, y, n, |x, y| {
-                                    *y = monarch_butterfly::audit_fft64::<T, INVERSE, $narrow>(x);
-                                })
-                            })
-                        };
-                    }
-                    if *mode == "wide" {
-                        width!(false);
-                    } else {
-                        width!(true);
-                    }
-                }
                 _ => unreachable!(),
             }
             let tolerance = if size_of::<T>() == 4 {

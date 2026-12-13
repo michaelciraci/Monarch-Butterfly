@@ -138,17 +138,10 @@ fn butterfly8<T: FftScalar, B: SimdBackend<T>, const INVERSE: bool>(
     })
 }
 
-// B controls only the first batch. All combines use T::Simd.
 #[cfg(feature = "planner-audit-batched")]
 #[inline(always)]
-pub(super) fn apply_complex<
-    T: FftRoots<N>,
-    B: SimdBackend<T>,
-    const N: usize,
-    const INVERSE: bool,
->(
+pub(super) fn apply_complex<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
-    _: core::marker::PhantomData<B>,
 ) -> [Complex<T>; N] {
     if N == 8 {
         // Decimation in frequency puts even and odd bins in separate
@@ -186,31 +179,31 @@ pub(super) fn apply_complex<
         im: [T::zero(); N],
     };
     if N.is_multiple_of(9) {
-        rows::<T, B, N, 9>(
+        rows::<T, T::Simd, N, 9>(
             input,
             &mut rows_out,
             4,
-            Butterfly9::<T, N, INVERSE>::apply::<B>,
+            Butterfly9::<T, N, INVERSE>::apply::<T::Simd>,
             Butterfly9::<T, N, INVERSE>::apply::<ScalarBackend<T>>,
         );
         Radix2Butterfly::<N, INVERSE>::finish_batched::<T, 36>(&mut rows_out);
     } else if N == 32 {
         // Eight four-point transforms fill even an eight-lane batch.
         // Combine them as two 16-point spectra and one final radix-2.
-        rows::<T, B, N, 4>(
+        rows::<T, T::Simd, N, 4>(
             input,
             &mut rows_out,
             4,
-            radix4::<T, B, INVERSE>,
+            radix4::<T, T::Simd, INVERSE>,
             radix4::<T, ScalarBackend<T>, INVERSE>,
         );
         Radix2Butterfly::<N, INVERSE>::finish_batched::<T, 16>(&mut rows_out);
     } else {
-        rows::<T, B, N, 8>(
+        rows::<T, T::Simd, N, 8>(
             input,
             &mut rows_out,
             4,
-            butterfly8::<T, B, INVERSE>,
+            butterfly8::<T, T::Simd, INVERSE>,
             butterfly8::<T, ScalarBackend<T>, INVERSE>,
         );
         Radix2Butterfly::<N, INVERSE>::finish_batched::<T, 32>(&mut rows_out);
