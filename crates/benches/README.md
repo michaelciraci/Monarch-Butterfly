@@ -1,5 +1,7 @@
 # Fast performance scan
 
+See the [backend scorecard](#backend-scorecard) for full 800-case comparisons.
+
 `scan.py` measures Monarch's forward and inverse transforms in `f32` and `f64`.
 It compiles sizes 1 through 200 in ten separate 20-size binaries, keeping peak
 compiler memory below a single 200-size target. Each case runs for a short
@@ -163,15 +165,46 @@ with longer, alternating trials and compare ratios within each runner. RustFFT
 may choose different algorithms and instructions, and its benchmark copies the
 input into an in-place buffer.
 
-## Full x86 backend audit
+## Backend scorecard
 
-The `Full x86 backend audit` workflow compares Monarch with RustFFT's automatic,
-SSE, and scalar planners for all sizes 1–200, both precisions, and both
-directions. It measures the default plans and the experimental interleaved
-plans on both the SSE2 and AVX+FMA backends. The report counts wins
-against automatic RustFFT using three paired trials per case. Each case
-is one length, precision and direction. Monarch receives an array by
-value and RustFFT copies the input before its in-place transform.
+Open the latest successful [Full backend scorecard](https://github.com/michaelciraci/Monarch-Butterfly/actions/workflows/backend-audit.yml)
+run for the seven-row table. Each full run publishes its table in the job summary
+and saves `scorecard.md` and `scorecard.csv` in the `backend-scorecard` artifact.
+The CSV includes the commit for tracking changes. Focused runs cover selected
+lengths only and leave the full results unchanged.
+
+Each backend has 800 comparisons against RustFFT's automatic planner, covering
+lengths 1–200, f32 and f64, forward and inverse. Each case uses the median of
+three within-trial Monarch/RustFFT time ratios. Ratios below one count as
+Monarch wins and exact ties count separately. These timings include passing
+Monarch an array by value and copying RustFFT's input before its in-place FFT.
+Use the [matched buffers comparison](#comparing-identical-input-and-output-buffers)
+for immutable input.
+
+### Historical baseline
+
+These are the last complete sweeps before the combined workflow. The source
+links identify the different revisions and runs. All seven rows had zero ties.
+
+| Backend | Monarch wins | RustFFT wins | Monarch win rate | Source |
+|---|---:|---:|---:|---|
+| NEON — Apple Silicon | 442 | 358 | 55.25% | [f9b31dd][arm-baseline] |
+| NEON — Linux ARM | 386 | 414 | 48.25% | [f9b31dd][arm-baseline] |
+| SSE2 | 183 | 617 | 22.88% | [fd825f9][x86-baseline] |
+| AVX | 270 | 530 | 33.75% | [0d74e3f][avx-baseline] |
+| AVX+FMA | 342 | 458 | 42.75% | [fd825f9][x86-baseline] |
+| SSE2 + interleaved | 192 | 608 | 24.00% | [fd825f9][x86-baseline] |
+| AVX+FMA + interleaved | 379 | 421 | 47.38% | [fd825f9][x86-baseline] |
+
+[arm-baseline]: https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/48984128097
+[avx-baseline]: https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/48980880452
+[x86-baseline]: https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/49053093679
+
+### Full audit
+
+Each host runs four 50-length jobs. The two ARM rows use default dispatch.
+The ARM artifacts also contain interleaved measurements. The x86 jobs test
+five Monarch builds and RustFFT's automatic, SSE and scalar planners.
 
 In `families.csv`, compare `interleaved_over_fma` to measure the planner
 and inlining change on AVX+FMA. Compare `interleaved_over_base` to
@@ -179,8 +212,7 @@ measure the backend change with the same planner. The columns
 `interleaved_base_over_auto` and `interleaved_over_auto` compare the two
 interleaved builds with automatic RustFFT. A ratio below one favors the numerator.
 
-Four independent x86 runner jobs cover 50 sizes each. The workflow
-uses three alternating trials of three 5 ms measurement rounds, and saves the
+The workflow uses three alternating trials of three 5 ms measurement rounds, and saves the
 individual trial results, toolchain/CPU metadata, and a CSV grouped by inferred
 planner and factorization. The runner and benchmark settings for each shard are
 recorded; do not compare absolute times between shards. RustFFT's SSE and scalar
@@ -189,10 +221,19 @@ their ratios do not isolate SIMD width. Use longer paired measurements to
 confirm individual cases before changing dispatch.
 
 The benchmark warms up each RustFFT case for 500 ms, so this full audit takes
-substantially longer than the focused performance workflow. Trigger it from
-Actions; until it is present on the default branch, a push to the working branch
-that changes its workflow or report script also triggers it. The report script
-can also analyze existing `planner_audit.py` or `paired_scan.py` results:
+substantially longer than the focused performance workflow. The full audit
+runs on manual dispatch and when a push to `convert-proc-macro-to-const-generics`
+changes `backend-audit.yml`, `analyze_families.py` or `scorecard.py`.
+
+To regenerate the table, download the 12 measurement artifacts from one
+full run into a directory with one subdirectory per artifact. The command
+requires the full commit SHA and rejects incomplete or mixed results.
+
+```sh
+python3 crates/benches/scorecard.py "$ARTIFACTS" --revision "$SHA" --csv scorecard.csv
+```
+
+For individual `planner_audit.py` or `paired_scan.py` results, run
 
 ```sh
 python3 crates/benches/analyze_families.py results.json --csv families.csv

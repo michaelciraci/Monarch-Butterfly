@@ -1,4 +1,4 @@
-name: Full x86 backend audit
+name: Full backend scorecard
 
 on:
   workflow_dispatch:
@@ -7,23 +7,29 @@ on:
     paths:
       - '.github/workflows/backend-audit.yml'
       - 'crates/benches/analyze_families.py'
+      - 'crates/benches/scorecard.py'
 
 permissions:
   contents: read
 
 jobs:
   audit:
-    name: x86 sizes ${{ matrix.sizes }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    name: ${{ matrix.host.name }} sizes ${{ matrix.sizes }}
+    runs-on: ${{ matrix.host.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
+        host:
+          - {name: x86, runner: ubuntu-24.04}
+          - {name: linux-arm, runner: ubuntu-24.04-arm}
+          - {name: apple, runner: macos-15}
         sizes: ['1-50', '51-100', '101-150', '151-200']
     env:
       CARGO_BUILD_JOBS: '1'
       RUSTFLAGS: '-C target-cpu=native'
       AUDIT_SIZES: ${{ matrix.sizes }}
+      AUDIT_HOST: ${{ matrix.host.name }}
     steps:
       - uses: actions/checkout@v4
       - name: Select stable Rust
@@ -32,34 +38,63 @@ jobs:
           rustup default stable
       - name: Check source checkout
         run: test -z "$(git status --porcelain)"
-      - name: Compare default and interleaved FFTs with RustFFT automatic, SSE and scalar planners
+      - name: Compare FFTs with RustFFT on the same runner
         shell: bash
+        env:
+          AUDIT_OUTPUT: ${{ runner.temp }}/backend-audit
         run: |
           set -o pipefail
-          mkdir -p "$RUNNER_TEMP/backend-audit"
-          rustc -C target-cpu=native --print cfg > "$RUNNER_TEMP/backend-audit/target-cfg.txt"
-          grep -Fx 'target_feature="avx"' "$RUNNER_TEMP/backend-audit/target-cfg.txt"
-          grep -Fx 'target_feature="fma"' "$RUNNER_TEMP/backend-audit/target-cfg.txt"
+          mkdir -p "$AUDIT_OUTPUT"
+          rustc -C target-cpu=native --print cfg > "$AUDIT_OUTPUT/target-cfg.txt"
+          options=(--variant interleaved_base)
+          if [[ "$AUDIT_HOST" == x86 ]]; then
+            grep -Fx 'target_feature="avx"' "$AUDIT_OUTPUT/target-cfg.txt"
+            grep -Fx 'target_feature="fma"' "$AUDIT_OUTPUT/target-cfg.txt"
+            options+=(--variant avx_backend --variant avx_fma --variant interleaved --probe-rustfft-backends)
+          else
+            grep -Fx 'target_feature="neon"' "$AUDIT_OUTPUT/target-cfg.txt"
+          fi
           python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
-            --variant interleaved_base --variant interleaved --variant avx_fma \
-            --probe-rustfft-backends --trials 3 --rounds 3 --budget-ms 5 \
-            --output "$RUNNER_TEMP/backend-audit/results.json" \
-            > "$RUNNER_TEMP/backend-audit/measurements.txt"
-          python3 -c 'import json,sys; m=json.load(open(sys.argv[1]))["metadata"]; assert set(m["rustfft_backend_probes"]) == {"scalar", "sse"}, "RustFFT SSE and scalar probes required"' \
-            "$RUNNER_TEMP/backend-audit/results.json"
-          python3 crates/benches/analyze_families.py "$RUNNER_TEMP/backend-audit/results.json" \
-            --csv "$RUNNER_TEMP/backend-audit/families.csv" \
-            | tee "$RUNNER_TEMP/backend-audit/families.txt"
+            "${options[@]}" --trials 3 --rounds 3 --budget-ms 5 \
+            --output "$AUDIT_OUTPUT/results.json" > "$AUDIT_OUTPUT/measurements.txt"
+          if [[ "$AUDIT_HOST" == x86 ]]; then
+            python3 -c 'import json,sys; m=json.load(open(sys.argv[1]))["metadata"]; assert set(m["rustfft_backend_probes"]) == {"scalar", "sse"}, "RustFFT SSE and scalar probes required"' \
+              "$AUDIT_OUTPUT/results.json"
+          fi
+          python3 crates/benches/analyze_families.py "$AUDIT_OUTPUT/results.json" \
+            --csv "$AUDIT_OUTPUT/families.csv" | tee "$AUDIT_OUTPUT/families.txt"
           {
             echo '```'
-            cat "$RUNNER_TEMP/backend-audit/families.txt"
+            cat "$AUDIT_OUTPUT/families.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload measurements
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: x86-backend-audit-${{ matrix.sizes }}
+          name: ${{ matrix.host.name }}-backend-audit-${{ matrix.sizes }}
           path: ${{ runner.temp }}/backend-audit/
           if-no-files-found: warn
           retention-days: 7
+
+  scorecard:
+    needs: audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-backend-audit-*'
+          path: ${{ runner.temp }}/shards
+      - name: Publish seven full comparisons
+        shell: bash
+        run: |
+          python3 crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
+            --csv scorecard.csv | tee scorecard.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-scorecard
+          path: |
+            scorecard.md
+            scorecard.csv
+          if-no-files-found: error
