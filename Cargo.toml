@@ -24,6 +24,8 @@ planner-audit-batched = []
 # Independent switches for public kernel selection and call-site inlining.
 planner-audit-square = []
 planner-audit-inline = []
+# Inline the interleaved kernels while leaving other plans behind a normal call.
+planner-audit-interleaved = ["planner-audit-square"]
 # Compile-time-only backend experiment; requires an AVX-enabled target.
 simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]

@@ -53,7 +53,7 @@ def analyze(path):
     results = document['results']
     trials = defaultdict(dict)
     backends = ('avx_backend', 'avx_fma', 'previous_avx_fma', 'batched', 'batched_avx_fma',
-                'square_public', 'square_inline')
+                'square_public', 'square_inline', 'interleaved')
     for row in results:
         impl = row['implementation']
         if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar', *backends):
@@ -94,6 +94,9 @@ def analyze(path):
             ('batched_fma_over_auto', 'batched_avx_fma', 'rustfft'),
             ('square_inline_over_public', 'square_inline', 'square_public'),
             ('square_inline_over_auto', 'square_inline', 'rustfft'),
+            ('interleaved_over_public', 'interleaved', 'square_public'),
+            ('interleaved_over_inline', 'interleaved', 'square_inline'),
+            ('interleaved_over_auto', 'interleaved', 'rustfft'),
             ('candidate_over_sse', 'candidate', 'rustfft_sse'),
             ('candidate_over_scalar', 'candidate', 'rustfft_scalar'),
             ('sse_over_auto', 'rustfft_sse', 'rustfft'),
@@ -136,7 +139,8 @@ def main():
               'avx_over_candidate', 'avx_over_auto', 'fma_over_avx',
               'fma_over_candidate', 'fma_over_auto', 'fma_over_previous_fma',
               'batched_over_candidate', 'batched_fma_over_fma', 'batched_fma_over_batched',
-              'batched_fma_over_auto', 'square_inline_over_public', 'square_inline_over_auto']
+              'batched_fma_over_auto', 'square_inline_over_public', 'square_inline_over_auto',
+              'interleaved_over_public', 'interleaved_over_inline', 'interleaved_over_auto']
     args.csv.parent.mkdir(parents=True, exist_ok=True)
     with args.csv.open('w', newline='') as output:
         writer = csv.DictWriter(output, fieldnames=fields)
@@ -153,6 +157,15 @@ def main():
             print(f"{row['size']:4} {row['precision']:9} {row['direction']:9} "
                   f"{row['batched_over_candidate']:13.3f} {row['batched_fma_over_fma']:13.3f} "
                   f"{row['batched_fma_over_batched']:15.3f} {row['batched_fma_over_auto']:17.3f}")
+        print()
+    interleaved = [r for r in rows if 'interleaved_over_auto' in r]
+    if interleaved:
+        print('By-value interleaved calls vs public, globally inlined and copy-plus-in-place RustFFT.')
+        print('size precision direction new/public new/inline new/RustFFT')
+        for row in interleaved:
+            ratios = [row.get('interleaved_over_' + name) for name in ('public', 'inline', 'auto')]
+            print(f"{row['size']:4} {row['precision']:9} {row['direction']:9}",
+                  *(f'{v:10.3f}' if v is not None else '         -' for v in ratios))
         print()
     comparison = [r for r in rows if 'fma_over_previous_fma' in r]
     if comparison:

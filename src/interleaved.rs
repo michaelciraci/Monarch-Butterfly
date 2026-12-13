@@ -4,6 +4,31 @@
 use super::{scalar_twiddle, Complex, FftRoots, FftScalar, SimdBackend};
 use core::array::from_fn;
 
+#[cfg(feature = "planner-audit-interleaved")]
+mod mixed;
+
+#[cfg(feature = "planner-audit-square")]
+pub(super) const fn supports(n: usize) -> bool {
+    matches!(n, 16 | 64)
+        || (cfg!(feature = "planner-audit-interleaved")
+            && matches!(n, 24 | 32 | 48 | 72 | 96 | 128))
+}
+
+#[cfg(feature = "planner-audit-square")]
+#[inline(always)]
+pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    input: &[Complex<T>; N],
+) -> [Complex<T>; N] {
+    match N {
+        16 | 64 => audit_square::<_, N, INVERSE>(input),
+        #[cfg(feature = "planner-audit-interleaved")]
+        32 | 128 => audit_rectangle::<_, N, INVERSE>(input),
+        #[cfg(feature = "planner-audit-interleaved")]
+        24 | 48 | 72 | 96 => mixed::apply::<_, N, INVERSE>(input),
+        _ => unreachable!("unsupported interleaved length"),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Row<T>([Complex<T>; 4]);
 
@@ -167,7 +192,10 @@ pub fn audit_square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 
 // A 16-point column transform by decimation in frequency. The sums
 // produce even bins and the rotated differences produce odd bins.
-#[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+#[cfg(any(
+    feature = "planner-audit-interleaved",
+    all(feature = "planner-audit-batched", feature = "simd-audit-fma")
+))]
 #[inline(always)]
 fn sixteen<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     [a, b, c, d]: [[Row<T>; 4]; 4],
@@ -209,8 +237,11 @@ fn sixteen<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     ]
 }
 
-/// Direct-only control for the 8×4 and 8×16 decompositions.
-#[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+/// Direct control for the 8×4 and 8×16 decompositions.
+#[cfg(any(
+    feature = "planner-audit-interleaved",
+    all(feature = "planner-audit-batched", feature = "simd-audit-fma")
+))]
 #[doc(hidden)]
 #[inline(always)]
 pub fn audit_rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
@@ -243,24 +274,51 @@ pub fn audit_rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 
 #[cfg(all(test, feature = "planner-audit-square"))]
 #[test]
-fn public_dispatch_is_limited_to_squares() {
+fn public_dispatch() {
     use super::{Algorithm, FftPlan};
     assert!(matches!(
         FftPlan::<16, false>::algorithm::<f32>(),
-        Algorithm::Square
+        Algorithm::Interleaved
     ));
     assert!(matches!(
         FftPlan::<64, true>::algorithm::<f64>(),
-        Algorithm::Square
+        Algorithm::Interleaved
     ));
-    for other in [
-        FftPlan::<8, true>::algorithm::<f64>(),
-        FftPlan::<32, false>::algorithm::<f32>(),
-        FftPlan::<128, true>::algorithm::<f64>(),
+    for plan in [
+        FftPlan::<24, false>::algorithm::<f32>(),
+        FftPlan::<32, true>::algorithm::<f64>(),
+        FftPlan::<48, true>::algorithm::<f32>(),
+        FftPlan::<72, false>::algorithm::<f64>(),
+        FftPlan::<96, true>::algorithm::<f32>(),
+        FftPlan::<128, false>::algorithm::<f64>(),
     ] {
-        #[cfg(feature = "planner-audit-batched")]
-        assert!(matches!(other, Algorithm::Batched));
-        #[cfg(not(feature = "planner-audit-batched"))]
-        assert!(matches!(other, Algorithm::Radix2));
+        assert_eq!(
+            matches!(plan, Algorithm::Interleaved),
+            cfg!(feature = "planner-audit-interleaved")
+        );
     }
+    #[cfg(feature = "planner-audit-batched")]
+    assert!(matches!(
+        FftPlan::<8, true>::algorithm::<f64>(),
+        Algorithm::Batched
+    ));
+    #[cfg(not(feature = "planner-audit-batched"))]
+    assert!(matches!(
+        FftPlan::<8, true>::algorithm::<f64>(),
+        Algorithm::Radix2
+    ));
+    assert!(matches!(
+        FftPlan::<17, false>::algorithm::<f32>(),
+        Algorithm::OddButterfly
+    ));
+    #[cfg(feature = "planner-audit-batched")]
+    assert!(matches!(
+        FftPlan::<36, false>::algorithm::<f32>(),
+        Algorithm::Batched
+    ));
+    #[cfg(not(feature = "planner-audit-batched"))]
+    assert!(matches!(
+        FftPlan::<36, false>::algorithm::<f32>(),
+        Algorithm::Composite
+    ));
 }

@@ -219,29 +219,41 @@ branch, changes to its workflow or script on the working branch also trigger it.
 
 ## AVX and FMA backend experiment
 
-The `AVX backend experiment` workflow measures sizes 8, 16, 17, 24, 32, 64, 72 and 128
-on one x86 runner. It compares the previous and current AVX+FMA builds, the
-current default SSE2 backend and RustFFT in both precisions and directions.
-At 8, 32, 64, 72 and 128 it also measures the batched plan with SSE2 and
-AVX+FMA. The `batch+FMA/FMA` column isolates the plan change on AVX+FMA.
-`batch+FMA/batch` compares the two backends on the same batched plan.
-The focused job adds two experimental builds to isolate the effects of
-changing the public FFT plan and forcing the public entry points inline.
+The `AVX backend experiment` workflow measures 8, 16, 17, 24, 32, 36,
+48, 64, 72, 96 and 128 points on one x86 runner. It compares the previous
+and current AVX+FMA builds, the default SSE2 backend and RustFFT in both
+precisions and directions. At 8, 32, 36, 64, 72 and 128 it also tests the
+batched plan with SSE2 and AVX+FMA. The `batch+FMA/FMA` column measures
+the plan change on AVX+FMA. The `batch+FMA/batch` column compares
+backends with the same plan.
 
-| Build | Public plan at 16 and 64 | Inlining of `fft` and `ifft` |
+### Public interleaved plans
+
+The focused job runs four builds with the same direct controls.
+
+| Build | Public plans | Inlining of `fft` and `ifft` |
 | --- | --- | --- |
-| `batched_avx_fma` | Ordinary 16 and batched 64 | Compiler choice |
-| `square_public` | Interleaved 4×4 and 8×8 | Compiler choice |
-| `square_inline` | Interleaved 4×4 and 8×8 | Forced at all sizes |
+| `batched_avx_fma` | Batched where available | Compiler choice |
+| `square_public` | 4×4 at 16 and 8×8 at 64, otherwise as above | Compiler choice |
+| `square_inline` | Same as `square_public` | Forced at all sizes |
+| `interleaved` | Eight interleaved lengths, otherwise as in `batched_avx_fma` | Forced for interleaved kernels, compiler choice for the fallback |
 
-The last two builds add `planner-audit-square` to the batched AVX+FMA
-build. The third also adds `planner-audit-inline`. Both flags are opt-in.
-The paired public timings in `stability.txt` compare aligned buffers
-across builds by launch number. Check sizes 8, 17, 24, 32, 72 and 128
-for regressions from inlining. Their public plans stay the same.
+The last build enables `planner-audit-interleaved`, which includes
+`planner-audit-square`. Its two passes use 4×4, 8×4, 8×8 and 8×16 at the
+four powers of two, and 6×4, 12×4, 12×6 and 12×8 at 24, 48, 72 and 96.
+The public wrappers inline the selected kernels. For other lengths they
+borrow the input for a separate function with no inline hint.
+Adding `planner-audit-inline` forces that function inline too. All these
+experiments are opt-in.
+
+Use the public FFT table in `stability.txt` for ratios of aligned borrowed
+calls paired by launch. Compare `new/inline` at 16 and 64 to check that
+selective inlining retains the square kernel gains. Check `new/public` at
+8, 17 and 36 for effects on unrelated plans. At the six other lengths
+the new build also changes the algorithm. Use `monarch_over_rustfft` in
+`matched.csv` to compare public calls to RustFFT within one process.
 `binary-sizes.csv` reports file and text section sizes in bytes for the
-same focused executables. These include RustFFT and the direct controls,
-so the deltas describe this benchmark workload.
+focused executables, including RustFFT and the direct controls.
 
 The baseline is the parent of the most recent first-parent commit touching
 `src/` or `Cargo.toml`. This keeps a separate workflow commit from changing
@@ -256,7 +268,10 @@ the execution order with three 8 ms rounds per case. A value of 0.90 in
 includes both revisions, the CPU, compiler and individual trial results.
 For by-value calls, `square_inline_over_public` in `families.csv` measures
 the inlining change and `square_inline_over_auto` compares to RustFFT
-with a timed input copy. Keep these separate from the matched timings.
+with a timed input copy. The `interleaved_over_public`,
+`interleaved_over_inline` and `interleaved_over_auto` columns compare
+the new public path with the two square builds and RustFFT respectively.
+Keep these separate from the matched timings.
 
 The `simd-audit-avx` feature selects 256-bit vectors only when compiling x86-64
 with the target AVX feature enabled. `simd-audit-fma` also selects fused
@@ -301,11 +316,11 @@ favors the numerator.
 | `rectangle_over_monarch`, `rectangle_over_rustfft` | Direct rectangular kernel divided by the public call and RustFFT at 32 or 128 |
 | `rectangle_wins_vs_rustfft` | Launches where the rectangular kernel beat RustFFT, out of `pairs` |
 
-All three builds above call `audit_square` at 16 and 64 and
+All four builds above call `audit_square` at 16 and 64 and
 `audit_rectangle` at 32 and 128. These direct calls are forced inline.
 Both kernels keep complex pairs interleaved across two butterfly passes
-with twiddle multiplication and a transpose in between. The rectangular
-8×4 and 8×16 plans are available only as direct controls.
+with twiddle multiplication and a transpose in between. The `interleaved`
+build also uses the rectangular kernels through the public API.
 
 At 64 the wide and narrow controls always use the earlier batched
 algorithm with the same radix-4 and radix-2 finishing stages. Compare
@@ -354,8 +369,8 @@ To reproduce on an AVX+FMA host, run
 ```sh
 python3 crates/benches/planner_audit.py --source . --single-binary --stability \
   --variant avx_fma --variant batched --variant batched_avx_fma \
-  --variant square_public --variant square_inline \
-  --sizes 8,16,17,24,32,64,72,128 --trials 7 --rounds 3 --budget-ms 8 \
+  --variant square_public --variant square_inline --variant interleaved \
+  --sizes 8,16,17,24,32,36,48,64,72,96,128 --trials 7 --rounds 3 --budget-ms 8 \
   --output crates/benches/results/stability/results.json
 ```
 

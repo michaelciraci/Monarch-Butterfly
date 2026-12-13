@@ -10,7 +10,7 @@ from statistics import median
 
 from paired_scan import command
 
-CONTROLS = ('batched_avx_fma', 'square_public', 'square_inline')
+CONTROLS = ('batched_avx_fma', 'square_public', 'square_inline', 'interleaved')
 CASES = list(product((8, 64), ('f32', 'f64'), ('forward', 'inverse')))
 FRAMES = [('value', pad, '', '') for pad in ('16', '32', '48', '64')]
 BUFFERS = [('borrowed', '', '0', '0')]
@@ -168,17 +168,27 @@ def matched(rows, output):
             print(f'{name:16} {size:4} {precision:4} {direction:9} {ns:7.2f} {m:7.2f} {r:7.2f} '
                   f'{values}  {wins}/{total}')
 
-    if aligned and all(set(CONTROLS) <= runs.keys() for runs in aligned.values()):
+    comparisons = [
+        ('square_public', 'batched_avx_fma', 'public/batch'),
+        ('square_inline', 'square_public', 'inline/public'),
+        ('square_inline', 'batched_avx_fma', 'inline/batch'),
+        ('interleaved', 'square_public', 'new/public'),
+        ('interleaved', 'square_inline', 'new/inline'),
+    ]
+    available = [(a, b, label) for a, b, label in comparisons
+                 if aligned and all(a in runs and b in runs for runs in aligned.values())]
+    if available:
         print('\nPublic FFT, aligned buffers. Paired by launch across builds, lower is better.')
-        print('Only 16 and 64 change plans. Other sizes check the effect of forced inlining.')
-        print('size type direction  square/batched inline/square inline/batched')
+        print('Public and inline select squares. New selects all interleaved plans with selective inlining.')
+        print('Check fallback behavior at 8, 17 and 36.')
+        print('size type direction', *(f'{label:>14}' for _, _, label in available))
         for (size, precision, direction), runs in sorted(aligned.items()):
-            old, new, inline = (runs[k] for k in CONTROLS)
-            if not old.keys() == new.keys() == inline.keys():
-                raise ValueError(f'unpaired launches at {size} {precision} {direction}')
-            ratios = [median(x[i] / y[i] for i in old)
-                      for x, y in ((new, old), (inline, new), (inline, old))]
-            print(f'{size:4} {precision:4} {direction:9}', *(f'{v:13.3f}' for v in ratios))
+            ratios = []
+            for a, b, _ in available:
+                if runs[a].keys() != runs[b].keys():
+                    raise ValueError(f'unpaired launches at {size} {precision} {direction}')
+                ratios.append(median(runs[a][i] / runs[b][i] for i in runs[a]))
+            print(f'{size:4} {precision:4} {direction:9}', *(f'{v:14.3f}' for v in ratios))
 
 
 def binary_sizes(binaries, output):
@@ -242,7 +252,7 @@ def run(binaries, output, env, launches, sizes):
         placements.append(('pinned', cpus[0]))
     names = ['candidate', 'avx_fma', 'batched', 'batched_avx_fma']
     names.extend(name for name in CONTROLS[1:] if name in binaries)
-    extra = sorted(set(sizes) & {16, 17, 24, 32, 72, 128})
+    extra = sorted(set(sizes) & {16, 17, 24, 32, 36, 48, 72, 96, 128})
     binary_sizes(binaries, output.with_name('binary-sizes.csv'))
     rows = []
     with output.open('w', newline='') as file:

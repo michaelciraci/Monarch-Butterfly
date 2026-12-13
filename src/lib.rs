@@ -12,7 +12,13 @@ const MAX_CONV_LEN: usize = 512;
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
-#[cfg_attr(feature = "planner-audit-inline", inline(always))]
+#[cfg_attr(
+    any(
+        feature = "planner-audit-inline",
+        feature = "planner-audit-interleaved"
+    ),
+    inline(always)
+)]
 pub fn fft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> [Complex<T>; N] {
     const {
         assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
@@ -24,7 +30,13 @@ pub fn fft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> 
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
-#[cfg_attr(feature = "planner-audit-inline", inline(always))]
+#[cfg_attr(
+    any(
+        feature = "planner-audit-inline",
+        feature = "planner-audit-interleaved"
+    ),
+    inline(always)
+)]
 pub fn ifft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> [Complex<T>; N] {
     const {
         assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
@@ -40,6 +52,27 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
     }
     assert_eq!(input.len(), N, "input length must match FFT size");
+    #[cfg(feature = "planner-audit-interleaved")]
+    if const { !interleaved::supports(N) } {
+        return fallback::<N, INVERSE, T>(input.try_into().unwrap());
+    }
+    apply_plan::<N, INVERSE, T>(input)
+}
+
+// Borrow across this boundary. Moving an owned array into a second
+// by-value function can copy the entire input again after inlining.
+#[cfg(feature = "planner-audit-interleaved")]
+#[cfg_attr(feature = "planner-audit-inline", inline(always))]
+fn fallback<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+) -> [Complex<T>; N] {
+    apply_plan::<N, INVERSE, T>(input)
+}
+
+#[inline(always)]
+fn apply_plan<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>],
+) -> [Complex<T>; N] {
     // These first stages consume the original interleaved samples. Keep the
     // ordinary plans' input conversion and inlining decisions unchanged.
     #[cfg(any(
@@ -49,8 +82,8 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     ))]
     match const { FftPlan::<N, INVERSE>::algorithm::<T>() } {
         #[cfg(feature = "planner-audit-square")]
-        Algorithm::Square => {
-            return square::audit_square::<T, N, INVERSE>(input.try_into().unwrap())
+        Algorithm::Interleaved => {
+            return interleaved::apply::<T, N, INVERSE>(input.try_into().unwrap())
         }
         #[cfg(feature = "planner-audit-batched")]
         Algorithm::Batched => {
@@ -1523,22 +1556,28 @@ mod radix3_power_of_two_planner_tests {
 
     #[test]
     fn selects_radix3_family_plans() {
-        assert!(matches!(
-            FftPlan::<24, false>::algorithm::<f32>(),
-            Algorithm::Radix3PowerOfTwo
-        ));
-        assert!(matches!(
-            FftPlan::<48, true>::algorithm::<f64>(),
-            Algorithm::Radix3PowerOfTwo
-        ));
         for plan in [
-            FftPlan::<96, false>::algorithm::<f32>(),
-            FftPlan::<192, true>::algorithm::<f64>(),
+            FftPlan::<24, false>::algorithm::<f32>(),
+            FftPlan::<48, true>::algorithm::<f64>(),
         ] {
+            #[cfg(feature = "planner-audit-interleaved")]
+            assert!(matches!(plan, Algorithm::Interleaved));
+            #[cfg(not(feature = "planner-audit-interleaved"))]
+            assert!(matches!(plan, Algorithm::Radix3PowerOfTwo));
+        }
+        for (size, plan) in [
+            (96, FftPlan::<96, false>::algorithm::<f32>()),
+            (192, FftPlan::<192, true>::algorithm::<f64>()),
+        ] {
+            #[cfg(feature = "planner-audit-interleaved")]
+            if size == 96 {
+                assert!(matches!(plan, Algorithm::Interleaved));
+                continue;
+            }
             #[cfg(feature = "planner-audit-base12")]
-            assert!(matches!(plan, Algorithm::Base12));
+            assert!(matches!(plan, Algorithm::Base12), "size {size}");
             #[cfg(not(feature = "planner-audit-base12"))]
-            assert!(matches!(plan, Algorithm::Composite));
+            assert!(matches!(plan, Algorithm::Composite), "size {size}");
         }
     }
 
@@ -1563,7 +1602,7 @@ enum Algorithm {
     #[cfg(feature = "planner-audit-batched")]
     Batched,
     #[cfg(feature = "planner-audit-square")]
-    Square,
+    Interleaved,
     OddButterfly,
     Composite,
 }
@@ -1607,8 +1646,8 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 
     const fn algorithm<T: FftScalar>() -> Algorithm {
         #[cfg(feature = "planner-audit-square")]
-        if matches!(N, 16 | 64) {
-            return Algorithm::Square;
+        if interleaved::supports(N) {
+            return Algorithm::Interleaved;
         }
         #[cfg(feature = "planner-audit-batched")]
         if matches!(N, 8 | 32 | 36 | 64 | 72 | 128 | 144) {
@@ -1633,7 +1672,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             #[cfg(feature = "planner-audit-batched")]
             Algorithm::Batched => unreachable!("batched input handled by transform"),
             #[cfg(feature = "planner-audit-square")]
-            Algorithm::Square => unreachable!("square input handled by transform"),
+            Algorithm::Interleaved => unreachable!("interleaved input handled by transform"),
             Algorithm::Identity => input,
             Algorithm::Radix2 => Radix2Butterfly::<N, INVERSE>::split(input),
             Algorithm::Rader => Rader::<N, INVERSE>::split(input),
@@ -2915,10 +2954,10 @@ mod batched;
     feature = "planner-audit-square",
     all(feature = "planner-audit-batched", feature = "simd-audit-fma")
 ))]
-mod square;
+mod interleaved;
 #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
 #[doc(hidden)]
-pub use square::{audit_rectangle, audit_square};
+pub use interleaved::{audit_rectangle, audit_square};
 
 /// Benchmark control for the first batch only. The final radix-4 and radix-2
 /// stages use the same backend as the ordinary batched transform.

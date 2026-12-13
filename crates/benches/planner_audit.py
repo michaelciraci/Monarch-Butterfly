@@ -74,6 +74,7 @@ def main():
         'batched': ('planner-audit-batched', batched_sizes),
         'batched_avx_fma': (batched_fma, batched_sizes),
         'square_public': (square, sizes),
+        'interleaved': (batched_fma + ',monarch-butterfly/planner-audit-interleaved', sizes),
         'square_inline': (square + ',monarch-butterfly/planner-audit-inline', sizes),
         'base12': ('planner-audit-base12', [n for n in sizes if n in (12, 72, 84, 96, 144, 192)]),
         'shared_radix3': ('planner-audit-shared-radix3', [n for n in sizes if n in (6, 12, 24, 48)]),
