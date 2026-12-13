@@ -523,12 +523,12 @@ python3 crates/benches/planner_audit.py --source . --single-binary \
   --trials 5 --rounds 3 --budget-ms 8 --output crates/benches/results/batched-local.json
 ```
 
-The optional `--single-binary` flag compiles the same list of up to 20
-lengths into one scan executable per Monarch variant. The audit still
-verifies and times only the applicable cases for each variant. Use the
-same size list and binary layout on both sides of a comparison. Omitting
-the flag preserves the normal 20-size shards. The JSON metadata records
-which mode was used.
+For focused comparisons, pass `--single-binary` with an explicit `--sizes`
+list or range. Each Monarch variant compiles the full selection into one
+executable, even when the list exceeds 20 lengths. The audit verifies and
+times only the applicable cases for each variant. For broad sweeps, omit
+`--single-binary` to keep the normal 20-size shards and limit compiler
+memory use. The JSON metadata records which mode was used.
 
 For the forward comparison with both input and output arrays passed by value:
 

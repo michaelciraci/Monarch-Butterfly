@@ -37,12 +37,12 @@ def main():
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--avx-fma-baseline', type=Path,
                         help='also measure AVX+FMA from this checkout alongside --variant avx_fma')
-    parser.add_argument('--sizes', default='1-200')
+    parser.add_argument('--sizes', help='FFT lengths or ranges (default: 1-200 for sharded scans)')
     parser.add_argument('--trials', type=int, default=3)
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--budget-ms', type=int, default=3)
     parser.add_argument('--single-binary', action='store_true',
-                        help='compile up to 20 selected sizes together for each implementation')
+                        help='compile all lengths specified by --sizes together for each implementation')
     parser.add_argument('--stability', action='store_true',
                         help='diagnose timing variability at 8 and 64 after the focused AVX audit')
     parser.add_argument('--probe-rustfft-backends', action='store_true',
@@ -55,9 +55,9 @@ def main():
         parser.error('trials, rounds, and budget must be positive')
     if not args.verify_only and args.output is None:
         parser.error('--output is required unless --verify-only is set')
-    sizes = sizes_from_spec(args.sizes)
-    if args.single_binary and len(sizes) > 20:
-        parser.error('--single-binary accepts at most 20 sizes')
+    if args.single_binary and args.sizes is None:
+        parser.error('--single-binary requires an explicit --sizes list or range')
+    sizes = sizes_from_spec(args.sizes if args.sizes is not None else '1-200')
     source = args.source.resolve()
     env = os.environ.copy()
     env.setdefault('RUSTFLAGS', '-C target-cpu=native')
@@ -101,11 +101,12 @@ def main():
             parser.error('--avx-fma-baseline requires --variant avx_fma')
         variants['previous_avx_fma'] = variants['avx_fma']
         sources['previous_avx_fma'] = args.avx_fma_baseline.resolve()
-    groups = {low: [n for n in sizes if low <= n < low + 20] for low in range(1, 201, 20)}
-    groups = {low: group for low, group in groups.items() if group}
     if args.single_binary:
-        # Reuse the first scan target in the temporary harness.
+        # The generated driver replaces the first shard with the full selection.
         groups = {1: sizes}
+    else:
+        groups = {low: [n for n in sizes if low <= n < low + 20] for low in range(1, 201, 20)}
+        groups = {low: group for low, group in groups.items() if group}
     records = []
     with tempfile.TemporaryDirectory(prefix='monarch-planner-audit-') as temporary:
         binaries = {}
