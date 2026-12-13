@@ -1570,13 +1570,16 @@ mod radix3_power_of_two_planner_tests {
             (192, FftPlan::<192, true>::algorithm::<f64>()),
         ] {
             #[cfg(feature = "planner-audit-interleaved")]
-            if size == 96 {
-                assert!(matches!(plan, Algorithm::Interleaved));
-                continue;
-            }
-            #[cfg(feature = "planner-audit-base12")]
+            assert!(matches!(plan, Algorithm::Interleaved), "size {size}");
+            #[cfg(all(
+                not(feature = "planner-audit-interleaved"),
+                feature = "planner-audit-base12"
+            ))]
             assert!(matches!(plan, Algorithm::Base12), "size {size}");
-            #[cfg(not(feature = "planner-audit-base12"))]
+            #[cfg(not(any(
+                feature = "planner-audit-interleaved",
+                feature = "planner-audit-base12"
+            )))]
             assert!(matches!(plan, Algorithm::Composite), "size {size}");
         }
     }

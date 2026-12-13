@@ -17,6 +17,8 @@ compare_against_rustfft!(size_72, 72);
 compare_against_rustfft!(size_96, 96);
 compare_against_rustfft!(size_128, 128);
 compare_against_rustfft!(size_144, 144);
+#[cfg(feature = "planner-audit-interleaved")]
+compare_against_rustfft!(size_192, 192);
 
 #[cfg(all(feature = "simd-audit-fma", not(feature = "planner-audit-square")))]
 #[test]

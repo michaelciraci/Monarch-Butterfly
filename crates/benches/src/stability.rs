@@ -92,11 +92,13 @@ fn offsets<T: FftRoots<N> + FftRoots<64> + rustfft::FftNum, const N: usize, cons
     label: &str,
     launch: usize,
 ) {
+    // Leave space for the largest supported FFT and a 48-byte offset.
+    const CAPACITY: usize = 200 + 48 / size_of::<Complex<f32>>();
     #[repr(align(64))]
-    struct Aligned<T>([Complex<T>; 136]);
+    struct Aligned<T>([Complex<T>; CAPACITY]);
     let zero = Complex::new(T::zero(), T::zero());
-    let mut src = Box::new(Aligned([zero; 136]));
-    let mut dst = Box::new(Aligned([zero; 136]));
+    let mut src = Box::new(Aligned([zero; CAPACITY]));
+    let mut dst = Box::new(Aligned([zero; CAPACITY]));
     let cast = <T as monarch_butterfly::FftScalar>::from_f64;
     let values: [Complex<T>; N] = std::array::from_fn(|i| {
         let i = cast(i as f64);
@@ -248,44 +250,28 @@ pub fn main(groups: &[[scan::Case; 4]]) {
         }};
     }
     macro_rules! size {
-        ($n:literal) => {
+        ($n:literal) => {{
             probe!($n, f32, measure_f32, false, "forward");
             probe!($n, f32, measure_f32, true, "inverse");
             probe!($n, f64, measure_f64, false, "forward");
             probe!($n, f64, measure_f64, true, "inverse");
-        };
+        }};
     }
     size!(8);
     size!(64);
     for n in args {
         match n.as_str() {
-            "16" => {
-                size!(16);
-            }
-            "32" => {
-                size!(32);
-            }
-            "17" => {
-                size!(17);
-            }
-            "24" => {
-                size!(24);
-            }
-            "36" => {
-                size!(36);
-            }
-            "48" => {
-                size!(48);
-            }
-            "96" => {
-                size!(96);
-            }
-            "72" => {
-                size!(72);
-            }
-            "128" => {
-                size!(128);
-            }
+            "16" => size!(16),
+            "17" => size!(17),
+            "24" => size!(24),
+            "32" => size!(32),
+            "36" => size!(36),
+            "48" => size!(48),
+            "72" => size!(72),
+            "96" => size!(96),
+            "128" => size!(128),
+            "144" => size!(144),
+            "192" => size!(192),
             _ => panic!("unexpected extra size {n}"),
         }
     }

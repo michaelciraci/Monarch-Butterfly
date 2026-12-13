@@ -45,6 +45,8 @@ def main():
                         help='compile up to 20 selected sizes together for each implementation')
     parser.add_argument('--stability', action='store_true',
                         help='diagnose timing variability at 8 and 64 after the focused AVX audit')
+    parser.add_argument('--probe-rustfft-backends', action='store_true',
+                        help='also time RustFFT scalar and SSE where available')
     parser.add_argument('--verify-only', action='store_true', help='verify all selected variants without timing')
     parser.add_argument('--variant', action='append', help='only measure this named alternative; may be repeated')
     parser.add_argument('--output', type=Path)
@@ -67,6 +69,7 @@ def main():
     batched_sizes = [n for n in sizes if n in (8, 32, 36, 64, 72, 128, 144)]
     batched_fma = 'planner-audit-batched,simd-audit-fma'
     square = batched_fma + ',monarch-butterfly/planner-audit-square'
+    interleaved = ',monarch-butterfly/planner-audit-interleaved'
     variants = {
         'candidate': (None, sizes),
         'rader': ('experimental-rader', [n for n in sizes if rader(n)]),
@@ -74,7 +77,8 @@ def main():
         'batched': ('planner-audit-batched', batched_sizes),
         'batched_avx_fma': (batched_fma, batched_sizes),
         'square_public': (square, sizes),
-        'interleaved': (batched_fma + ',monarch-butterfly/planner-audit-interleaved', sizes),
+        'interleaved_base': ('planner-audit-batched' + interleaved, sizes),
+        'interleaved': (batched_fma + interleaved, sizes),
         'square_inline': (square + ',monarch-butterfly/planner-audit-inline', sizes),
         'base12': ('planner-audit-base12', [n for n in sizes if n in (12, 72, 84, 96, 144, 192)]),
         'shared_radix3': ('planner-audit-shared-radix3', [n for n in sizes if n in (6, 12, 24, 48)]),
@@ -129,26 +133,30 @@ def main():
         if args.verify_only:
             print(f'Verified all available alternatives for {len(sizes)} sizes against RustFFT.')
             return
+        reference = binaries['candidate'] / 'compare_rustfft'
+        probes = {}
+        if args.probe_rustfft_backends:
+            available = command([str(reference), '--available-planners'], env=env).split(',')
+            probes = {'rustfft_' + name: name for name in ('scalar', 'sse') if name in available}
         for low, group in groups.items():
             shard = f'scan_{low:03d}_{low + 19:03d}'
             for trial in range(args.trials):
                 order = [name for name, (_, selected) in variants.items()
-                         if any(n in selected for n in group)] + ['rustfft']
+                         if any(n in selected for n in group)] + ['rustfft', *probes]
                 if trial % 2:
                     order.reverse()
                 offset = (trial // 2) % len(order)
                 order = order[offset:] + order[:offset]
                 for name in order:
-                    selected = group if name == 'rustfft' else [n for n in group if n in variants[name][1]]
-                    binary = (binaries['candidate'] / 'compare_rustfft' if name == 'rustfft'
-                              else binaries[name] / shard)
+                    selected = [n for n in group if n in variants[name][1]] if name in variants else group
+                    binary = binaries[name] / shard if name in variants else reference
                     print(f'Measuring {shard}, trial {trial + 1}: {name}', file=sys.stderr, flush=True)
                     for (size, precision, direction), value in measure(
-                            binary, selected, args.budget_ms, args.rounds, env).items():
+                            binary, selected, args.budget_ms, args.rounds, env, probes.get(name)).items():
                         records.append({'size': size, 'precision': precision, 'direction': direction,
                                         'trial': trial + 1, 'implementation': name,
                                         'ns_per_transform': value})
-        save_results(args, source, sources, sizes, env, variants, records)
+        save_results(args, source, sources, sizes, env, variants, records, probes)
         if args.stability:
             import stability
             print('Checking process, stack and buffer variability at 8 and 64', file=sys.stderr, flush=True)
@@ -156,7 +164,7 @@ def main():
                 stability.run(binaries, args.output.with_name('stability.csv'), env, args.trials, sizes)
 
 
-def save_results(args, source, sources, sizes, env, variants, records):
+def save_results(args, source, sources, sizes, env, variants, records, probes):
     metadata = {'machine': platform.machine(), 'platform': platform.platform(),
                 'rustc': command(['rustc', '--version', '--verbose']),
                 'revision': command(['git', 'rev-parse', 'HEAD'], cwd=source),
@@ -165,6 +173,8 @@ def save_results(args, source, sources, sizes, env, variants, records):
                 'single_binary': args.single_binary,
                 'stability': args.stability,
                 'budget_ms': args.budget_ms, 'rounds': args.rounds, 'trials': args.trials,
+                'rustfft_backend_probes': list(probes.values()),
+                'rustfft_backend_probe_sizes': sizes if probes else [],
                 'correctness_check': 'each measured size/precision/direction against RustFFT on deterministic input',
                 'harness_lock_sha256': hashlib.sha256((HARNESS / 'Cargo.lock').read_bytes()).hexdigest(),
                 'variants': {name: {'feature': feature, 'sizes': selected}

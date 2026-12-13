@@ -53,7 +53,7 @@ def analyze(path):
     results = document['results']
     trials = defaultdict(dict)
     backends = ('avx_backend', 'avx_fma', 'previous_avx_fma', 'batched', 'batched_avx_fma',
-                'square_public', 'square_inline', 'interleaved')
+                'square_public', 'square_inline', 'interleaved_base', 'interleaved')
     for row in results:
         impl = row['implementation']
         if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar', *backends):
@@ -73,6 +73,8 @@ def analyze(path):
     variants = document['metadata'].get('variants', {})
     backend_sizes = {name: set(variants.get(name, {}).get('sizes', []))
                      for name in backends}
+    for backend in document['metadata'].get('rustfft_backend_probes', []):
+        backend_sizes['rustfft_' + backend] = set(document['metadata']['rustfft_backend_probe_sizes'])
     for (size, precision, direction, _), values in trials.items():
         for name, sizes in backend_sizes.items():
             if size in sizes and name not in values:
@@ -96,6 +98,10 @@ def analyze(path):
             ('square_inline_over_auto', 'square_inline', 'rustfft'),
             ('interleaved_over_public', 'interleaved', 'square_public'),
             ('interleaved_over_inline', 'interleaved', 'square_inline'),
+            ('interleaved_over_candidate', 'interleaved', 'candidate'),
+            ('interleaved_over_fma', 'interleaved', 'avx_fma'),
+            ('interleaved_over_base', 'interleaved', 'interleaved_base'),
+            ('interleaved_base_over_auto', 'interleaved_base', 'rustfft'),
             ('interleaved_over_auto', 'interleaved', 'rustfft'),
             ('candidate_over_sse', 'candidate', 'rustfft_sse'),
             ('candidate_over_scalar', 'candidate', 'rustfft_scalar'),
@@ -140,7 +146,9 @@ def main():
               'fma_over_candidate', 'fma_over_auto', 'fma_over_previous_fma',
               'batched_over_candidate', 'batched_fma_over_fma', 'batched_fma_over_batched',
               'batched_fma_over_auto', 'square_inline_over_public', 'square_inline_over_auto',
-              'interleaved_over_public', 'interleaved_over_inline', 'interleaved_over_auto']
+              'interleaved_over_public', 'interleaved_over_inline', 'interleaved_over_candidate',
+              'interleaved_over_fma', 'interleaved_over_base', 'interleaved_base_over_auto',
+              'interleaved_over_auto']
     args.csv.parent.mkdir(parents=True, exist_ok=True)
     with args.csv.open('w', newline='') as output:
         writer = csv.DictWriter(output, fieldnames=fields)
@@ -160,12 +168,22 @@ def main():
         print()
     interleaved = [r for r in rows if 'interleaved_over_auto' in r]
     if interleaved:
-        print('By-value interleaved calls vs public, globally inlined and copy-plus-in-place RustFFT.')
-        print('size precision direction new/public new/inline new/RustFFT')
+        print('By-value timings. RustFFT includes the copy before the in-place FFT.')
+        print('build              wins/cases    median/RustFFT   cases 2x slower or worse')
+        for build in ('candidate', 'fma', 'interleaved_base', 'interleaved'):
+            metric = build + '_over_auto'
+            times = [row[metric] for row in interleaved if metric in row]
+            if times:
+                print(f'{build:18} {sum(t < 1 for t in times):4}/{len(times):<5} '
+                      f'{median(times):16.3f} {sum(t >= 2 for t in times):8}')
+        controls = ['candidate', 'fma', 'base', 'public', 'inline', 'auto']
+        controls = [k for k in controls if any('interleaved_over_' + k in r for r in interleaved)]
+        print('New uses interleaved AVX+FMA on supported x86 targets. Base uses the default SIMD backend.')
+        print('size precision direction', *(f"{'new/' + k:>13}" for k in controls))
         for row in interleaved:
-            ratios = [row.get('interleaved_over_' + name) for name in ('public', 'inline', 'auto')]
+            ratios = [row.get('interleaved_over_' + name) for name in controls]
             print(f"{row['size']:4} {row['precision']:9} {row['direction']:9}",
-                  *(f'{v:10.3f}' if v is not None else '         -' for v in ratios))
+                  *(f'{v:13.3f}' if v is not None else '            -' for v in ratios))
         print()
     comparison = [r for r in rows if 'fma_over_previous_fma' in r]
     if comparison:

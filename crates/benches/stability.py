@@ -174,13 +174,14 @@ def matched(rows, output):
         ('square_inline', 'batched_avx_fma', 'inline/batch'),
         ('interleaved', 'square_public', 'new/public'),
         ('interleaved', 'square_inline', 'new/inline'),
+        ('interleaved', 'interleaved_base', 'new/base'),
     ]
     available = [(a, b, label) for a, b, label in comparisons
                  if aligned and all(a in runs and b in runs for runs in aligned.values())]
     if available:
         print('\nPublic FFT, aligned buffers. Paired by launch across builds, lower is better.')
         print('Public and inline select squares. New selects all interleaved plans with selective inlining.')
-        print('Check fallback behavior at 8, 17 and 36.')
+        print('Check the unchanged fallback at 17.')
         print('size type direction', *(f'{label:>14}' for _, _, label in available))
         for (size, precision, direction), runs in sorted(aligned.items()):
             ratios = []
@@ -252,7 +253,9 @@ def run(binaries, output, env, launches, sizes):
         placements.append(('pinned', cpus[0]))
     names = ['candidate', 'avx_fma', 'batched', 'batched_avx_fma']
     names.extend(name for name in CONTROLS[1:] if name in binaries)
-    extra = sorted(set(sizes) & {16, 17, 24, 32, 36, 48, 72, 96, 128})
+    if 'interleaved_base' in binaries:
+        names.append('interleaved_base')
+    extra = sorted(set(sizes) & {16, 17, 24, 32, 36, 48, 72, 96, 128, 144, 192})
     binary_sizes(binaries, output.with_name('binary-sizes.csv'))
     rows = []
     with output.open('w', newline='') as file:

@@ -11,7 +11,7 @@ mod mixed;
 pub(super) const fn supports(n: usize) -> bool {
     matches!(n, 16 | 64)
         || (cfg!(feature = "planner-audit-interleaved")
-            && matches!(n, 24 | 32 | 48 | 72 | 96 | 128))
+            && matches!(n, 8 | 24 | 32 | 36 | 48 | 72 | 96 | 128 | 144 | 192))
 }
 
 #[cfg(feature = "planner-audit-square")]
@@ -24,7 +24,9 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         #[cfg(feature = "planner-audit-interleaved")]
         32 | 128 => audit_rectangle::<_, N, INVERSE>(input),
         #[cfg(feature = "planner-audit-interleaved")]
-        24 | 48 | 72 | 96 => mixed::apply::<_, N, INVERSE>(input),
+        8 => two_by_four::<_, N, INVERSE>(input),
+        #[cfg(feature = "planner-audit-interleaved")]
+        24 | 36 | 48 | 72 | 96 | 144 | 192 => mixed::apply::<_, N, INVERSE>(input),
         _ => unreachable!("unsupported interleaved length"),
     }
 }
@@ -95,6 +97,31 @@ impl<T: FftScalar> Row<T> {
             T::Simd::mul_add(a, r, T::Simd::mul(b, i))
         })
     }
+}
+
+// The two four-point transforms fit side by side. Pair each even bin
+// with its odd neighbor so the last add/sub produces contiguous outputs.
+#[cfg(feature = "planner-audit-interleaved")]
+#[inline(always)]
+fn two_by_four<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    input: &[Complex<T>; N],
+) -> [Complex<T>; N] {
+    let a = Row(from_fn(|i| input[i]));
+    let b = Row(from_fn(|i| input[i + 4]));
+    let even = a.add(b).0;
+    let odd = a.sub(b).twiddle::<N, INVERSE>(1, 0).0;
+    let pair = |i: usize| Row([even[i], odd[i], even[i + 1], odd[i + 1]]);
+    let (x, y) = (pair(0), pair(2));
+    let [a, b, c, d] = x.add(y).0;
+    let diff = x.sub(y);
+    let [e, f, _, _] = diff.0;
+    let [_, _, g, h] = diff.turn::<INVERSE>().0;
+    let lo = Row([a, b, e, f]);
+    let hi = Row([c, d, g, h]);
+    *[lo.add(hi).0, lo.sub(hi).0]
+        .as_flattened()
+        .first_chunk::<N>()
+        .unwrap()
 }
 
 #[inline(always)]
@@ -285,40 +312,24 @@ fn public_dispatch() {
         Algorithm::Interleaved
     ));
     for plan in [
+        FftPlan::<8, true>::algorithm::<f64>(),
+        FftPlan::<36, false>::algorithm::<f32>(),
         FftPlan::<24, false>::algorithm::<f32>(),
         FftPlan::<32, true>::algorithm::<f64>(),
         FftPlan::<48, true>::algorithm::<f32>(),
         FftPlan::<72, false>::algorithm::<f64>(),
         FftPlan::<96, true>::algorithm::<f32>(),
         FftPlan::<128, false>::algorithm::<f64>(),
+        FftPlan::<144, false>::algorithm::<f32>(),
+        FftPlan::<192, true>::algorithm::<f64>(),
     ] {
         assert_eq!(
             matches!(plan, Algorithm::Interleaved),
             cfg!(feature = "planner-audit-interleaved")
         );
     }
-    #[cfg(feature = "planner-audit-batched")]
-    assert!(matches!(
-        FftPlan::<8, true>::algorithm::<f64>(),
-        Algorithm::Batched
-    ));
-    #[cfg(not(feature = "planner-audit-batched"))]
-    assert!(matches!(
-        FftPlan::<8, true>::algorithm::<f64>(),
-        Algorithm::Radix2
-    ));
     assert!(matches!(
         FftPlan::<17, false>::algorithm::<f32>(),
         Algorithm::OddButterfly
-    ));
-    #[cfg(feature = "planner-audit-batched")]
-    assert!(matches!(
-        FftPlan::<36, false>::algorithm::<f32>(),
-        Algorithm::Batched
-    ));
-    #[cfg(not(feature = "planner-audit-batched"))]
-    assert!(matches!(
-        FftPlan::<36, false>::algorithm::<f32>(),
-        Algorithm::Composite
     ));
 }
