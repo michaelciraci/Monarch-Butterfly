@@ -45,6 +45,8 @@ def main():
                         help='compile all lengths specified by --sizes together for each implementation')
     parser.add_argument('--stability', action='store_true',
                         help='diagnose timing variability at 8 and 64 after the focused AVX audit')
+    parser.add_argument('--reusable', action='store_true',
+                        help='also compare reusable buffers with immutable RustFFT in each scan binary')
     parser.add_argument('--probe-rustfft-backends', action='store_true',
                         help='also time RustFFT scalar and SSE where available')
     parser.add_argument('--verify-only', action='store_true', help='verify all selected variants without timing')
@@ -53,6 +55,8 @@ def main():
     args = parser.parse_args()
     if min(args.trials, args.rounds, args.budget_ms) < 1:
         parser.error('trials, rounds, and budget must be positive')
+    if args.reusable and args.verify_only:
+        parser.error('--reusable requires a timed scan')
     if not args.verify_only and args.output is None:
         parser.error('--output is required unless --verify-only is set')
     if args.single_binary and args.sizes is None:
@@ -105,6 +109,7 @@ def main():
         groups = {low: [n for n in sizes if low <= n < low + 20] for low in range(1, 201, 20)}
         groups = {low: group for low, group in groups.items() if group}
     records = []
+    reusable = []
     with tempfile.TemporaryDirectory(prefix='monarch-planner-audit-') as temporary:
         binaries = {}
         for name, (feature, selected) in variants.items():
@@ -114,6 +119,8 @@ def main():
                       if any(n in selected for n in group)]
             verifier = 'planner-audit-verify-only' if args.verify_only else 'planner-audit-verify'
             enabled = verifier if feature is None else feature + ',' + verifier
+            if args.reusable:
+                enabled += ',reusable-buffers'
             binaries[name] = prepare(HARNESS, sources[name], Path(temporary) / name, env, shards, enabled,
                                      shared_target=Path(temporary) / 'target',
                                      include_rustfft=not args.verify_only,
@@ -154,7 +161,15 @@ def main():
                         records.append({'size': size, 'precision': precision, 'direction': direction,
                                         'trial': trial + 1, 'implementation': name,
                                         'ns_per_transform': value})
-        save_results(args, source, sources, sizes, env, variants, records, probes)
+                    if args.reusable and name in variants:
+                        print(f'Paired buffers {shard}, trial {trial + 1}: {name}', file=sys.stderr, flush=True)
+                        pairs = measure(binary, selected, args.budget_ms, args.rounds, env,
+                                        reusable_trial=trial)
+                        for (size, precision, direction), (monarch, rustfft) in pairs.items():
+                            reusable.append({'size': size, 'precision': precision, 'direction': direction,
+                                             'trial': trial + 1, 'implementation': name,
+                                             'monarch_ns': monarch, 'rustfft_ns': rustfft})
+        save_results(args, source, sources, sizes, env, variants, records, probes, reusable)
         if args.stability:
             import stability
             print('Checking process, stack and buffer variability at 8 and 64', file=sys.stderr, flush=True)
@@ -162,7 +177,7 @@ def main():
                 stability.run(binaries, args.output.with_name('stability.csv'), env, args.trials, sizes)
 
 
-def save_results(args, source, sources, sizes, env, variants, records, probes):
+def save_results(args, source, sources, sizes, env, variants, records, probes, reusable):
     metadata = {'machine': platform.machine(), 'platform': platform.platform(),
                 'rustc': command(['rustc', '--version', '--verbose']),
                 'revision': command(['git', 'rev-parse', 'HEAD'], cwd=source),
@@ -191,7 +206,19 @@ def save_results(args, source, sources, sizes, env, variants, records, probes):
         except (OSError, subprocess.CalledProcessError):
             metadata['cpu_brand'] = 'unavailable'
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps({'metadata': metadata, 'results': records}, indent=2) + '\n')
+    document = {'metadata': metadata, 'results': records}
+    if args.reusable:
+        from scorecard import reusable_rows
+        document['reusable'] = reusable
+        metadata['reusable_reference'] = 'process_immutable_with_scratch'
+        rows = reusable_rows(document)
+        print('Reusable buffers vs immutable RustFFT')
+        for key in sorted({k for row in rows for k in row if k.endswith('_over_auto')}):
+            ratios = [row[key] for row in rows if key in row]
+            print(f'{key.removesuffix("_over_auto")}: {sum(r < 1 for r in ratios)}/{len(ratios)} wins, '
+                  f'median time ratio {statistics.median(ratios):.3f}')
+        print('\nHistorical by-value workload')
+    args.output.write_text(json.dumps(document, indent=2) + '\n')
     grouped = {}
     for row in records:
         key = row['size'], row['precision'], row['direction']

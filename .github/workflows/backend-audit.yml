@@ -9,6 +9,10 @@ on:
       - 'crates/benches/analyze_families.py'
       - 'crates/benches/scorecard.py'
       - 'crates/benches/src/scan_api.rs'
+      - 'crates/benches/src/scan_support.rs'
+      - 'crates/benches/src/buffers.rs'
+      - 'crates/benches/paired_scan.py'
+      - 'crates/benches/planner_audit.py'
 
 permissions:
   contents: read
@@ -56,7 +60,7 @@ jobs:
             grep -Fx 'target_feature="neon"' "$AUDIT_OUTPUT/target-cfg.txt"
           fi
           python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
-            "${options[@]}" --trials 3 --rounds 3 --budget-ms 5 \
+            "${options[@]}" --reusable --trials 3 --rounds 3 --budget-ms 5 \
             --output "$AUDIT_OUTPUT/results.json" > "$AUDIT_OUTPUT/measurements.txt"
           if [[ "$AUDIT_HOST" == x86 ]]; then
             python3 -c 'import json,sys; m=json.load(open(sys.argv[1]))["metadata"]; assert set(m["rustfft_backend_probes"]) == {"scalar", "sse"}, "RustFFT SSE and scalar probes required"' \
@@ -83,19 +87,28 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Check paired scoring
+        run: python3 -B -m unittest discover -s crates/benches -p test_scorecard.py
       - uses: actions/download-artifact@v4
         with:
           pattern: '*-backend-audit-*'
           path: ${{ runner.temp }}/shards
-      - name: Publish seven full comparisons
+      - name: Publish reusable-buffer and historical scorecards
         shell: bash
         run: |
+          set -o pipefail
+          python3 crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
+            --reusable --csv reusable.csv --cases-csv reusable-cases.csv \
+            | tee reusable.md >> "$GITHUB_STEP_SUMMARY"
           python3 crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
             --csv scorecard.csv | tee scorecard.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: backend-scorecard
           path: |
+            reusable.md
+            reusable.csv
+            reusable-cases.csv
             scorecard.md
             scorecard.csv
           if-no-files-found: error

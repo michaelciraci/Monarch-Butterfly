@@ -168,22 +168,38 @@ input into an in-place buffer.
 
 ## Backend scorecard
 
-Open the latest successful [Full backend scorecard](https://github.com/michaelciraci/Monarch-Butterfly/actions/workflows/backend-audit.yml)
-run for the seven-row table. Each full run publishes its table in the job summary
-and saves `scorecard.md` and `scorecard.csv` in the `backend-scorecard` artifact.
-The CSV includes the commit for tracking changes. Focused runs cover selected
-lengths only and leave the full results unchanged.
+The [Full backend scorecard](https://github.com/michaelciraci/Monarch-Butterfly/actions/workflows/backend-audit.yml)
+publishes two seven-row tables. Each backend has 800 comparisons against
+RustFFT's automatic planner, covering lengths 1–200, f32 and f64, forward
+and inverse. Compare the same workload across commits.
 
-Each backend has 800 comparisons against RustFFT's automatic planner, covering
-lengths 1–200, f32 and f64, forward and inverse. Each case uses the median of
-three within-trial Monarch/RustFFT time ratios. Ratios below one count as
-Monarch wins and exact ties count separately. The scan keeps the historical
-by-value workload by passing the input and result arrays through `black_box`.
-The benchmark adapter creates an output array inside each iteration and
-calls Monarch with borrowed slices. RustFFT copies the input before its
-in-place FFT.
-Use the [matched buffers comparison](#comparing-identical-input-and-output-buffers)
-for immutable input.
+| Workload | What the timer covers | Files in `backend-scorecard` |
+|---|---|---|
+| Reusable buffers | Monarch writes directly to the output slice. RustFFT calls `process_immutable_with_scratch`. | `reusable.md`, `reusable.csv`, `reusable-cases.csv` |
+| Historical by value | The Monarch adapter takes and returns arrays by value, including output initialization if it survives optimization. RustFFT copies input before its in-place FFT. | `scorecard.md`, `scorecard.csv` |
+
+For the reusable comparison, each Monarch binary also runs RustFFT in the
+same process with the same 64-byte-aligned input and output buffers. The
+driver alternates which library runs first across trials. Buffer setup,
+planning, scratch allocation and result checks happen outside the timed
+loops. Both results must agree with an in-place RustFFT reference. The
+[focused buffer audit](#comparing-identical-input-and-output-buffers) also
+checks different alignments.
+
+Each trial takes the median time for each library over three rounds. The
+scorecard uses the median of three within-trial Monarch/RustFFT ratios.
+A ratio below one counts as a Monarch win. Exact ties count separately.
+`reusable-cases.csv` saves all 5,600 ratios with their backend, size,
+precision and direction. Each shard's `results.json` stores both times
+for every pair under `reusable`. The `results` array and `families.csv`
+retain the historical workload.
+
+For a small local run of both workloads, use the following command.
+
+```sh
+python3 crates/benches/planner_audit.py --source . --single-binary --sizes 8,17,64 \
+  --variant interleaved_base --reusable --output crates/benches/results/paired-buffers.json
+```
 
 ### Historical baseline
 
@@ -210,7 +226,7 @@ Each host runs four 50-length jobs. The two ARM rows use default dispatch.
 The ARM artifacts also contain interleaved measurements. The x86 jobs test
 five Monarch builds and RustFFT's automatic, SSE and scalar planners.
 
-In `families.csv`, compare `interleaved_over_fma` to measure the planner
+For the historical workload in `families.csv`, compare `interleaved_over_fma` to measure the planner
 and inlining change on AVX+FMA. Compare `interleaved_over_base` to
 measure the backend change with the same planner. The columns
 `interleaved_base_over_auto` and `interleaved_over_auto` compare the two
@@ -224,16 +240,18 @@ planners may also select different algorithms from its automatic planner, so
 their ratios do not isolate SIMD width. Use longer paired measurements to
 confirm individual cases before changing dispatch.
 
-The benchmark warms up each RustFFT case for 500 ms, so this full audit takes
-substantially longer than the focused performance workflow. The full audit
-runs on manual dispatch and when a push to `convert-proc-macro-to-const-generics`
-changes `backend-audit.yml`, `analyze_families.py` or `scorecard.py`.
+The historical RustFFT comparison warms up each case for 500 ms. Both
+workloads share the same compiled scan binaries. The full audit runs on
+manual dispatch and on pushes to `convert-proc-macro-to-const-generics`
+that change the workflow or the benchmark files listed in its path filter.
 
-To regenerate the table, download the 12 measurement artifacts from one
+To regenerate both tables, download the 12 measurement artifacts from one
 full run into a directory with one subdirectory per artifact. The command
 requires the full commit SHA and rejects incomplete or mixed results.
 
 ```sh
+python3 crates/benches/scorecard.py "$ARTIFACTS" --revision "$SHA" \
+  --reusable --csv reusable.csv --cases-csv reusable-cases.csv
 python3 crates/benches/scorecard.py "$ARTIFACTS" --revision "$SHA" --csv scorecard.csv
 ```
 

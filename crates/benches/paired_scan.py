@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -79,18 +80,25 @@ def prepare(root, source, destination, env, shards, feature=None, shared_target=
     return output
 
 
-def measure(binary, sizes, budget, rounds, env, backend=None):
+def measure(binary, sizes, budget, rounds, env, backend=None, *, reusable_trial=None):
     args = [str(binary), ','.join(map(str, sizes)), str(budget), str(rounds)]
     if backend is not None:
         args.append(backend)
+    if reusable_trial is not None:
+        args.extend(['--reusable', str(reusable_trial)])
     output = command(args, env=env)
     rows = list(csv.DictReader(io.StringIO(output)))
     result = {}
     for row in rows:
         key = (int(row['size']), row['precision'], row['direction'])
         value = float(row['ns_per_transform'])
-        if key in result or value <= 0:
+        if key in result or not math.isfinite(value) or value <= 0:
             raise ValueError(f'invalid or duplicate result: {key}')
+        if reusable_trial is not None:
+            reference = float(row['rustfft_ns'])
+            if not math.isfinite(reference) or reference <= 0:
+                raise ValueError(f'invalid immutable RustFFT result: {key}')
+            value = (value, reference)
         result[key] = value
     expected = {(n, p, d) for n in sizes for p in ('f32', 'f64') for d in ('forward', 'inverse')}
     if result.keys() != expected:

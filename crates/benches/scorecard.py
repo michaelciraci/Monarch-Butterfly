@@ -5,6 +5,7 @@ import csv
 import json
 import math
 from pathlib import Path
+from statistics import median
 
 from analyze_families import analyze
 
@@ -23,10 +24,40 @@ CASES = {(n, precision, direction) for n in range(1, 201)
          for precision in ('f32', 'f64') for direction in ('forward', 'inverse')}
 
 
-def collect(directory, revision):
+def reusable_rows(document):
+    """Pair each Monarch trial with the RustFFT run inside that same process."""
+    meta = document['metadata']
+    if meta.get('reusable_reference') != 'process_immutable_with_scratch':
+        raise ValueError('expected a reusable-buffer sweep with immutable RustFFT')
+    expected = {(name, n, precision, direction, trial)
+                for name, variant in meta['variants'].items() for n in variant['sizes']
+                for precision in ('f32', 'f64') for direction in ('forward', 'inverse')
+                for trial in range(1, meta['trials'] + 1)}
+    ratios = {}
+    for row in document['reusable']:
+        case = row['size'], row['precision'], row['direction']
+        name = row['implementation']
+        key = name, *case, row['trial']
+        if key not in expected:
+            raise ValueError(f'duplicate or unexpected reusable trial: {key}')
+        expected.remove(key)
+        times = row['monarch_ns'], row['rustfft_ns']
+        if any(not math.isfinite(t) or t <= 0 for t in times):
+            raise ValueError(f'invalid reusable timing: {key}')
+        metric = {'avx_backend': 'avx', 'avx_fma': 'fma'}.get(name, name)
+        ratios.setdefault(case, {}).setdefault(metric, []).append(times[0] / times[1])
+    if expected:
+        raise ValueError(f'missing reusable trial: {min(expected)}')
+    return [dict(size=n, precision=p, direction=d,
+                 **{metric + '_over_auto': median(values) for metric, values in metrics.items()})
+            for (n, p, d), metrics in sorted(ratios.items())]
+
+
+def collect(directory, revision, reusable=False):
     scores = {label: {} for label, _, _ in BACKENDS}
     for path in sorted(directory.glob('*/results.json')):
-        meta = json.loads(path.read_text())['metadata']
+        document = json.loads(path.read_text())
+        meta = document['metadata']
         if meta['revision'] != revision or meta['dirty_checkout']:
             raise ValueError(f'{path}: expected a clean build of {revision}')
         host = (meta['platform'].split('-')[0], meta['machine'])
@@ -34,7 +65,7 @@ def collect(directory, revision):
                     ('Linux', 'x86_64'): 'x86'}.get(host)
         if not platform:
             raise ValueError(f'{path}: unexpected host {host}')
-        rows = analyze(path)
+        rows = reusable_rows(document) if reusable else analyze(path)
         for label, runner, metric in BACKENDS:
             if platform != runner:
                 continue
@@ -52,8 +83,9 @@ def collect(directory, revision):
     return scores
 
 
-def report(scores, revision, output):
-    print(f'## Monarch vs RustFFT at `{revision[:7]}`\n')
+def report(scores, revision, output, reusable=False):
+    title = 'Reusable buffers' if reusable else 'Historical by-value workload'
+    print(f'## {title} — Monarch vs RustFFT at `{revision[:7]}`\n')
     print('| Backend | Monarch wins | RustFFT wins | Ties | Monarch win rate |')
     print('|---|---:|---:|---:|---:|')
     with output.open('w', newline='') as file:
@@ -67,8 +99,13 @@ def report(scores, revision, output):
             writer.writerow([revision, label, len(cases), wins, losses, ties, rate])
             print(f'| {label} | {wins} | {losses} | {ties} | {rate:.2%} |')
     print('\nEach row covers 200 lengths × two precisions × two directions. '
-          'Lower median paired time wins. The Monarch benchmark consumes input and output arrays by value. '
-          'RustFFT uses automatic planning and a timed input copy before the in-place FFT.')
+          'The median within-trial time ratio determines the winner.')
+    if reusable:
+        print('Both libraries reuse the same aligned input and output buffers. '
+              'RustFFT uses automatic planning and `process_immutable_with_scratch`.\n')
+    else:
+        print('The Monarch benchmark consumes arrays by value. RustFFT uses automatic planning '
+              'and a timed input copy before the in-place FFT.\n')
 
 
 if __name__ == '__main__':
@@ -76,5 +113,15 @@ if __name__ == '__main__':
     parser.add_argument('directory', type=Path, help='downloaded artifacts with one directory per shard')
     parser.add_argument('--revision', required=True, help='full commit SHA expected in every shard')
     parser.add_argument('--csv', type=Path, required=True)
+    parser.add_argument('--reusable', action='store_true', help='score the paired reusable-buffer trials')
+    parser.add_argument('--cases-csv', type=Path, help='also save per-case median time ratios')
     args = parser.parse_args()
-    report(collect(args.directory, args.revision), args.revision, args.csv)
+    scores = collect(args.directory, args.revision, args.reusable)
+    report(scores, args.revision, args.csv, args.reusable)
+    if args.cases_csv:
+        with args.cases_csv.open('w', newline='') as file:
+            writer = csv.writer(file)
+            writer.writerow(['revision', 'backend', 'size', 'precision', 'direction', 'monarch_over_rustfft'])
+            for label, cases in scores.items():
+                for case, ratio in sorted(cases.items()):
+                    writer.writerow([args.revision, label, *case, ratio])

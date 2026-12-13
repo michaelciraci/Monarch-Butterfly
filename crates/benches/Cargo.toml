@@ -8,6 +8,7 @@ autobins = false
 perf-scan = []
 rustfft-compare = ["perf-scan", "dep:rustfft"]
 planner-audit-verify = ["perf-scan", "dep:rustfft"]
+reusable-buffers = ["planner-audit-verify"]
 planner-audit-verify-only = ["planner-audit-verify"]
 force-direct-primes = ["perf-scan", "monarch-butterfly/force-direct-primes"]
 experimental-rader = ["perf-scan", "monarch-butterfly/experimental-rader"]

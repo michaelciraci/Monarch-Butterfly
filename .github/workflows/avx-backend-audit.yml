@@ -17,6 +17,7 @@ on:
       - 'crates/benches/analyze_families.py'
       - 'crates/benches/stability.py'
       - 'crates/benches/src/stability.rs'
+      - 'crates/benches/src/buffers.rs'
       - 'crates/benches/src/scan_support.rs'
       - 'crates/benches/src/scan_api.rs'
       - 'crates/benches/src/legacy_scan_api.rs'

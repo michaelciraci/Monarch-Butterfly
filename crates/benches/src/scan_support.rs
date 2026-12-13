@@ -1,5 +1,8 @@
 #[path = "scan_api.rs"]
 pub mod api;
+#[cfg(feature = "reusable-buffers")]
+#[path = "buffers.rs"]
+mod buffers;
 use num_complex::Complex;
 #[cfg(not(feature = "planner-audit-verify-only"))]
 use std::hint::black_box;
@@ -13,6 +16,8 @@ pub struct Case {
     measure: fn(u64) -> Duration,
     #[cfg(feature = "planner-audit-verify")]
     verify: fn(),
+    #[cfg(feature = "reusable-buffers")]
+    paired: fn(Duration, usize, usize) -> [f64; 2],
 }
 
 pub fn cases<const N: usize>() -> [Case; 4] {
@@ -27,6 +32,8 @@ pub fn cases<const N: usize>() -> [Case; 4] {
             measure: unused_measure,
             #[cfg(feature = "planner-audit-verify")]
             verify: verify_f32::<N, false>,
+            #[cfg(feature = "reusable-buffers")]
+            paired: paired::<f32, N, false>,
         },
         Case {
             size: N,
@@ -38,6 +45,8 @@ pub fn cases<const N: usize>() -> [Case; 4] {
             measure: unused_measure,
             #[cfg(feature = "planner-audit-verify")]
             verify: verify_f32::<N, true>,
+            #[cfg(feature = "reusable-buffers")]
+            paired: paired::<f32, N, true>,
         },
         Case {
             size: N,
@@ -49,6 +58,8 @@ pub fn cases<const N: usize>() -> [Case; 4] {
             measure: unused_measure,
             #[cfg(feature = "planner-audit-verify")]
             verify: verify_f64::<N, false>,
+            #[cfg(feature = "reusable-buffers")]
+            paired: paired::<f64, N, false>,
         },
         Case {
             size: N,
@@ -60,6 +71,8 @@ pub fn cases<const N: usize>() -> [Case; 4] {
             measure: unused_measure,
             #[cfg(feature = "planner-audit-verify")]
             verify: verify_f64::<N, true>,
+            #[cfg(feature = "reusable-buffers")]
+            paired: paired::<f64, N, true>,
         },
     ]
 }
@@ -124,20 +137,53 @@ pub(super) fn measure_f64<const N: usize, const INVERSE: bool>(iterations: u64) 
     start.elapsed()
 }
 
-fn calibrated_iterations(case: Case, budget: Duration) -> u64 {
+fn median_ns(budget: Duration, rounds: usize, mut measure: impl FnMut(u64) -> Duration) -> f64 {
     let target_ns = budget.as_nanos();
     let mut iterations = 1u64;
     loop {
-        let elapsed_ns = (case.measure)(iterations).as_nanos().max(1);
+        let elapsed_ns = measure(iterations).as_nanos().max(1);
         if elapsed_ns >= target_ns {
-            return iterations;
+            break;
         }
         let multiplier = (target_ns / elapsed_ns).clamp(2, 32) as u64;
         iterations = iterations.saturating_mul(multiplier);
         if iterations == u64::MAX {
-            return iterations;
+            break;
         }
     }
+    let mut samples = Vec::with_capacity(rounds);
+    for _ in 0..rounds {
+        samples.push(measure(iterations).as_nanos() as f64 / iterations as f64);
+    }
+    samples.sort_by(f64::total_cmp);
+    let middle = rounds / 2;
+    if rounds.is_multiple_of(2) {
+        (samples[middle - 1] + samples[middle]) / 2.0
+    } else {
+        samples[middle]
+    }
+}
+
+#[cfg(feature = "reusable-buffers")]
+fn paired<
+    T: monarch_butterfly::FftRoots<N> + rustfft::FftNum,
+    const N: usize,
+    const INVERSE: bool,
+>(
+    budget: Duration,
+    rounds: usize,
+    trial: usize,
+) -> [f64; 2] {
+    let mut times = [0.0; 2];
+    buffers::compare::<T, N, INVERSE>(trial, false, |mode, _, _, run| {
+        let index = match mode {
+            "borrowed" => 0,
+            "rustfft" => 1,
+            _ => unreachable!(),
+        };
+        times[index] = median_ns(budget, rounds, run);
+    });
+    times
 }
 
 pub fn main(groups: &[[Case; 4]]) {
@@ -154,8 +200,20 @@ pub fn main(groups: &[[Case; 4]]) {
         .parse()
         .expect("invalid round count");
     assert!(budget_ms > 0 && rounds > 0);
+    #[cfg(feature = "reusable-buffers")]
+    let mut reusable = None;
     #[cfg(feature = "planner-audit-verify")]
     let verify = match args.next() {
+        #[cfg(feature = "reusable-buffers")]
+        Some(value) if value == "--reusable" => {
+            reusable = Some(
+                args.next()
+                    .expect("trial")
+                    .parse::<usize>()
+                    .expect("invalid trial"),
+            );
+            false
+        }
         None => false,
         Some(value) if value == "--verify" => true,
         Some(_) => panic!("unexpected argument"),
@@ -194,25 +252,29 @@ pub fn main(groups: &[[Case; 4]]) {
         (warmup_case.measure)(1000);
     }
 
-    println!("size,precision,direction,ns_per_transform");
+    let header = "size,precision,direction,ns_per_transform";
+    #[cfg(feature = "reusable-buffers")]
+    let header = if reusable.is_some() {
+        "size,precision,direction,ns_per_transform,rustfft_ns"
+    } else {
+        header
+    };
+    println!("{header}");
     for group in groups {
         if !selected.contains(&group[0].size) {
             continue;
         }
         for case in group {
-            let iterations = calibrated_iterations(*case, budget);
-            let mut samples = Vec::with_capacity(rounds);
-            for _ in 0..rounds {
-                let elapsed_ns = (case.measure)(iterations).as_nanos() as f64;
-                samples.push(elapsed_ns / iterations as f64);
+            #[cfg(feature = "reusable-buffers")]
+            if let Some(trial) = reusable {
+                let [monarch, rustfft] = (case.paired)(budget, rounds, trial);
+                println!(
+                    "{},{},{},{monarch:.6},{rustfft:.6}",
+                    case.size, case.precision, case.direction
+                );
+                continue;
             }
-            samples.sort_by(f64::total_cmp);
-            let middle = rounds / 2;
-            let median = if rounds.is_multiple_of(2) {
-                (samples[middle - 1] + samples[middle]) / 2.0
-            } else {
-                samples[middle]
-            };
+            let median = median_ns(budget, rounds, case.measure);
             println!(
                 "{},{},{},{:.6}",
                 case.size, case.precision, case.direction, median
