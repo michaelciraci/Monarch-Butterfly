@@ -129,13 +129,18 @@ fn offsets<T: FftRoots<N> + FftRoots<64> + rustfft::FftNum, const N: usize, cons
         assert_eq!(input.as_ptr().addr() % 64, a);
         assert_eq!(output.as_ptr().addr() % 64, b);
 
-        let mut order = ["borrowed", "rustfft", "square", "wide", "narrow"];
+        let direct = if matches!(N, 32 | 128) {
+            "rectangle"
+        } else {
+            "square"
+        };
+        let mut order = ["borrowed", "rustfft", direct, "wide", "narrow"];
         let controls = cfg!(all(
             feature = "planner-audit-batched",
             feature = "simd-audit-fma"
         ));
         let variants = match N {
-            16 if controls => 3,
+            16 | 32 | 128 if controls => 3,
             64 if controls => 5,
             _ => 2,
         };
@@ -159,6 +164,12 @@ fn offsets<T: FftRoots<N> + FftRoots<64> + rustfft::FftNum, const N: usize, cons
                 "rustfft" => sample(&tag, |n| {
                     borrowed(input, output, n, |x, y| {
                         plan.process_immutable_with_scratch(x, y, &mut scratch);
+                    })
+                }),
+                #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+                "rectangle" => sample(&tag, |n| {
+                    borrowed(input, output, n, |x, y| {
+                        *y = monarch_butterfly::audit_rectangle::<T, N, INVERSE>(x);
                     })
                 }),
                 #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
@@ -253,6 +264,15 @@ pub fn main(groups: &[[scan::Case; 4]]) {
             }
             "32" => {
                 size!(32);
+            }
+            "17" => {
+                size!(17);
+            }
+            "24" => {
+                size!(24);
+            }
+            "72" => {
+                size!(72);
             }
             "128" => {
                 size!(128);

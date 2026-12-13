@@ -14,6 +14,7 @@ on:
       - 'src/**'
       - 'Cargo.toml'
       - 'crates/benches/planner_audit.py'
+      - 'crates/benches/analyze_families.py'
       - 'crates/benches/stability.py'
       - 'crates/benches/src/stability.rs'
       - 'crates/benches/src/scan_support.rs'
@@ -29,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sizes: ${{ fromJSON(inputs.full_sweep && '["1-50","51-100","101-150","151-200"]' || '["8,16,32,64,128"]') }}
+        sizes: ${{ fromJSON(inputs.full_sweep && '["1-50","51-100","101-150","151-200"]' || '["8,16,17,24,32,64,72,128"]') }}
     env:
       CARGO_BUILD_JOBS: '1'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -64,6 +65,7 @@ jobs:
           cargo test --locked --features simd-audit-fma --lib avx_audit_tests::
           cargo test --locked --features simd-audit-fma --test avx_backend
           cargo test --locked --features planner-audit-batched,simd-audit-fma --test batched
+          cargo test --locked --features planner-audit-batched,simd-audit-fma,planner-audit-square,planner-audit-inline --lib --test batched
       - name: Compare plans, vector backends and buffer handling on the same runner
         shell: bash
         run: |
@@ -73,7 +75,8 @@ jobs:
           if [[ "$AUDIT_SIZES" == *-* ]]; then
             options=(--variant avx_backend --trials 3 --budget-ms 3)
           else
-            options=(--single-binary --stability --variant batched --variant batched_avx_fma --trials 7 --budget-ms 8)
+            options=(--single-binary --stability --variant batched --variant batched_avx_fma
+                     --variant square_public --variant square_inline --trials 7 --budget-ms 8)
           fi
           python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
             --avx-fma-baseline "$RUNNER_TEMP/previous" --variant avx_fma --rounds 3 "${options[@]}" \

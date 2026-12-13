@@ -52,10 +52,11 @@ def analyze(path):
     document = json.loads(path.read_text())
     results = document['results']
     trials = defaultdict(dict)
+    backends = ('avx_backend', 'avx_fma', 'previous_avx_fma', 'batched', 'batched_avx_fma',
+                'square_public', 'square_inline')
     for row in results:
         impl = row['implementation']
-        if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar',
-                        'avx_backend', 'avx_fma', 'previous_avx_fma', 'batched', 'batched_avx_fma'):
+        if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar', *backends):
             continue
         key = (row['size'], row['precision'], row['direction'], row['trial'])
         value = row['ns_per_transform']
@@ -71,7 +72,7 @@ def analyze(path):
     ratios = defaultdict(lambda: defaultdict(list))
     variants = document['metadata'].get('variants', {})
     backend_sizes = {name: set(variants.get(name, {}).get('sizes', []))
-                     for name in ('avx_backend', 'avx_fma', 'previous_avx_fma', 'batched', 'batched_avx_fma')}
+                     for name in backends}
     for (size, precision, direction, _), values in trials.items():
         for name, sizes in backend_sizes.items():
             if size in sizes and name not in values:
@@ -91,6 +92,8 @@ def analyze(path):
             ('batched_fma_over_fma', 'batched_avx_fma', 'avx_fma'),
             ('batched_fma_over_batched', 'batched_avx_fma', 'batched'),
             ('batched_fma_over_auto', 'batched_avx_fma', 'rustfft'),
+            ('square_inline_over_public', 'square_inline', 'square_public'),
+            ('square_inline_over_auto', 'square_inline', 'rustfft'),
             ('candidate_over_sse', 'candidate', 'rustfft_sse'),
             ('candidate_over_scalar', 'candidate', 'rustfft_scalar'),
             ('sse_over_auto', 'rustfft_sse', 'rustfft'),
@@ -133,7 +136,7 @@ def main():
               'avx_over_candidate', 'avx_over_auto', 'fma_over_avx',
               'fma_over_candidate', 'fma_over_auto', 'fma_over_previous_fma',
               'batched_over_candidate', 'batched_fma_over_fma', 'batched_fma_over_batched',
-              'batched_fma_over_auto']
+              'batched_fma_over_auto', 'square_inline_over_public', 'square_inline_over_auto']
     args.csv.parent.mkdir(parents=True, exist_ok=True)
     with args.csv.open('w', newline='') as output:
         writer = csv.DictWriter(output, fieldnames=fields)

@@ -21,6 +21,9 @@ experimental-rader = []
 planner-audit-shared-radix3 = []
 planner-audit-base12 = []
 planner-audit-batched = []
+# Independent switches for public kernel selection and call-site inlining.
+planner-audit-square = []
+planner-audit-inline = []
 # Compile-time-only backend experiment; requires an AVX-enabled target.
 simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]

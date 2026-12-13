@@ -12,6 +12,7 @@ const MAX_CONV_LEN: usize = 512;
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
+#[cfg_attr(feature = "planner-audit-inline", inline(always))]
 pub fn fft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> [Complex<T>; N] {
     const {
         assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
@@ -23,6 +24,7 @@ pub fn fft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> 
 ///
 /// # Panics
 /// Panics if `N` is outside the supported range or the input length is not `N`.
+#[cfg_attr(feature = "planner-audit-inline", inline(always))]
 pub fn ifft<const N: usize, T: FftRoots<N>, A: AsRef<[Complex<T>]>>(input: A) -> [Complex<T>; N] {
     const {
         assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
@@ -40,8 +42,16 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     assert_eq!(input.len(), N, "input length must match FFT size");
     // These first stages consume the original interleaved samples. Keep the
     // ordinary plans' input conversion and inlining decisions unchanged.
-    #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
+    #[cfg(any(
+        feature = "planner-audit-batched",
+        feature = "planner-audit-base12",
+        feature = "planner-audit-square"
+    ))]
     match const { FftPlan::<N, INVERSE>::algorithm::<T>() } {
+        #[cfg(feature = "planner-audit-square")]
+        Algorithm::Square => {
+            return square::audit_square::<T, N, INVERSE>(input.try_into().unwrap())
+        }
         #[cfg(feature = "planner-audit-batched")]
         Algorithm::Batched => {
             return batched::apply_complex::<T, T::Simd, N, INVERSE>(
@@ -176,7 +186,7 @@ pub trait SimdBackend<T: FftScalar> {
     }
 
     /// Multiply four interleaved samples by -i (forward) or i (inverse).
-    #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+    #[cfg(any(feature = "planner-audit-square", feature = "planner-audit-batched"))]
     #[inline(always)]
     fn rotate4<const INVERSE: bool>(row: [Complex<T>; 4]) -> [Complex<T>; 4] {
         row.map(|x| {
@@ -189,7 +199,7 @@ pub trait SimdBackend<T: FftScalar> {
     }
 
     /// Transpose four interleaved rows, keeping real and imaginary parts together.
-    #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+    #[cfg(any(feature = "planner-audit-square", feature = "planner-audit-batched"))]
     #[inline(always)]
     fn transpose4(rows: [[Complex<T>; 4]; 4]) -> [[Complex<T>; 4]; 4] {
         core::array::from_fn(|i| core::array::from_fn(|j| rows[j][i]))
@@ -583,7 +593,7 @@ mod simd_backend {
             }
         }
 
-        #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+        #[cfg(any(feature = "planner-audit-square", feature = "planner-audit-batched"))]
         #[inline(always)]
         fn rotate4<const INVERSE: bool>(row: [super::Complex<f32>; 4]) -> [super::Complex<f32>; 4] {
             // SAFETY: AVX is enabled. Four repr(C) pairs fill a vector.
@@ -598,7 +608,7 @@ mod simd_backend {
             }
         }
 
-        #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+        #[cfg(any(feature = "planner-audit-square", feature = "planner-audit-batched"))]
         #[inline(always)]
         fn transpose4(rows: [[super::Complex<f32>; 4]; 4]) -> [[super::Complex<f32>; 4]; 4] {
             // SAFETY: AVX is enabled for this target. Each repr(C) f32 pair
@@ -691,7 +701,7 @@ mod simd_backend {
             }
         }
 
-        #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+        #[cfg(any(feature = "planner-audit-square", feature = "planner-audit-batched"))]
         #[inline(always)]
         fn rotate4<const INVERSE: bool>(row: [super::Complex<f64>; 4]) -> [super::Complex<f64>; 4] {
             // SAFETY: AVX is enabled. Four repr(C) pairs fill two vectors.
@@ -1552,6 +1562,8 @@ enum Algorithm {
     Base12,
     #[cfg(feature = "planner-audit-batched")]
     Batched,
+    #[cfg(feature = "planner-audit-square")]
+    Square,
     OddButterfly,
     Composite,
 }
@@ -1594,6 +1606,10 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     }
 
     const fn algorithm<T: FftScalar>() -> Algorithm {
+        #[cfg(feature = "planner-audit-square")]
+        if matches!(N, 16 | 64) {
+            return Algorithm::Square;
+        }
         #[cfg(feature = "planner-audit-batched")]
         if matches!(N, 8 | 32 | 36 | 64 | 72 | 128 | 144) {
             return Algorithm::Batched;
@@ -1616,6 +1632,8 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             Algorithm::Base12 => unreachable!("base12 input handled by transform"),
             #[cfg(feature = "planner-audit-batched")]
             Algorithm::Batched => unreachable!("batched input handled by transform"),
+            #[cfg(feature = "planner-audit-square")]
+            Algorithm::Square => unreachable!("square input handled by transform"),
             Algorithm::Identity => input,
             Algorithm::Radix2 => Radix2Butterfly::<N, INVERSE>::split(input),
             Algorithm::Rader => Rader::<N, INVERSE>::split(input),
@@ -2893,11 +2911,14 @@ mod base12;
 #[cfg(any(feature = "planner-audit-base12", feature = "planner-audit-batched"))]
 mod batched;
 
-#[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+#[cfg(any(
+    feature = "planner-audit-square",
+    all(feature = "planner-audit-batched", feature = "simd-audit-fma")
+))]
 mod square;
 #[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
 #[doc(hidden)]
-pub use square::audit_square;
+pub use square::{audit_rectangle, audit_square};
 
 /// Benchmark control for the first batch only. The final radix-4 and radix-2
 /// stages use the same backend as the ordinary batched transform.

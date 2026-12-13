@@ -1,4 +1,4 @@
-//! Two passes down the columns of a square, with one transpose in between.
+//! Two passes down the columns of a matrix, with one transpose in between.
 //! Each row holds four interleaved complex numbers, one AVX register for
 //! f32 or two for f64. The same layout works with smaller vector widths.
 use super::{scalar_twiddle, Complex, FftRoots, FftScalar, SimdBackend};
@@ -58,6 +58,11 @@ impl<T: FftScalar> Row<T> {
             return self;
         }
         let roots: [_; 4] = from_fn(|i| scalar_twiddle::<N, INVERSE, T>(row * (start + i)));
+        self.mul_roots(roots)
+    }
+
+    #[inline(always)]
+    fn mul_roots(self, roots: [Complex<T>; 4]) -> Self {
         let re = Self(roots.map(|w| Complex::new(w.re, w.re)));
         let im = Self(roots.map(|w| Complex::new(-w.im, w.im)));
         let swapped = Self(self.0.map(|x| Complex::new(x.im, x.re)));
@@ -118,7 +123,7 @@ fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 ) -> [[Row<T>; 4]; 2] {
     // Spell out the eight loads so the optimizer sees fixed offsets
     // and keeps the first pass and both transposes in the same function.
-    let at = |i: usize| Row(from_fn(|j| input[8 * i + start + j]));
+    let at = |i: usize| Row(from_fn(|j| input[(N / 8) * i + start + j]));
     let [a, b, c, d, e, f, g, h] =
         eight::<_, INVERSE>([at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7)]);
     [
@@ -158,4 +163,104 @@ pub fn audit_square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         .as_flattened()
         .first_chunk::<N>()
         .unwrap()
+}
+
+// A 16-point column transform by decimation in frequency. The sums
+// produce even bins and the rotated differences produce odd bins.
+#[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+#[inline(always)]
+fn sixteen<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    [a, b, c, d]: [[Row<T>; 4]; 4],
+) -> [[Row<T>; 8]; 2] {
+    let first = |i: usize| if i < 4 { a[i] } else { b[i - 4] };
+    let last = |i: usize| if i < 4 { c[i] } else { d[i - 4] };
+    let sum = |i| first(i).add(last(i));
+    let diff = |i| {
+        let x = first(i).sub(last(i));
+        match i {
+            0 => x,
+            2 => x.add(x.turn::<INVERSE>()).scale(),
+            4 => x.turn::<INVERSE>(),
+            6 => x.turn::<INVERSE>().sub(x).scale(),
+            _ => x.mul_roots([scalar_twiddle::<N, INVERSE, T>(i * (N / 16)); 4]),
+        }
+    };
+    [
+        eight::<_, INVERSE>([
+            sum(0),
+            sum(1),
+            sum(2),
+            sum(3),
+            sum(4),
+            sum(5),
+            sum(6),
+            sum(7),
+        ]),
+        eight::<_, INVERSE>([
+            diff(0),
+            diff(1),
+            diff(2),
+            diff(3),
+            diff(4),
+            diff(5),
+            diff(6),
+            diff(7),
+        ]),
+    ]
+}
+
+/// Direct-only control for the 8×4 and 8×16 decompositions.
+#[cfg(all(feature = "planner-audit-batched", feature = "simd-audit-fma"))]
+#[doc(hidden)]
+#[inline(always)]
+pub fn audit_rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    input: &[Complex<T>; N],
+) -> [Complex<T>; N] {
+    assert!(matches!(N, 32 | 128));
+    let a = columns::<_, N, INVERSE>(input, 0);
+    if N == 32 {
+        let lo = four::<_, INVERSE>(a[0]);
+        let hi = four::<_, INVERSE>(a[1]);
+        let rows: [_; 4] = from_fn(|i| [lo[i].0, hi[i].0]);
+        return *rows
+            .as_flattened()
+            .as_flattened()
+            .first_chunk::<N>()
+            .unwrap();
+    }
+    let b = columns::<_, N, INVERSE>(input, 4);
+    let c = columns::<_, N, INVERSE>(input, 8);
+    let d = columns::<_, N, INVERSE>(input, 12);
+    let [lo_even, lo_odd] = sixteen::<_, N, INVERSE>([a[0], b[0], c[0], d[0]]);
+    let [hi_even, hi_odd] = sixteen::<_, N, INVERSE>([a[1], b[1], c[1], d[1]]);
+    let pairs: [_; 8] = from_fn(|i| [lo_even[i].0, hi_even[i].0, lo_odd[i].0, hi_odd[i].0]);
+    *pairs
+        .as_flattened()
+        .as_flattened()
+        .first_chunk::<N>()
+        .unwrap()
+}
+
+#[cfg(all(test, feature = "planner-audit-square"))]
+#[test]
+fn public_dispatch_is_limited_to_squares() {
+    use super::{Algorithm, FftPlan};
+    assert!(matches!(
+        FftPlan::<16, false>::algorithm::<f32>(),
+        Algorithm::Square
+    ));
+    assert!(matches!(
+        FftPlan::<64, true>::algorithm::<f64>(),
+        Algorithm::Square
+    ));
+    for other in [
+        FftPlan::<8, true>::algorithm::<f64>(),
+        FftPlan::<32, false>::algorithm::<f32>(),
+        FftPlan::<128, true>::algorithm::<f64>(),
+    ] {
+        #[cfg(feature = "planner-audit-batched")]
+        assert!(matches!(other, Algorithm::Batched));
+        #[cfg(not(feature = "planner-audit-batched"))]
+        assert!(matches!(other, Algorithm::Radix2));
+    }
 }
