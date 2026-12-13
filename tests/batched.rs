@@ -21,6 +21,15 @@ compare_against_rustfft!(size_144, 144);
 compare_against_rustfft!(size_192, 192);
 
 #[cfg(feature = "planner-audit-interleaved")]
+mod radix_seven {
+    use super::*;
+    compare_against_rustfft!(size_56, 56);
+    compare_against_rustfft!(size_84, 84);
+    compare_against_rustfft!(size_112, 112);
+    compare_against_rustfft!(size_168, 168);
+}
+
+#[cfg(feature = "planner-audit-interleaved")]
 mod radix_ten {
     use super::*;
     compare_against_rustfft!(size_40, 40);

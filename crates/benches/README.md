@@ -273,9 +273,10 @@ branch, changes to its workflow or script on the working branch also trigger it.
 ## AVX and FMA backend experiment
 
 The `AVX backend experiment` workflow measures 8, 16, 17, 24, 32, 36, 40, 44,
-48, 60, 64, 72, 80, 88, 96, 120, 128, 132, 144, 160, 176 and 192 points on
-one x86 runner. It compares the previous and current AVX+FMA builds,
-the default SSE2 backend and RustFFT in both precisions and directions.
+48, 56, 60, 64, 72, 80, 84, 88, 96, 112, 120, 128, 132, 144, 160, 168, 176
+and 192 points on one x86 runner. It compares the previous and current
+AVX+FMA builds, the default SSE2 backend and RustFFT in both precisions
+and directions.
 At 8, 32, 36, 64, 72, 128 and 144 it also tests the batched plan with
 SSE2 and AVX+FMA. The `batch+FMA/FMA` column measures
 the plan change on AVX+FMA. The `batch+FMA/batch` column compares
@@ -290,7 +291,7 @@ the previous AVX+FMA revision for the by-value comparison.
 | --- | --- | --- |
 | Default | `candidate` | `avx_fma` |
 | Batched where available | `batched` | `batched_avx_fma` |
-| Interleaved at 21 lengths | `interleaved_base` | `interleaved` |
+| Interleaved at 25 lengths | `interleaved_base` | `interleaved` |
 
 Both interleaved builds enable `planner-audit-interleaved`. Square and
 rectangular plans keep complex pairs together across two butterfly
@@ -300,9 +301,17 @@ passes with twiddle multiplication and a transpose in between.
 | --- | --- |
 | 2×4, 4×4, 8×4, 8×8, 8×16 | 8, 16, 32, 64, 128 |
 | 6×4, 6×6 | 24, 36 |
+| 7×8, 7×12, 7×16, 7×24 | 56, 84, 112, 168 |
 | 10×4, 10×6, 10×8, 10×12, 10×16 | 40, 60, 80, 120, 160 |
 | 11×4, 11×8, 11×12, 11×16 | 44, 88, 132, 176 |
 | 12×4, 12×6, 12×8, 12×12, 12×16 | 48, 72, 96, 144, 192 |
+
+The 7-point pass pairs inputs at indices `j` and `7 - j` to compute
+opposite bins together. At 168 points the second pass uses a 3×8
+Good-Thomas decomposition. The final write puts bins in frequency order
+and drops the padding lane. The standalone 7-point FFT keeps its existing
+plan. At 84 points the interleaved plan takes priority when both
+`planner-audit-interleaved` and `planner-audit-base12` are enabled.
 
 The 10-point pass uses a 2×5 Good-Thomas decomposition. Each 5-point
 transform shares the cosine and sine sums between opposite bins. The
@@ -419,7 +428,7 @@ To reproduce on an AVX+FMA host, run
 python3 crates/benches/planner_audit.py --source . --single-binary --stability \
   --variant avx_fma --variant batched --variant batched_avx_fma \
   --variant interleaved_base --variant interleaved \
-  --sizes 8,16,17,24,32,36,40,44,48,60,64,72,80,88,96,120,128,132,144,160,176,192 --trials 7 --rounds 3 --budget-ms 8 \
+  --sizes 8,16,17,24,32,36,40,44,48,56,60,64,72,80,84,88,96,112,120,128,132,144,160,168,176,192 --trials 7 --rounds 3 --budget-ms 8 \
   --output crates/benches/results/stability/results.json
 ```
 

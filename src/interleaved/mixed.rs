@@ -4,9 +4,12 @@ use super::{
 };
 use core::array::from_fn;
 
+mod seven;
+
 const fn radix(n: usize) -> Option<usize> {
     match n {
         24 | 36 => Some(6),
+        56 | 84 | 112 | 168 => Some(7),
         40 | 60 | 80 | 120 | 160 => Some(10),
         44 | 88 | 132 | 176 => Some(11),
         48 | 72 | 96 | 144 | 192 => Some(12),
@@ -242,7 +245,11 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         );
     }
 
-    let width = N / radix(N).unwrap();
+    let height = radix(N).unwrap();
+    if height == 7 {
+        return seven::apply::<_, N, INVERSE>(input);
+    }
+    let width = N / height;
     let left = columns::<_, N, INVERSE>(input, width, 0);
     if width == 4 {
         // Array::map outlines each f64 butterfly and spills the tiles on ARM.
