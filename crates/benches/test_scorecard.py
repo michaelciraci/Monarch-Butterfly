@@ -1,6 +1,10 @@
+import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from scorecard import reusable_rows
+from scorecard import collect, reusable_rows
 
 
 class ReusableScorecard(unittest.TestCase):
@@ -27,6 +31,30 @@ class ReusableScorecard(unittest.TestCase):
             # Median of 2, 0.3 and 2. Dividing the two medians would yield 0.3.
             self.assertEqual(row['candidate_over_auto'], 2)
             self.assertEqual(row['fma_over_auto'], 1)
+
+    def test_default_and_control_rows_stay_distinct(self):
+        cases = {(8, p, d) for p in ('f32', 'f64') for d in ('forward', 'inverse')}
+        with TemporaryDirectory() as directory, patch('scorecard.CASES', cases):
+            for system, cpu in [('macOS', 'arm64'), ('Linux', 'aarch64'), ('Linux', 'x86_64')]:
+                names = ['candidate', 'split_base']
+                if cpu == 'x86_64':
+                    names.extend(['avx_backend', 'avx_fma', 'split_fma'])
+                meta = dict(self.document['metadata'], platform=system, machine=cpu,
+                            revision='test', dirty_checkout=False,
+                            variants={name: {'sizes': [8]} for name in names})
+                samples = [dict(row, implementation=name, monarch_ns=i, rustfft_ns=1)
+                           for i, name in enumerate(names, 1) for row in self.document['reusable']
+                           if row['implementation'] == 'candidate']
+                shard = Path(directory) / cpu
+                shard.mkdir()
+                (shard / 'results.json').write_text(json.dumps({'metadata': meta, 'reusable': samples}))
+            scores = collect(Path(directory), 'test', reusable=True)
+            self.assertEqual(len(scores), 7)
+            self.assertEqual(set(scores['SSE2'].values()), {1})
+            self.assertEqual(set(scores['SSE2 (split control)'].values()), {2})
+            self.assertEqual(set(scores['AVX'].values()), {3})
+            self.assertEqual(set(scores['AVX+FMA'].values()), {4})
+            self.assertEqual(set(scores['AVX+FMA (split control)'].values()), {5})
 
     def test_missing_or_duplicate_trial(self):
         samples = self.document['reusable']

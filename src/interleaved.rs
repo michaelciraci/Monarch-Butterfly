@@ -282,37 +282,35 @@ fn rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 #[test]
 fn public_dispatch() {
     use super::{Algorithm, FftPlan};
-    for plan in [
-        FftPlan::<8, true>::algorithm::<f64>(),
-        FftPlan::<16, false>::algorithm::<f32>(),
-        FftPlan::<24, false>::algorithm::<f32>(),
-        FftPlan::<32, true>::algorithm::<f64>(),
-        FftPlan::<36, false>::algorithm::<f32>(),
-        FftPlan::<40, false>::algorithm::<f32>(),
-        FftPlan::<44, false>::algorithm::<f64>(),
-        FftPlan::<48, true>::algorithm::<f32>(),
-        FftPlan::<56, true>::algorithm::<f32>(),
-        FftPlan::<60, true>::algorithm::<f64>(),
-        FftPlan::<64, true>::algorithm::<f64>(),
-        FftPlan::<72, false>::algorithm::<f64>(),
-        FftPlan::<80, false>::algorithm::<f32>(),
-        FftPlan::<84, false>::algorithm::<f64>(),
-        FftPlan::<88, false>::algorithm::<f64>(),
-        FftPlan::<96, true>::algorithm::<f32>(),
-        FftPlan::<112, false>::algorithm::<f32>(),
-        FftPlan::<120, true>::algorithm::<f64>(),
-        FftPlan::<128, false>::algorithm::<f64>(),
-        FftPlan::<132, false>::algorithm::<f64>(),
-        FftPlan::<144, false>::algorithm::<f32>(),
-        FftPlan::<160, false>::algorithm::<f32>(),
-        FftPlan::<168, true>::algorithm::<f64>(),
-        FftPlan::<176, false>::algorithm::<f64>(),
-        FftPlan::<192, true>::algorithm::<f64>(),
-    ] {
-        assert!(matches!(plan, Algorithm::Interleaved));
+    fn check<T: FftScalar, const N: usize, const INVERSE: bool>() {
+        let expected = !cfg!(feature = "planner-audit-split") && T::Simd::LANES > 1;
+        assert_eq!(
+            matches!(
+                FftPlan::<N, INVERSE>::algorithm::<T>(),
+                Algorithm::Interleaved
+            ),
+            expected,
+            "size {N}"
+        );
     }
+    macro_rules! check_sizes {
+        ($($n:literal),*) => {$(
+            check::<f32, $n, false>();
+            check::<f32, $n, true>();
+            check::<f64, $n, false>();
+            check::<f64, $n, true>();
+        )*};
+    }
+    check_sizes!(
+        8, 12, 16, 24, 32, 36, 40, 44, 48, 56, 60, 64, 72, 80, 84, 88, 96, 112, 120, 128, 132, 144,
+        160, 168, 176, 192
+    );
     assert!(matches!(
-        FftPlan::<17, false>::algorithm::<f32>(),
-        Algorithm::OddButterfly
+        FftPlan::<6, false>::algorithm::<f32>(),
+        Algorithm::Radix3PowerOfTwo
+    ));
+    assert!(!matches!(
+        FftPlan::<17, true>::algorithm::<f64>(),
+        Algorithm::Interleaved
     ));
 }

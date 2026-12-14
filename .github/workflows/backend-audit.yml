@@ -51,11 +51,11 @@ jobs:
           set -o pipefail
           mkdir -p "$AUDIT_OUTPUT"
           rustc -C target-cpu=native --print cfg > "$AUDIT_OUTPUT/target-cfg.txt"
-          options=(--variant interleaved_base)
+          options=(--variant split_base)
           if [[ "$AUDIT_HOST" == x86 ]]; then
             grep -Fx 'target_feature="avx"' "$AUDIT_OUTPUT/target-cfg.txt"
             grep -Fx 'target_feature="fma"' "$AUDIT_OUTPUT/target-cfg.txt"
-            options+=(--variant avx_backend --variant avx_fma --variant interleaved --probe-rustfft-backends)
+            options+=(--variant avx_backend --variant avx_fma --variant split_fma --probe-rustfft-backends)
           else
             grep -Fx 'target_feature="neon"' "$AUDIT_OUTPUT/target-cfg.txt"
           fi

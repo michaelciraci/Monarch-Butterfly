@@ -10,7 +10,7 @@ from statistics import median
 
 from paired_scan import command
 
-BUILDS = ('candidate', 'avx_fma', 'batched', 'batched_avx_fma', 'interleaved', 'interleaved_base')
+BUILDS = ('candidate', 'avx_fma', 'batched', 'batched_avx_fma', 'split_fma', 'split_base')
 CASES = list(product((8, 64), ('f32', 'f64'), ('forward', 'inverse')))
 FRAMES = [('value', pad, '', '') for pad in ('16', '32', '48', '64')]
 BUFFERS = [('borrowed', '', '0', '0')]
@@ -122,16 +122,17 @@ def matched(rows, output):
                           f'{median(ratios):10.3f}')
 
     comparisons = [
-        ('interleaved', 'avx_fma', 'new/FMA'),
-        ('interleaved', 'batched_avx_fma', 'new/batch'),
-        ('interleaved', 'interleaved_base', 'new/base'),
+        ('candidate', 'split_base', 'base/split'),
+        ('avx_fma', 'split_fma', 'FMA/split'),
+        ('avx_fma', 'batched_avx_fma', 'FMA/batch'),
+        ('avx_fma', 'candidate', 'FMA/base'),
     ]
     available = [(a, b, label) for a, b, label in comparisons
                  if aligned and all(a in runs and b in runs for runs in aligned.values())]
     if available:
         print('\nPublic FFT, aligned buffers. Paired by launch across builds, lower is better.')
-        print('New and base use interleaved plans with AVX+FMA and the default backend respectively.')
-        print('FMA and batch use AVX+FMA with the default and batched plans respectively.')
+        print('Base and FMA use the default planner with the default backend and AVX+FMA.')
+        print('Split and batch use the same backend as the numerator.')
         print('Check the unchanged fallback at 17.')
         print('size type direction', *(f'{label:>14}' for _, _, label in available))
         for (size, precision, direction), runs in sorted(aligned.items()):
@@ -203,7 +204,7 @@ def run(binaries, output, env, launches, sizes):
     if cpus:
         placements.append(('pinned', cpus[0]))
     names = [name for name in BUILDS if name in binaries]
-    supported = {16, 17, 24, 32, 36, 40, 44, 48, 56, 60, 72, 80, 84, 88, 96,
+    supported = {12, 16, 17, 24, 32, 36, 40, 44, 48, 56, 60, 72, 80, 84, 88, 96,
                  112, 120, 128, 132, 144, 160, 168, 176, 192}
     extra = sorted(set(sizes) & supported)
     binary_sizes(binaries, output.with_name('binary-sizes.csv'))

@@ -18,11 +18,10 @@ force-direct-primes = []
 # Experimental generic Rader planner for smooth prime-minus-one lengths.
 experimental-rader = []
 # Benchmark-only planner alternatives, enabled individually for audits.
-planner-audit-shared-radix3 = []
-planner-audit-base12 = []
-planner-audit-batched = []
-# Inline the interleaved kernels while leaving other plans behind a normal call.
-planner-audit-interleaved = []
+planner-audit-split = []
+planner-audit-shared-radix3 = ["planner-audit-split"]
+planner-audit-base12 = ["planner-audit-split"]
+planner-audit-batched = ["planner-audit-split"]
 # Compile-time-only backend experiment; requires an AVX-enabled target.
 simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]

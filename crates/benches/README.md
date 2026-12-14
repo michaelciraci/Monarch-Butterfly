@@ -198,7 +198,7 @@ For a small local run of both workloads, use the following command.
 
 ```sh
 python3 crates/benches/planner_audit.py --source . --single-binary --sizes 8,17,64 \
-  --variant interleaved_base --reusable --output crates/benches/results/paired-buffers.json
+  --variant split_base --reusable --output crates/benches/results/paired-buffers.json
 ```
 
 ### Historical baseline
@@ -222,15 +222,19 @@ links identify the different revisions and runs. All seven rows had zero ties.
 
 ### Full audit
 
-Each host runs four 50-length jobs. The two ARM rows use default dispatch.
-The ARM artifacts also contain interleaved measurements. The x86 jobs test
-five Monarch builds and RustFFT's automatic, SSE and scalar planners.
+Each host runs four 50-length jobs. The first five rows use the default
+planner on Apple NEON, Linux NEON, SSE2, AVX and AVX+FMA. The final two
+rows use the previous split planner on SSE2 and AVX+FMA. ARM split
+measurements are also available in the artifacts. Archived sweeps from
+before the promotion show the opt-in interleaved variants in the final
+two rows. Check the planner when comparing across that change.
 
-For the historical workload in `families.csv`, compare `interleaved_over_fma` to measure the planner
-and inlining change on AVX+FMA. Compare `interleaved_over_base` to
-measure the backend change with the same planner. The columns
-`interleaved_base_over_auto` and `interleaved_over_auto` compare the two
-interleaved builds with automatic RustFFT. A ratio below one favors the numerator.
+For the historical workload in `families.csv`, `candidate_over_split`
+and `fma_over_split` isolate the planner change on the default backend
+and AVX+FMA respectively. Compare `fma_over_candidate` to measure the
+backend change with the same planner. The columns `candidate_over_auto`
+and `fma_over_auto` compare the current planner with automatic RustFFT.
+A ratio below one favors the numerator.
 
 The workflow uses three alternating trials of three 5 ms measurement rounds, and saves the
 individual trial results, toolchain/CPU metadata, and a CSV grouped by inferred
@@ -294,7 +298,7 @@ branch, changes to its workflow or script on the working branch also trigger it.
 
 ## AVX and FMA backend experiment
 
-The `AVX backend experiment` workflow measures 8, 16, 17, 24, 32, 36, 40, 44,
+The `AVX backend experiment` workflow measures 8, 12, 16, 17, 24, 32, 36, 40, 44,
 48, 56, 60, 64, 72, 80, 84, 88, 96, 112, 120, 128, 132, 144, 160, 168, 176
 and 192 points on one x86 runner. It compares the previous and current
 AVX+FMA builds, the default SSE2 backend and RustFFT in both precisions
@@ -311,29 +315,36 @@ the previous AVX+FMA revision for the by-value comparison.
 
 | Planner | Default backend (SSE2 on x86) | AVX+FMA |
 | --- | --- | --- |
-| Default | `candidate` | `avx_fma` |
+| Default (interleaved at 26 lengths) | `candidate` | `avx_fma` |
 | Batched where available | `batched` | `batched_avx_fma` |
-| Interleaved at 25 lengths | `interleaved_base` | `interleaved` |
+| Split control | `split_base` | `split_fma` |
 
-Both interleaved builds enable `planner-audit-interleaved`. Square and
+All SIMD backends use the same interleaved plans by default. The
+`planner-audit-split` feature restores the former planner for comparisons.
+The batched, base-12 and shared radix-3 audits enable this control so the
+default kernels cannot hide their alternatives. Square and
 rectangular plans keep complex pairs together across two butterfly
 passes with twiddle multiplication and a transpose in between.
 
 | First pass × second pass | Lengths in the same order |
 | --- | --- |
 | 2×4, 4×4, 8×4, 8×8, 8×16 | 8, 16, 32, 64, 128 |
+| 3×4 | 12 |
 | 6×4, 6×6 | 24, 36 |
 | 7×8, 7×12, 7×16, 7×24 | 56, 84, 112, 168 |
 | 10×4, 10×6, 10×8, 10×12, 10×16 | 40, 60, 80, 120, 160 |
 | 11×4, 11×8, 11×12, 11×16 | 44, 88, 132, 176 |
 | 12×4, 12×6, 12×8, 12×12, 12×16 | 48, 72, 96, 144, 192 |
 
+The standalone 12-point transform uses a 3×4 Good-Thomas decomposition.
+It permutes the input and output to avoid twiddle multiplication. The
+fourth lane after transposition holds a duplicate that the final stores skip.
+
 The 7-point pass pairs inputs at indices `j` and `7 - j` to compute
 opposite bins together. At 168 points the second pass uses a 3×8
 Good-Thomas decomposition. The final write puts bins in frequency order
 and drops the padding lane. The standalone 7-point FFT keeps its existing
-plan. At 84 points the interleaved plan takes priority when both
-`planner-audit-interleaved` and `planner-audit-base12` are enabled.
+plan. At 84 points `planner-audit-base12` selects the base-12 alternative.
 
 The 10-point pass uses a 2×5 Good-Thomas decomposition. Each 5-point
 transform shares the cosine and sine sums between opposite bins. The
@@ -348,13 +359,12 @@ The standalone 11-point FFT keeps its existing plan.
 
 The public wrappers inline the selected kernels. For other lengths they
 borrow the input for a separate function with no inline hint.
-The interleaved plans remain opt-in.
 
 The public FFT table in `stability.txt` pairs aligned borrowed calls by
-launch. Each ratio uses `interleaved` as the numerator. Compare `new/FMA`
-and `new/batch` to the default and batched planners on AVX+FMA. Use
-`new/base` to compare backends with the same interleaved plans.
-At 17, the interleaved builds use the fallback plan.
+launch. Compare `base/split` and `FMA/split` to check the default planner
+against the old one on each backend. Use `FMA/batch` to compare against
+batched AVX+FMA and `FMA/base` to compare backends with the same planner.
+At 17, all builds use the fallback plan.
 `binary-sizes.csv` reports file and text section sizes in bytes for
 the six focused executables, including RustFFT.
 
@@ -369,9 +379,9 @@ adapter for Monarch and copies input to RustFFT's in-place buffer. Seven trials 
 the execution order with three 8 ms rounds per case. A value of 0.90 in
 `fma_over_previous_fma` means the new build took 10% less time. The JSON
 includes both revisions, the CPU, compiler and individual trial results.
-For by-value calls, `interleaved_over_fma`, `interleaved_over_base`
-and `interleaved_over_auto` in `families.csv` compare the interleaved
-AVX+FMA path with the default AVX+FMA plan, interleaved SSE2 and RustFFT
+For by-value calls, `fma_over_split`, `fma_over_candidate`
+and `fma_over_auto` in `families.csv` compare the default
+AVX+FMA path with the split AVX+FMA control, default SSE2 and RustFFT
 respectively. Keep these separate from the matched timings.
 
 The `simd-audit-avx` feature selects 256-bit vectors only when compiling x86-64
@@ -449,8 +459,8 @@ To reproduce on an AVX+FMA host, run
 ```sh
 python3 crates/benches/planner_audit.py --source . --single-binary --stability \
   --variant avx_fma --variant batched --variant batched_avx_fma \
-  --variant interleaved_base --variant interleaved \
-  --sizes 8,16,17,24,32,36,40,44,48,56,60,64,72,80,84,88,96,112,120,128,132,144,160,168,176,192 --trials 7 --rounds 3 --budget-ms 8 \
+  --variant split_base --variant split_fma \
+  --sizes 8,12,16,17,24,32,36,40,44,48,56,60,64,72,80,84,88,96,112,120,128,132,144,160,168,176,192 --trials 7 --rounds 3 --budget-ms 8 \
   --output crates/benches/results/stability/results.json
 ```
 

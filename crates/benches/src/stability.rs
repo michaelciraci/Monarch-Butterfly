@@ -122,6 +122,7 @@ pub fn main(groups: &[[scan::Case; 4]]) {
     size!(64);
     for n in args {
         match n.as_str() {
+            "12" => size!(12),
             "16" => size!(16),
             "17" => size!(17),
             "24" => size!(24),

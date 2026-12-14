@@ -47,8 +47,12 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         .expect("output length must match FFT size");
 
     // Keep interleaved passes inlined through the caller's final stores.
-    #[cfg(feature = "planner-audit-interleaved")]
-    if const { interleaved::supports(N) } {
+    if const {
+        matches!(
+            FftPlan::<N, INVERSE>::algorithm::<T>(),
+            Algorithm::Interleaved
+        )
+    } {
         *output = interleaved::apply::<T, N, INVERSE>(input);
         return;
     }
@@ -172,7 +176,6 @@ pub trait SimdBackend<T: FftScalar> {
     }
 
     /// Multiply four interleaved samples by -i (forward) or i (inverse).
-    #[cfg(feature = "planner-audit-interleaved")]
     #[inline(always)]
     fn rotate4<const INVERSE: bool>(row: [Complex<T>; 4]) -> [Complex<T>; 4] {
         row.map(|x| {
@@ -185,7 +188,6 @@ pub trait SimdBackend<T: FftScalar> {
     }
 
     /// Transpose four interleaved rows, keeping real and imaginary parts together.
-    #[cfg(feature = "planner-audit-interleaved")]
     #[inline(always)]
     fn transpose4(rows: [[Complex<T>; 4]; 4]) -> [[Complex<T>; 4]; 4] {
         core::array::from_fn(|i| core::array::from_fn(|j| rows[j][i]))
@@ -579,7 +581,6 @@ mod simd_backend {
             }
         }
 
-        #[cfg(feature = "planner-audit-interleaved")]
         #[inline(always)]
         fn rotate4<const INVERSE: bool>(row: [super::Complex<f32>; 4]) -> [super::Complex<f32>; 4] {
             // SAFETY: AVX is enabled. Four repr(C) pairs fill a vector.
@@ -594,7 +595,6 @@ mod simd_backend {
             }
         }
 
-        #[cfg(feature = "planner-audit-interleaved")]
         #[inline(always)]
         fn transpose4(rows: [[super::Complex<f32>; 4]; 4]) -> [[super::Complex<f32>; 4]; 4] {
             // SAFETY: AVX is enabled for this target. Each repr(C) f32 pair
@@ -687,7 +687,6 @@ mod simd_backend {
             }
         }
 
-        #[cfg(feature = "planner-audit-interleaved")]
         #[inline(always)]
         fn rotate4<const INVERSE: bool>(row: [super::Complex<f64>; 4]) -> [super::Complex<f64>; 4] {
             // SAFETY: AVX is enabled. Four repr(C) pairs fill two vectors.
@@ -1500,37 +1499,31 @@ mod measured_planner_tests {
 }
 
 #[cfg(test)]
-mod radix3_power_of_two_planner_tests {
-    use super::{Algorithm, FftPlan};
-
+mod planner_tests {
+    #[cfg(feature = "planner-audit-split")]
     #[test]
-    fn selects_radix3_family_plans() {
+    fn split_control_preserves_alternative_plans() {
+        use super::{Algorithm, FftPlan};
         for plan in [
             FftPlan::<24, false>::algorithm::<f32>(),
             FftPlan::<48, true>::algorithm::<f64>(),
         ] {
-            #[cfg(feature = "planner-audit-interleaved")]
-            assert!(matches!(plan, Algorithm::Interleaved));
-            #[cfg(not(feature = "planner-audit-interleaved"))]
             assert!(matches!(plan, Algorithm::Radix3PowerOfTwo));
         }
-        for (size, plan) in [
-            (96, FftPlan::<96, false>::algorithm::<f32>()),
-            (192, FftPlan::<192, true>::algorithm::<f64>()),
+        for plan in [
+            FftPlan::<96, false>::algorithm::<f32>(),
+            FftPlan::<192, true>::algorithm::<f64>(),
         ] {
-            #[cfg(feature = "planner-audit-interleaved")]
-            assert!(matches!(plan, Algorithm::Interleaved), "size {size}");
-            #[cfg(all(
-                not(feature = "planner-audit-interleaved"),
-                feature = "planner-audit-base12"
-            ))]
-            assert!(matches!(plan, Algorithm::Base12), "size {size}");
-            #[cfg(not(any(
-                feature = "planner-audit-interleaved",
-                feature = "planner-audit-base12"
-            )))]
-            assert!(matches!(plan, Algorithm::Composite), "size {size}");
+            #[cfg(feature = "planner-audit-base12")]
+            assert!(matches!(plan, Algorithm::Base12));
+            #[cfg(not(feature = "planner-audit-base12"))]
+            assert!(matches!(plan, Algorithm::Composite));
         }
+        #[cfg(feature = "planner-audit-batched")]
+        assert!(matches!(
+            FftPlan::<64, false>::algorithm::<f32>(),
+            Algorithm::Batched
+        ));
     }
 
     #[test]
@@ -1553,7 +1546,6 @@ enum Algorithm {
     Base12,
     #[cfg(feature = "planner-audit-batched")]
     Batched,
-    #[cfg(feature = "planner-audit-interleaved")]
     Interleaved,
     OddButterfly,
     Composite,
@@ -1597,8 +1589,10 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     }
 
     const fn algorithm<T: FftScalar>() -> Algorithm {
-        #[cfg(feature = "planner-audit-interleaved")]
-        if interleaved::supports(N) {
+        if !cfg!(feature = "planner-audit-split")
+            && matches!(T::Simd::LANES, 2 | 4 | 8)
+            && interleaved::supports(N)
+        {
             return Algorithm::Interleaved;
         }
         #[cfg(feature = "planner-audit-batched")]
@@ -1623,7 +1617,6 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             Algorithm::Base12 => unreachable!("base12 input handled by apply_complex"),
             #[cfg(feature = "planner-audit-batched")]
             Algorithm::Batched => unreachable!("batched input handled by apply_complex"),
-            #[cfg(feature = "planner-audit-interleaved")]
             Algorithm::Interleaved => unreachable!("interleaved input handled by transform"),
             Algorithm::Identity => input,
             Algorithm::Radix2 => Radix2Butterfly::<N, INVERSE>::split(input),
@@ -2906,7 +2899,6 @@ mod base12;
 #[cfg(any(feature = "planner-audit-base12", feature = "planner-audit-batched"))]
 mod batched;
 
-#[cfg(feature = "planner-audit-interleaved")]
 mod interleaved;
 
 // A const-data 9-point kernel: the three nontrivial twiddles are fixed at

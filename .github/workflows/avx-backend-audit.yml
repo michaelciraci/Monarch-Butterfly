@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sizes: ${{ fromJSON(inputs.full_sweep && '["1-50","51-100","101-150","151-200"]' || '["8,16,17,24,32,36,40,44,48,56,60,64,72,80,84,88,96,112,120,128,132,144,160,168,176,192"]') }}
+        sizes: ${{ fromJSON(inputs.full_sweep && '["1-50","51-100","101-150","151-200"]' || '["8,12,16,17,24,32,36,40,44,48,56,60,64,72,80,84,88,96,112,120,128,132,144,160,168,176,192"]') }}
     env:
       CARGO_BUILD_JOBS: '1'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -69,8 +69,8 @@ jobs:
           cargo test --locked --features simd-audit-fma --lib avx_audit_tests::
           cargo test --locked --features simd-audit-fma --test avx_backend
           cargo test --locked --features planner-audit-batched,simd-audit-fma --test batched
-          cargo test --locked --features planner-audit-batched,planner-audit-interleaved --lib --test batched
-          cargo test --locked --features planner-audit-batched,simd-audit-fma,planner-audit-interleaved --lib --test batched
+          cargo test --locked --lib --test batched
+          cargo test --locked --features simd-audit-fma --lib --test batched
       - name: Compare plans, vector backends and buffer handling on the same runner
         shell: bash
         run: |
@@ -84,7 +84,7 @@ jobs:
                      --trials 7 --budget-ms 8)
           fi
           python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
-            --avx-fma-baseline "$RUNNER_TEMP/previous" --variant avx_fma --variant interleaved_base --variant interleaved --rounds 3 "${options[@]}" \
+            --avx-fma-baseline "$RUNNER_TEMP/previous" --variant avx_fma --variant split_base --variant split_fma --rounds 3 "${options[@]}" \
             --output "$RUNNER_TEMP/avx-backend-audit/results.json" \
             | tee "$RUNNER_TEMP/avx-backend-audit/summary.txt"
           python3 crates/benches/analyze_families.py "$RUNNER_TEMP/avx-backend-audit/results.json" \

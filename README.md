@@ -12,6 +12,10 @@ const parameters, so intermediate arrays have exact lengths without unstable
 generic const expressions. The 5-point kernel shares work between paired bins;
 the 7-point leaf pairs conjugate terms in a direct DFT.
 
+On SIMD targets, the planner automatically keeps real and imaginary parts
+together through both passes at [26 supported lengths](crates/benches/README.md#public-interleaved-plans).
+The scalar backend keeps its existing plans.
+
 The library supports `no_std` and uses stack storage without heap allocation.
 It is an example implementation, not a performance-optimized release.
 

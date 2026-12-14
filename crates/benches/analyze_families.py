@@ -26,8 +26,11 @@ def factors(n):
     return result
 
 
-def planner(n, precision):
-    # Mirrors FftPlan::ALGORITHM and measured_rader, with no audit features.
+def planner(n, precision, interleaved):
+    # Mirrors FftPlan::algorithm with no audit features.
+    if interleaved and n in (8, 12, 16, 24, 32, 36, 40, 44, 48, 56, 60, 64, 72, 80, 84,
+                             88, 96, 112, 120, 128, 132, 144, 160, 168, 176, 192):
+        return 'interleaved'
     fs = factors(n)
     prime = len(fs) == 1
     if n == 1:
@@ -53,7 +56,7 @@ def analyze(path):
     results = document['results']
     trials = defaultdict(dict)
     backends = ('avx_backend', 'avx_fma', 'previous_avx_fma', 'batched', 'batched_avx_fma',
-                'interleaved_base', 'interleaved')
+                'interleaved_base', 'interleaved', 'split_base', 'split_fma')
     for row in results:
         impl = row['implementation']
         if impl not in ('candidate', 'rustfft', 'rustfft_sse', 'rustfft_scalar', *backends):
@@ -71,6 +74,9 @@ def analyze(path):
         raise ValueError('missing or unexpected size/precision/direction/trial combinations')
     ratios = defaultdict(lambda: defaultdict(list))
     variants = document['metadata'].get('variants', {})
+    # Archived sweeps measured interleaving as an opt-in variant.
+    simd = document['metadata'].get('machine') in ('arm64', 'aarch64', 'x86_64', 'AMD64')
+    interleaved = simd and 'interleaved_base' not in variants and 'interleaved' not in variants
     backend_sizes = {name: set(variants.get(name, {}).get('sizes', []))
                      for name in backends}
     for backend in document['metadata'].get('rustfft_backend_probes', []):
@@ -94,6 +100,10 @@ def analyze(path):
             ('batched_fma_over_fma', 'batched_avx_fma', 'avx_fma'),
             ('batched_fma_over_batched', 'batched_avx_fma', 'batched'),
             ('batched_fma_over_auto', 'batched_avx_fma', 'rustfft'),
+            ('candidate_over_split', 'candidate', 'split_base'),
+            ('fma_over_split', 'avx_fma', 'split_fma'),
+            ('split_base_over_auto', 'split_base', 'rustfft'),
+            ('split_fma_over_auto', 'split_fma', 'rustfft'),
             ('interleaved_over_candidate', 'interleaved', 'candidate'),
             ('interleaved_over_fma', 'interleaved', 'avx_fma'),
             ('interleaved_over_base', 'interleaved', 'interleaved_base'),
@@ -119,7 +129,7 @@ def analyze(path):
             if factor == 2:
                 power2 *= 2
         rows.append({'size': size, 'precision': precision, 'direction': direction,
-                     'planner_inferred': planner(size, precision),
+                     'planner_inferred': planner(size, precision, interleaved),
                      'factors': '*'.join(map(str, fs)) or '1',
                      'power_of_two_factor': power2,
                      **{name: median(values) for name, values in metrics.items()}})
@@ -142,6 +152,7 @@ def main():
               'fma_over_candidate', 'fma_over_auto', 'fma_over_previous_fma',
               'batched_over_candidate', 'batched_fma_over_fma', 'batched_fma_over_batched',
               'batched_fma_over_auto',
+              'candidate_over_split', 'fma_over_split', 'split_base_over_auto', 'split_fma_over_auto',
               'interleaved_over_candidate',
               'interleaved_over_fma', 'interleaved_over_base', 'interleaved_base_over_auto',
               'interleaved_over_auto']
@@ -161,6 +172,15 @@ def main():
             print(f"{row['size']:4} {row['precision']:9} {row['direction']:9} "
                   f"{row['batched_over_candidate']:13.3f} {row['batched_fma_over_fma']:13.3f} "
                   f"{row['batched_fma_over_batched']:15.3f} {row['batched_fma_over_auto']:17.3f}")
+        print()
+    split = [r for r in rows if 'candidate_over_split' in r and r['planner_inferred'] == 'interleaved']
+    if split:
+        print('Default planner / split control on the same backend. Below 1 favors interleaving.')
+        print('size precision direction base/split     FMA/split')
+        for row in split:
+            fma = f"{row['fma_over_split']:.3f}" if 'fma_over_split' in row else '-'
+            print(f"{row['size']:4} {row['precision']:9} {row['direction']:9} "
+                  f"{row['candidate_over_split']:10.3f} {fma:>13}")
         print()
     interleaved = [r for r in rows if 'interleaved_over_auto' in r]
     if interleaved:

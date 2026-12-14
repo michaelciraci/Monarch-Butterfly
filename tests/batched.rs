@@ -1,11 +1,7 @@
-#![cfg(any(
-    feature = "planner-audit-batched",
-    feature = "planner-audit-interleaved"
-))]
-
 include!("support/prime_compare.rs");
 
 compare_against_rustfft!(size_8, 8);
+compare_against_rustfft!(size_12, 12);
 compare_against_rustfft!(size_16, 16);
 compare_against_rustfft!(size_17, 17);
 compare_against_rustfft!(size_24, 24);
@@ -17,10 +13,8 @@ compare_against_rustfft!(size_72, 72);
 compare_against_rustfft!(size_96, 96);
 compare_against_rustfft!(size_128, 128);
 compare_against_rustfft!(size_144, 144);
-#[cfg(feature = "planner-audit-interleaved")]
 compare_against_rustfft!(size_192, 192);
 
-#[cfg(feature = "planner-audit-interleaved")]
 mod radix_seven {
     use super::*;
     compare_against_rustfft!(size_56, 56);
@@ -29,7 +23,6 @@ mod radix_seven {
     compare_against_rustfft!(size_168, 168);
 }
 
-#[cfg(feature = "planner-audit-interleaved")]
 mod radix_ten {
     use super::*;
     compare_against_rustfft!(size_40, 40);
@@ -39,7 +32,6 @@ mod radix_ten {
     compare_against_rustfft!(size_160, 160);
 }
 
-#[cfg(feature = "planner-audit-interleaved")]
 mod radix_eleven {
     use super::*;
     compare_against_rustfft!(size_44, 44);
@@ -48,7 +40,6 @@ mod radix_eleven {
     compare_against_rustfft!(size_176, 176);
 }
 
-#[cfg(feature = "planner-audit-interleaved")]
 #[test]
 fn interleaved_array_and_slice_inputs_match_rustfft() {
     macro_rules! check {

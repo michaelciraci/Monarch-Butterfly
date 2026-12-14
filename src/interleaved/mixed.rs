@@ -8,6 +8,7 @@ mod seven;
 
 const fn radix(n: usize) -> Option<usize> {
     match n {
+        12 => Some(3),
         24 | 36 => Some(6),
         56 | 84 | 112 | 168 => Some(7),
         40 | 60 | 80 | 120 | 160 => Some(10),
@@ -233,6 +234,15 @@ fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
+    if N == 12 {
+        // Good-Thomas: n = 4a + 3b mod 12, k maps to (k mod 3, k mod 4).
+        let row = |a: usize| Row(from_fn(|b| input[(4 * a + 3 * b) % 12]));
+        let [a, b, c] = three::<_, INVERSE>(row(0), row(1), row(2));
+        // Duplicate the last row to fill the tile. The output uses only three lanes.
+        let columns = T::Simd::transpose4([a.0, b.0, c.0, c.0]);
+        let bins = four::<_, INVERSE>(columns.map(Row));
+        return from_fn(|k| bins[k % 4].0[k % 3]);
+    }
     if N == 24 || N == 36 {
         let [lo, hi] = six_columns::<_, N, INVERSE>(input, 0);
         if N == 24 {

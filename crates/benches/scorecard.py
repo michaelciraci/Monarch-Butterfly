@@ -17,6 +17,11 @@ BACKENDS = (
     ('SSE2', 'x86', 'candidate'),
     ('AVX', 'x86', 'avx'),
     ('AVX+FMA', 'x86', 'fma'),
+    ('SSE2 (split control)', 'x86', 'split_base'),
+    ('AVX+FMA (split control)', 'x86', 'split_fma'),
+)
+# Before promotion, the extra x86 rows measured the opt-in interleaved planner.
+LEGACY_BACKENDS = BACKENDS[:5] + (
     ('SSE2 + interleaved', 'x86', 'interleaved_base'),
     ('AVX+FMA + interleaved', 'x86', 'interleaved'),
 )
@@ -54,7 +59,7 @@ def reusable_rows(document):
 
 
 def collect(directory, revision, reusable=False):
-    scores = {label: {} for label, _, _ in BACKENDS}
+    scores = {}
     for path in sorted(directory.glob('*/results.json')):
         document = json.loads(path.read_text())
         meta = document['metadata']
@@ -66,7 +71,12 @@ def collect(directory, revision, reusable=False):
         if not platform:
             raise ValueError(f'{path}: unexpected host {host}')
         rows = reusable_rows(document) if reusable else analyze(path)
-        for label, runner, metric in BACKENDS:
+        backends = LEGACY_BACKENDS if 'interleaved_base' in meta['variants'] else BACKENDS
+        if not scores:
+            scores = {label: {} for label, _, _ in backends}
+        elif scores.keys() != {label for label, _, _ in backends}:
+            raise ValueError(f'{path}: inconsistent planner variants across shards')
+        for label, runner, metric in backends:
             if platform != runner:
                 continue
             for row in rows:
@@ -77,6 +87,8 @@ def collect(directory, revision, reusable=False):
                 if case in scores[label]:
                     raise ValueError(f'{path}: duplicate {label} case {case}')
                 scores[label][case] = ratio
+    if not scores:
+        raise ValueError('no scorecard shards found')
     for label, cases in scores.items():
         if cases.keys() != CASES:
             raise ValueError(f'{label}: expected all {len(CASES)} cases, got {len(cases)}')
@@ -100,6 +112,9 @@ def report(scores, revision, output, reusable=False):
             print(f'| {label} | {wins} | {losses} | {ties} | {rate:.2%} |')
     print('\nEach row covers 200 lengths × two precisions × two directions. '
           'The median within-trial time ratio determines the winner.')
+    if 'SSE2 (split control)' in scores:
+        print('The first five rows use the current planner. The two split controls disable '
+              'interleaved kernels on the same x86 backends.')
     if reusable:
         print('Both libraries reuse the same aligned input and output buffers. '
               'RustFFT uses automatic planning and `process_immutable_with_scratch`.\n')
