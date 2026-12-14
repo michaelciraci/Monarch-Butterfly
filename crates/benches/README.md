@@ -201,6 +201,44 @@ python3 crates/benches/planner_audit.py --source . --single-binary --sizes 8,17,
   --variant split_base --reusable --output crates/benches/results/paired-buffers.json
 ```
 
+### Regressions against the previous commit
+
+The full workflow also compares Monarch with the first parent of the
+benchmarked commit. Each runner builds both revisions with the current
+harness, lockfile, toolchain and backend features. Both builds must pass
+verification against RustFFT. Within each trial, the two reusable-buffer
+measurements run consecutively with alternating revision order. This adds
+one parent build per ARM backend and three on x86. The historical by-value
+workload and the two split controls keep their existing measurements.
+
+The report covers 800 cases on each of the five current backends. For each
+case it takes the median of the three current/parent Monarch time ratios.
+It then computes the geometric mean of those ratios with equal weight per
+case. Negative percentage changes mean shorter execution times. The combined
+row weights each of the 4,000 cases equally.
+
+The **Other lengths** column excludes lengths where either precision's
+inferred top-level plan changed between the two revisions. A shared kernel
+can change without changing a plan. To identify additional targeted lengths,
+add an optional Git trailer such as `FFT-Sizes: 27,54,80-82` to the commit or
+use the `affected_sizes` input on a manual run. These labels only affect the
+breakdown. The full comparison and regression flags always include every case.
+When the library is unchanged, the comparison measures run-to-run variation.
+
+| File in `backend-scorecard` | Contents |
+|---|---|
+| `regressions.md` | Summary and up to 30 slowdowns, prioritizing cases that repeat in every trial |
+| `regressions.csv` | Counts and geometric mean ratios for all cases and other lengths per backend and combined |
+| `regression-cases.csv` | All 4,000 cases with both median times in ns, each trial ratio, median ratio, targeted status and trial counts over 5% and 10% |
+
+The flags use strict thresholds. A slowdown over 10% also counts toward
+the 5% threshold. The report distinguishes a median slowdown from one
+that exceeds the same threshold in every trial. Timing flags are advisory.
+Missing, duplicate or invalid trials and inconsistent revisions fail the
+report. Raw parent samples are in `previous_reusable` in each shard's
+`results.json`. The `metadata.regression` field records the parent,
+inferred changes and any lengths declared in the commit.
+
 ### Historical baseline
 
 These are the last complete sweeps before the combined workflow. The source
@@ -247,7 +285,8 @@ confirm individual cases before changing dispatch.
 The historical RustFFT comparison warms up each case for 500 ms. Both
 workloads share the same compiled scan binaries. The full audit runs on
 manual dispatch and on pushes to `convert-proc-macro-to-const-generics`
-that change the workflow or the benchmark files listed in its path filter.
+that change library sources, the crate manifest, the workflow or the
+benchmark files listed in its path filter.
 
 To regenerate both tables, download the 12 measurement artifacts from one
 full run into a directory with one subdirectory per artifact. The command
@@ -257,6 +296,15 @@ requires the full commit SHA and rejects incomplete or mixed results.
 python3 crates/benches/scorecard.py "$ARTIFACTS" --revision "$SHA" \
   --reusable --csv reusable.csv --cases-csv reusable-cases.csv
 python3 crates/benches/scorecard.py "$ARTIFACTS" --revision "$SHA" --csv scorecard.csv
+```
+
+For runs with parent measurements, regenerate the regression report with
+the same manual size input, if any.
+
+```sh
+python3 -B crates/benches/regressions.py "$ARTIFACTS" --revision "$SHA" \
+  --baseline "$(git rev-parse "${SHA}^1")" --affected-sizes "${AFFECTED_SIZES:-}" \
+  --output "$ARTIFACTS" > "$ARTIFACTS/regressions.md"
 ```
 
 For individual `planner_audit.py` or `paired_scan.py` results, run

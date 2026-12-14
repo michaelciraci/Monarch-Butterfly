@@ -35,8 +35,11 @@ def rader(n):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
-    parser.add_argument('--avx-fma-baseline', type=Path,
-                        help='also measure AVX+FMA from this checkout alongside --variant avx_fma')
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument('--avx-fma-baseline', type=Path,
+                          help='also measure AVX+FMA from this checkout alongside --variant avx_fma')
+    baseline.add_argument('--regression-baseline', type=Path,
+                          help='pair reusable timings with the same backends from this checkout')
     parser.add_argument('--sizes', help='FFT lengths or ranges (default: 1-200 for sharded scans)')
     parser.add_argument('--trials', type=int, default=3)
     parser.add_argument('--rounds', type=int, default=3)
@@ -57,6 +60,10 @@ def main():
         parser.error('trials, rounds, and budget must be positive')
     if args.reusable and args.verify_only:
         parser.error('--reusable requires a timed scan')
+    if args.regression_baseline and not args.reusable:
+        parser.error('--regression-baseline requires --reusable')
+    if args.regression_baseline and args.trials < 2:
+        parser.error('--regression-baseline requires at least two trials')
     if not args.verify_only and args.output is None:
         parser.error('--output is required unless --verify-only is set')
     if args.single_binary and args.sizes is None:
@@ -102,6 +109,20 @@ def main():
             parser.error('--avx-fma-baseline requires --variant avx_fma')
         variants['previous_avx_fma'] = variants['avx_fma']
         sources['previous_avx_fma'] = args.avx_fma_baseline.resolve()
+    # Keep the parent out of the historical workload and RustFFT scorecards.
+    builds = variants.copy()
+    previous = {}
+    regression = None
+    if args.regression_baseline:
+        from regressions import IMPLEMENTATIONS, comparison_metadata
+        parent = args.regression_baseline.resolve()
+        regression = comparison_metadata(source, parent)
+        for name in IMPLEMENTATIONS:
+            if name not in variants:
+                continue
+            previous[name] = 'previous_' + name
+            builds[previous[name]] = variants[name]
+            sources[previous[name]] = parent
     if args.single_binary:
         # The generated driver replaces the first shard with the full selection.
         groups = {1: sizes}
@@ -110,9 +131,10 @@ def main():
         groups = {low: group for low, group in groups.items() if group}
     records = []
     reusable = []
+    previous_reusable = []
     with tempfile.TemporaryDirectory(prefix='monarch-planner-audit-') as temporary:
         binaries = {}
-        for name, (feature, selected) in variants.items():
+        for name, (feature, selected) in builds.items():
             if not selected:
                 continue
             shards = [f'scan_{low:03d}_{low + 19:03d}' for low, group in groups.items()
@@ -130,7 +152,7 @@ def main():
         # Verify every measured implementation and case against RustFFT before timing.
         for low, group in groups.items():
             shard = f'scan_{low:03d}_{low + 19:03d}'
-            for name, (_, selected) in variants.items():
+            for name, (_, selected) in builds.items():
                 subset = [n for n in group if n in selected]
                 if subset:
                     print(f'Verifying {shard}: {name}', file=sys.stderr, flush=True)
@@ -162,14 +184,22 @@ def main():
                                         'trial': trial + 1, 'implementation': name,
                                         'ns_per_transform': value})
                     if args.reusable and name in variants:
-                        print(f'Paired buffers {shard}, trial {trial + 1}: {name}', file=sys.stderr, flush=True)
-                        pairs = measure(binary, selected, args.budget_ms, args.rounds, env,
-                                        reusable_trial=trial)
-                        for (size, precision, direction), (monarch, rustfft) in pairs.items():
-                            reusable.append({'size': size, 'precision': precision, 'direction': direction,
-                                             'trial': trial + 1, 'implementation': name,
-                                             'monarch_ns': monarch, 'rustfft_ns': rustfft})
-        save_results(args, source, sources, sizes, env, variants, records, probes, reusable)
+                        # Run the two revisions consecutively, reversing the order each trial.
+                        runs = [(name, reusable)]
+                        if name in previous:
+                            runs.append((previous[name], previous_reusable))
+                            if trial % 2:
+                                runs.reverse()
+                        for build, samples in runs:
+                            print(f'Paired buffers {shard}, trial {trial + 1}: {build}', file=sys.stderr, flush=True)
+                            pairs = measure(binaries[build] / shard, selected, args.budget_ms,
+                                            args.rounds, env, reusable_trial=trial)
+                            for (size, precision, direction), (monarch, rustfft) in pairs.items():
+                                samples.append({'size': size, 'precision': precision, 'direction': direction,
+                                                'trial': trial + 1, 'implementation': name,
+                                                'monarch_ns': monarch, 'rustfft_ns': rustfft})
+        save_results(args, source, sources, sizes, env, variants, records, probes, reusable,
+                     regression, previous_reusable)
         if args.stability:
             import stability
             print('Checking process, stack and buffer variability at 8 and 64', file=sys.stderr, flush=True)
@@ -177,7 +207,8 @@ def main():
                 stability.run(binaries, args.output.with_name('stability.csv'), env, args.trials, sizes)
 
 
-def save_results(args, source, sources, sizes, env, variants, records, probes, reusable):
+def save_results(args, source, sources, sizes, env, variants, records, probes, reusable,
+                 regression, previous_reusable):
     metadata = {'machine': platform.machine(), 'platform': platform.platform(),
                 'rustc': command(['rustc', '--version', '--verbose']),
                 'revision': command(['git', 'rev-parse', 'HEAD'], cwd=source),
@@ -207,6 +238,9 @@ def save_results(args, source, sources, sizes, env, variants, records, probes, r
             metadata['cpu_brand'] = 'unavailable'
     args.output.parent.mkdir(parents=True, exist_ok=True)
     document = {'metadata': metadata, 'results': records}
+    if regression is not None:
+        metadata['regression'] = regression
+        document['previous_reusable'] = previous_reusable
     if args.reusable:
         from scorecard import reusable_rows
         document['reusable'] = reusable

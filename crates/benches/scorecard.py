@@ -10,18 +10,21 @@ from statistics import median
 from analyze_families import analyze
 
 
-# Each metric is the median of within-trial ratios to automatic RustFFT.
-BACKENDS = (
-    ('NEON — Apple Silicon', 'apple', 'candidate'),
-    ('NEON — Linux ARM', 'linux-arm', 'candidate'),
-    ('SSE2', 'x86', 'candidate'),
-    ('AVX', 'x86', 'avx'),
-    ('AVX+FMA', 'x86', 'fma'),
+# Keep the two scorecards and the revision comparison on the same backends.
+PRIMARY = {
+    'apple': {'candidate': 'NEON — Apple Silicon'},
+    'linux-arm': {'candidate': 'NEON — Linux ARM'},
+    'x86': {'candidate': 'SSE2', 'avx_backend': 'AVX', 'avx_fma': 'AVX+FMA'},
+}
+METRICS = {'avx_backend': 'avx', 'avx_fma': 'fma'}
+PRIMARY_ROWS = tuple((label, host, METRICS.get(name, name))
+                     for host, builds in PRIMARY.items() for name, label in builds.items())
+BACKENDS = PRIMARY_ROWS + (
     ('SSE2 (split control)', 'x86', 'split_base'),
     ('AVX+FMA (split control)', 'x86', 'split_fma'),
 )
 # Before promotion, the extra x86 rows measured the opt-in interleaved planner.
-LEGACY_BACKENDS = BACKENDS[:5] + (
+LEGACY_BACKENDS = PRIMARY_ROWS + (
     ('SSE2 + interleaved', 'x86', 'interleaved_base'),
     ('AVX+FMA + interleaved', 'x86', 'interleaved'),
 )
@@ -29,17 +32,14 @@ CASES = {(n, precision, direction) for n in range(1, 201)
          for precision in ('f32', 'f64') for direction in ('forward', 'inverse')}
 
 
-def reusable_rows(document):
-    """Pair each Monarch trial with the RustFFT run inside that same process."""
-    meta = document['metadata']
-    if meta.get('reusable_reference') != 'process_immutable_with_scratch':
-        raise ValueError('expected a reusable-buffer sweep with immutable RustFFT')
+def reusable_trials(samples, variants, trials):
+    """Validate the exact trial grid before aggregating or pairing builds."""
     expected = {(name, n, precision, direction, trial)
-                for name, variant in meta['variants'].items() for n in variant['sizes']
+                for name, variant in variants.items() for n in variant['sizes']
                 for precision in ('f32', 'f64') for direction in ('forward', 'inverse')
-                for trial in range(1, meta['trials'] + 1)}
-    ratios = {}
-    for row in document['reusable']:
+                for trial in range(1, trials + 1)}
+    timings = {}
+    for row in samples:
         case = row['size'], row['precision'], row['direction']
         name = row['implementation']
         key = name, *case, row['trial']
@@ -49,13 +49,34 @@ def reusable_rows(document):
         times = row['monarch_ns'], row['rustfft_ns']
         if any(not math.isfinite(t) or t <= 0 for t in times):
             raise ValueError(f'invalid reusable timing: {key}')
-        metric = {'avx_backend': 'avx', 'avx_fma': 'fma'}.get(name, name)
-        ratios.setdefault(case, {}).setdefault(metric, []).append(times[0] / times[1])
+        timings[key] = times
     if expected:
         raise ValueError(f'missing reusable trial: {min(expected)}')
+    return timings
+
+
+def reusable_rows(document):
+    """Pair each Monarch trial with the RustFFT run inside that same process."""
+    meta = document['metadata']
+    if meta.get('reusable_reference') != 'process_immutable_with_scratch':
+        raise ValueError('expected a reusable-buffer sweep with immutable RustFFT')
+    ratios = {}
+    timings = reusable_trials(document['reusable'], meta['variants'], meta['trials'])
+    for (name, n, precision, direction, _), (monarch, rustfft) in timings.items():
+        metric = METRICS.get(name, name)
+        ratios.setdefault((n, precision, direction), {}).setdefault(metric, []).append(monarch / rustfft)
     return [dict(size=n, precision=p, direction=d,
                  **{metric + '_over_auto': median(values) for metric, values in metrics.items()})
             for (n, p, d), metrics in sorted(ratios.items())]
+
+
+def runner(meta):
+    host = (meta['platform'].split('-')[0], meta['machine'])
+    platform = {('macOS', 'arm64'): 'apple', ('Linux', 'aarch64'): 'linux-arm',
+                ('Linux', 'x86_64'): 'x86'}.get(host)
+    if not platform:
+        raise ValueError(f'unexpected host {host}')
+    return platform
 
 
 def collect(directory, revision, reusable=False):
@@ -65,19 +86,15 @@ def collect(directory, revision, reusable=False):
         meta = document['metadata']
         if meta['revision'] != revision or meta['dirty_checkout']:
             raise ValueError(f'{path}: expected a clean build of {revision}')
-        host = (meta['platform'].split('-')[0], meta['machine'])
-        platform = {('macOS', 'arm64'): 'apple', ('Linux', 'aarch64'): 'linux-arm',
-                    ('Linux', 'x86_64'): 'x86'}.get(host)
-        if not platform:
-            raise ValueError(f'{path}: unexpected host {host}')
+        platform = runner(meta)
         rows = reusable_rows(document) if reusable else analyze(path)
         backends = LEGACY_BACKENDS if 'interleaved_base' in meta['variants'] else BACKENDS
         if not scores:
             scores = {label: {} for label, _, _ in backends}
         elif scores.keys() != {label for label, _, _ in backends}:
             raise ValueError(f'{path}: inconsistent planner variants across shards')
-        for label, runner, metric in backends:
-            if platform != runner:
+        for label, host, metric in backends:
+            if platform != host:
                 continue
             for row in rows:
                 case = row['size'], row['precision'], row['direction']

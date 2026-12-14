@@ -2,12 +2,24 @@ name: Full backend scorecard
 
 on:
   workflow_dispatch:
+    inputs:
+      affected_sizes:
+        description: 'Additional lengths targeted by kernel changes, e.g. 27,54,80-82'
+        type: string
+        required: false
   push:
     branches: [convert-proc-macro-to-const-generics]
     paths:
       - '.github/workflows/backend-audit.yml'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'crates/benches/Cargo.toml'
+      - 'crates/benches/Cargo.lock'
       - 'crates/benches/analyze_families.py'
       - 'crates/benches/scorecard.py'
+      - 'crates/benches/regressions.py'
+      - 'crates/benches/test_scorecard.py'
+      - 'crates/benches/test_regressions.py'
       - 'crates/benches/src/scan_api.rs'
       - 'crates/benches/src/scan_support.rs'
       - 'crates/benches/src/buffers.rs'
@@ -37,6 +49,10 @@ jobs:
       AUDIT_HOST: ${{ matrix.host.name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Check out the first parent for same-run comparisons
+        run: git worktree add --detach "$RUNNER_TEMP/previous" HEAD^1
       - name: Select stable Rust
         run: |
           rustup update stable --no-self-update
@@ -60,6 +76,7 @@ jobs:
             grep -Fx 'target_feature="neon"' "$AUDIT_OUTPUT/target-cfg.txt"
           fi
           python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
+            --regression-baseline "$RUNNER_TEMP/previous" \
             "${options[@]}" --reusable --trials 3 --rounds 3 --budget-ms 5 \
             --output "$AUDIT_OUTPUT/results.json" > "$AUDIT_OUTPUT/measurements.txt"
           if [[ "$AUDIT_HOST" == x86 ]]; then
@@ -87,19 +104,26 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Check paired scoring
-        run: python3 -B -m unittest discover -s crates/benches -p test_scorecard.py
+        run: python3 -B -m unittest discover -s crates/benches -p 'test_*.py'
       - uses: actions/download-artifact@v4
         with:
           pattern: '*-backend-audit-*'
           path: ${{ runner.temp }}/shards
-      - name: Publish reusable-buffer and historical scorecards
+      - name: Publish RustFFT scorecards and Monarch regressions
         shell: bash
+        env:
+          AFFECTED_SIZES: ${{ inputs.affected_sizes }}
         run: |
           set -o pipefail
           python3 crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
             --reusable --csv reusable.csv --cases-csv reusable-cases.csv \
             | tee reusable.md >> "$GITHUB_STEP_SUMMARY"
+          python3 -B crates/benches/regressions.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
+            --baseline "$(git rev-parse HEAD^1)" --affected-sizes "$AFFECTED_SIZES" \
+            | tee regressions.md >> "$GITHUB_STEP_SUMMARY"
           python3 crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
             --csv scorecard.csv | tee scorecard.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -109,6 +133,9 @@ jobs:
             reusable.md
             reusable.csv
             reusable-cases.csv
+            regressions.md
+            regressions.csv
+            regression-cases.csv
             scorecard.md
             scorecard.csv
           if-no-files-found: error
