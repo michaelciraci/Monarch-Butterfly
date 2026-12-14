@@ -23,6 +23,12 @@ mod radix_seven {
     compare_against_rustfft!(size_168, 168);
 }
 
+mod radix_nine {
+    use super::*;
+    compare_against_rustfft!(size_27, 27);
+    compare_against_rustfft!(size_54, 54);
+}
+
 mod radix_ten {
     use super::*;
     compare_against_rustfft!(size_40, 40);
@@ -64,6 +70,10 @@ fn interleaved_array_and_slice_inputs_match_rustfft() {
             check_case();
         }};
     }
+    check!(f32, 27, 0.0001);
+    check!(f32, 54, 0.0001);
+    check!(f64, 27, 1e-11);
+    check!(f64, 54, 1e-11);
     check!(f32, 16, 0.0001);
     check!(f32, 64, 0.0001);
     check!(f64, 16, 1e-11);

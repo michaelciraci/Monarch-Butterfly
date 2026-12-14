@@ -346,8 +346,8 @@ branch, changes to its workflow or script on the working branch also trigger it.
 
 ## AVX and FMA backend experiment
 
-The `AVX backend experiment` workflow measures 8, 12, 16, 17, 24, 32, 36, 40, 44,
-48, 56, 60, 64, 72, 80, 84, 88, 96, 112, 120, 128, 132, 144, 160, 168, 176
+The `AVX backend experiment` workflow measures 8, 12, 16, 17, 24, 27, 32, 36, 40, 44,
+48, 54, 56, 60, 64, 72, 80, 84, 88, 96, 112, 120, 128, 132, 144, 160, 168, 176
 and 192 points on one x86 runner. It compares the previous and current
 AVX+FMA builds, the default SSE2 backend and RustFFT in both precisions
 and directions.
@@ -363,7 +363,7 @@ the previous AVX+FMA revision for the by-value comparison.
 
 | Planner | Default backend (SSE2 on x86) | AVX+FMA |
 | --- | --- | --- |
-| Default (interleaved at 26 lengths) | `candidate` | `avx_fma` |
+| Default (interleaved at 28 lengths) | `candidate` | `avx_fma` |
 | Batched where available | `batched` | `batched_avx_fma` |
 | Split control | `split_base` | `split_fma` |
 
@@ -378,6 +378,7 @@ passes with twiddle multiplication and a transpose in between.
 | --- | --- |
 | 2×4, 4×4, 8×4, 8×8, 8×16 | 8, 16, 32, 64, 128 |
 | 3×4 | 12 |
+| 3×9, 6×9 | 27, 54 |
 | 6×4, 6×6 | 24, 36 |
 | 7×8, 7×12, 7×16, 7×24 | 56, 84, 112, 168 |
 | 10×4, 10×6, 10×8, 10×12, 10×16 | 40, 60, 80, 120, 160 |
@@ -387,6 +388,10 @@ passes with twiddle multiplication and a transpose in between.
 The standalone 12-point transform uses a 3×4 Good-Thomas decomposition.
 It permutes the input and output to avoid twiddle multiplication. The
 fourth lane after transposition holds a duplicate that the final stores skip.
+
+At 27 and 54 points, the first pass transforms nine columns of three or
+six complex samples. The second pass shares a 9-point butterfly built from
+two radix-3 stages. The standalone 9- and 81-point plans are unchanged.
 
 The 7-point pass pairs inputs at indices `j` and `7 - j` to compute
 opposite bins together. At 168 points the second pass uses a 3×8
@@ -508,7 +513,7 @@ To reproduce on an AVX+FMA host, run
 python3 crates/benches/planner_audit.py --source . --single-binary --stability \
   --variant avx_fma --variant batched --variant batched_avx_fma \
   --variant split_base --variant split_fma \
-  --sizes 8,12,16,17,24,32,36,40,44,48,56,60,64,72,80,84,88,96,112,120,128,132,144,160,168,176,192 --trials 7 --rounds 3 --budget-ms 8 \
+  --sizes 8,12,16,17,24,27,32,36,40,44,48,54,56,60,64,72,80,84,88,96,112,120,128,132,144,160,168,176,192 --trials 7 --rounds 3 --budget-ms 8 \
   --output crates/benches/results/stability/results.json
 ```
 

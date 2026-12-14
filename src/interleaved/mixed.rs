@@ -8,8 +8,8 @@ mod seven;
 
 const fn radix(n: usize) -> Option<usize> {
     match n {
-        12 => Some(3),
-        24 | 36 => Some(6),
+        12 | 27 => Some(3),
+        24 | 36 | 54 => Some(6),
         56 | 84 | 112 | 168 => Some(7),
         40 | 60 | 80 | 120 | 160 => Some(10),
         44 | 88 | 132 | 176 => Some(11),
@@ -84,6 +84,36 @@ fn collect_six<T: Copy, const N: usize, const WIDTH: usize>(
         [a, b, c, d, hi[i].0[0], hi[i].0[1]]
     });
     *rows.as_flattened().first_chunk::<N>().unwrap()
+}
+
+// Three radix-3 transforms down the columns of a 3×3 matrix, followed by
+// three across the rows. Each lane holds an independent 9-point transform.
+#[inline(always)]
+fn nine<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    a: Row<T>,
+    [b, c, d, e]: [Row<T>; 4],
+    [f, g, h, i]: [Row<T>; 4],
+) -> [Row<T>; 9] {
+    let u = three::<_, INVERSE>(a, d, g);
+    let v = three::<_, INVERSE>(b, e, h);
+    let w = three::<_, INVERSE>(c, f, i);
+    let root = |k: usize| [scalar_twiddle::<N, INVERSE, T>(k * (N / 9)); 4];
+    let x = three::<_, INVERSE>(u[0], v[0], w[0]);
+    let y = three::<_, INVERSE>(u[1], v[1].mul_roots(root(1)), w[1].mul_roots(root(2)));
+    let z = three::<_, INVERSE>(u[2], v[2].mul_roots(root(2)), w[2].mul_roots(root(4)));
+    [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]]
+}
+
+#[inline(always)]
+fn three_columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    input: &[Complex<T>; N],
+    start: usize,
+) -> [Row<T>; 4] {
+    let at = |i: usize| load(input, i * 9 + start);
+    let [a, b, c] = three::<_, INVERSE>(at(0), at(1), at(2));
+    let b = b.twiddle::<N, INVERSE>(1, start).0;
+    let c = c.twiddle::<N, INVERSE>(2, start).0;
+    T::Simd::transpose4([a.0, b, c, c]).map(Row)
 }
 
 // The same 3×4 Good-Thomas permutation as base12. Read from either the
@@ -242,6 +272,30 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         let columns = T::Simd::transpose4([a.0, b.0, c.0, c.0]);
         let bins = four::<_, INVERSE>(columns.map(Row));
         return from_fn(|k| bins[k % 4].0[k % 3]);
+    }
+    if N == 27 || N == 54 {
+        // Column zero needs no twiddles. Broadcast its inputs, then keep
+        // one lane per bin. Columns 1–4 and 5–8 fill two complete tiles.
+        let at = |i: usize| Row([input[9 * i]; 4]);
+        if N == 27 {
+            let columns = three_columns::<_, N, INVERSE>;
+            let [a, b, c] = three::<_, INVERSE>(at(0), at(1), at(2));
+            let first = Row([a.0[0], b.0[0], c.0[0], c.0[0]]);
+            let bins = nine::<_, N, INVERSE>(first, columns(input, 1), columns(input, 5));
+            // Drop the padding lane before flattening to avoid a packing loop.
+            let rows = bins.map(|Row([a, b, c, _])| [a, b, c]);
+            return *rows.as_flattened().first_chunk::<N>().unwrap();
+        }
+        let columns = six_columns::<_, N, INVERSE>;
+        let [a, b, c, d, e, f] = six::<_, INVERSE>([at(0), at(1), at(2), at(3), at(4), at(5)]);
+        let lo = Row([a.0[0], b.0[0], c.0[0], d.0[0]]);
+        let hi = Row([e.0[0], f.0[0], e.0[0], f.0[0]]);
+        let [left_lo, left_hi] = columns(input, 1);
+        let [right_lo, right_hi] = columns(input, 5);
+        return collect_six(
+            nine::<_, N, INVERSE>(lo, left_lo, right_lo),
+            nine::<_, N, INVERSE>(hi, left_hi, right_hi),
+        );
     }
     if N == 24 || N == 36 {
         let [lo, hi] = six_columns::<_, N, INVERSE>(input, 0);
