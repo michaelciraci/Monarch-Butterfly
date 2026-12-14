@@ -6,14 +6,14 @@
 
 This prototype computes forward and inverse FFTs for 1 through 200 complex
 samples. The size is a const generic, and twiddle factors are computed at
-compile time on stable Rust. A size dispatcher selects fixed-size kernels or
-composes smaller transforms. The composition takes its factors as separate
-const parameters, so intermediate arrays have exact lengths without unstable
-generic const expressions. The 5-point kernel shares work between paired bins;
-the 7-point leaf pairs conjugate terms in a direct DFT.
+compile time on stable Rust. The planner selects a fixed-size kernel or
+composes smaller butterflies. For example, seven SIMD plans share a
+9-point second pass, from 3×9 (27 samples) to 12×9 (108 samples).
+They also share the code that loads columns, applies twiddle factors
+and transposes intermediate results.
 
 On SIMD targets, the planner automatically keeps real and imaginary parts
-together through both passes at [28 supported lengths](crates/benches/README.md#public-interleaved-plans).
+together through both passes at [33 supported lengths](crates/benches/README.md#public-interleaved-plans).
 The scalar backend keeps its existing plans.
 
 The library supports `no_std` and uses stack storage without heap allocation.

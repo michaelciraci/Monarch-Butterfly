@@ -6,14 +6,17 @@ use core::array::from_fn;
 
 mod seven;
 
+// The planner chooses a first-pass height. N / height selects the second
+// pass. Keep the measured combinations here, independent of the SIMD ISA.
 const fn radix(n: usize) -> Option<usize> {
     match n {
         12 | 27 => Some(3),
         24 | 36 | 54 => Some(6),
-        56 | 84 | 112 | 168 => Some(7),
-        40 | 60 | 80 | 120 | 160 => Some(10),
-        44 | 88 | 132 | 176 => Some(11),
-        48 | 72 | 96 | 144 | 192 => Some(12),
+        56 | 63 | 84 | 112 | 168 => Some(7),
+        81 => Some(9),
+        40 | 60 | 80 | 90 | 120 | 160 => Some(10),
+        44 | 88 | 99 | 132 | 176 => Some(11),
+        48 | 72 | 96 | 108 | 144 | 192 => Some(12),
         _ => None,
     }
 }
@@ -58,23 +61,6 @@ fn finish_six<T: FftScalar, const INVERSE: bool>(
 }
 
 #[inline(always)]
-fn six_columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    input: &[Complex<T>; N],
-    start: usize,
-) -> [[Row<T>; 4]; 2] {
-    let at = |i: usize| load(input, i * (N / 6) + start);
-    let [a, b, c, d, e, f] = six::<_, INVERSE>([at(0), at(1), at(2), at(3), at(4), at(5)]);
-    // Repeat the two remaining frequencies to fill the transpose. Only
-    // the low half of this tile is used after the second pass.
-    let e = e.twiddle::<N, INVERSE>(4, start).0;
-    let f = f.twiddle::<N, INVERSE>(5, start).0;
-    [
-        tile::<_, N, INVERSE>([a, b, c, d], 0, start),
-        T::Simd::transpose4([e, f, e, f]).map(Row),
-    ]
-}
-
-#[inline(always)]
 fn collect_six<T: Copy, const N: usize, const WIDTH: usize>(
     lo: [Row<T>; WIDTH],
     hi: [Row<T>; WIDTH],
@@ -90,9 +76,7 @@ fn collect_six<T: Copy, const N: usize, const WIDTH: usize>(
 // three across the rows. Each lane holds an independent 9-point transform.
 #[inline(always)]
 fn nine<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    a: Row<T>,
-    [b, c, d, e]: [Row<T>; 4],
-    [f, g, h, i]: [Row<T>; 4],
+    [a, b, c, d, e, f, g, h, i]: [Row<T>; 9],
 ) -> [Row<T>; 9] {
     let u = three::<_, INVERSE>(a, d, g);
     let v = three::<_, INVERSE>(b, e, h);
@@ -102,18 +86,6 @@ fn nine<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     let y = three::<_, INVERSE>(u[1], v[1].mul_roots(root(1)), w[1].mul_roots(root(2)));
     let z = three::<_, INVERSE>(u[2], v[2].mul_roots(root(2)), w[2].mul_roots(root(4)));
     [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]]
-}
-
-#[inline(always)]
-fn three_columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    input: &[Complex<T>; N],
-    start: usize,
-) -> [Row<T>; 4] {
-    let at = |i: usize| load(input, i * 9 + start);
-    let [a, b, c] = three::<_, INVERSE>(at(0), at(1), at(2));
-    let b = b.twiddle::<N, INVERSE>(1, start).0;
-    let c = c.twiddle::<N, INVERSE>(2, start).0;
-    T::Simd::transpose4([a.0, b, c, c]).map(Row)
 }
 
 // The same 3×4 Good-Thomas permutation as base12. Read from either the
@@ -212,7 +184,7 @@ fn bin_pair<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 #[inline(always)]
 fn eleven<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> Row<T>,
-) -> [Row<T>; 12] {
+) -> [Row<T>; 11] {
     let x0 = at(0);
     let pair = |i: usize| {
         let (a, b) = (at(i), at(11 - i));
@@ -231,9 +203,47 @@ fn eleven<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     let [y3, y8] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 3);
     let [y4, y7] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 4);
     let [y5, y6] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 5);
-    // Pad only the last transpose. The second pass operates independently
-    // on each lane, and the padding is dropped when collecting the result.
-    [y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y0]
+    [y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10]
+}
+
+// All first passes return up to three four-bin tiles. Extra lanes never
+// mix with live bins after the transpose and are dropped at the final store.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn first_pass<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    at: impl Fn(usize) -> Row<T>,
+) -> [Row<T>; 12] {
+    #[inline(always)]
+    fn pad<T: Copy, const H: usize>(bins: [Row<T>; H]) -> [Row<T>; 12] {
+        from_fn(|i| bins[i.min(H - 1)])
+    }
+    // Fixed loads keep LLVM from outlining the larger array initializers.
+    match const { radix(N) } {
+        Some(3) => pad(three::<_, INVERSE>(at(0), at(1), at(2))),
+        Some(6) => pad(six::<_, INVERSE>([
+            at(0),
+            at(1),
+            at(2),
+            at(3),
+            at(4),
+            at(5),
+        ])),
+        Some(7) => pad(seven::butterfly::<_, N, INVERSE>(at)),
+        Some(9) => pad(nine::<_, N, INVERSE>([
+            at(0),
+            at(1),
+            at(2),
+            at(3),
+            at(4),
+            at(5),
+            at(6),
+            at(7),
+            at(8),
+        ])),
+        Some(10) => pad(ten::<_, N, INVERSE>(at)),
+        Some(11) => pad(eleven::<_, N, INVERSE>(at)),
+        Some(12) => twelve::<_, INVERSE>(at),
+        _ => unreachable!(),
+    }
 }
 
 // Keep each set of columns in its own frame in unoptimized builds.
@@ -244,23 +254,36 @@ fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     width: usize,
     start: usize,
 ) -> [[Row<T>; 4]; 3] {
-    let at = |i: usize| load(input, i * width + start);
-    let [a, b, c, d, e, f, g, h, i, j, k, l] = if N == 10 * width {
-        let [a, b, c, d, e, f, g, h, i, j] = ten::<_, N, INVERSE>(at);
-        [a, b, c, d, e, f, g, h, i, j, a, b]
-    } else if N == 11 * width {
-        eleven::<_, N, INVERSE>(at)
-    } else {
-        twelve::<_, INVERSE>(at)
-    };
-    [
-        tile::<_, N, INVERSE>([a, b, c, d], 0, start),
-        tile::<_, N, INVERSE>([e, f, g, h], 4, start),
-        tile::<_, N, INVERSE>([i, j, k, l], 8, start),
-    ]
+    let [a, b, c, d, e, f, g, h, i, j, k, l] =
+        first_pass::<_, N, INVERSE>(|i| load(input, i * width + start));
+    // Reuse twiddled values for partial transposes. The second pass
+    // discards whole unused tiles as well as the trailing padding lanes.
+    match const { radix(N) } {
+        Some(3) => {
+            let b = b.twiddle::<N, INVERSE>(1, start).0;
+            let c = c.twiddle::<N, INVERSE>(2, start).0;
+            [T::Simd::transpose4([a.0, b, c, c]).map(Row); 3]
+        }
+        Some(6 | 7) => {
+            let low = tile::<_, N, INVERSE>([a, b, c, d], 0, start);
+            let e = e.twiddle::<N, INVERSE>(4, start).0;
+            let f = f.twiddle::<N, INVERSE>(5, start).0;
+            let rows = if N / width == 6 {
+                [e, f, e, f]
+            } else {
+                [e, f, g.twiddle::<N, INVERSE>(6, start).0, e]
+            };
+            [low, T::Simd::transpose4(rows).map(Row), low]
+        }
+        _ => [
+            tile::<_, N, INVERSE>([a, b, c, d], 0, start),
+            tile::<_, N, INVERSE>([e, f, g, h], 4, start),
+            tile::<_, N, INVERSE>([i, j, k, l], 8, start),
+        ],
+    }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
@@ -273,47 +296,23 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         let bins = four::<_, INVERSE>(columns.map(Row));
         return from_fn(|k| bins[k % 4].0[k % 3]);
     }
-    if N == 27 || N == 54 {
-        // Column zero needs no twiddles. Broadcast its inputs, then keep
-        // one lane per bin. Columns 1–4 and 5–8 fill two complete tiles.
-        let at = |i: usize| Row([input[9 * i]; 4]);
-        if N == 27 {
-            let columns = three_columns::<_, N, INVERSE>;
-            let [a, b, c] = three::<_, INVERSE>(at(0), at(1), at(2));
-            let first = Row([a.0[0], b.0[0], c.0[0], c.0[0]]);
-            let bins = nine::<_, N, INVERSE>(first, columns(input, 1), columns(input, 5));
-            // Drop the padding lane before flattening to avoid a packing loop.
-            let rows = bins.map(|Row([a, b, c, _])| [a, b, c]);
-            return *rows.as_flattened().first_chunk::<N>().unwrap();
-        }
-        let columns = six_columns::<_, N, INVERSE>;
-        let [a, b, c, d, e, f] = six::<_, INVERSE>([at(0), at(1), at(2), at(3), at(4), at(5)]);
-        let lo = Row([a.0[0], b.0[0], c.0[0], d.0[0]]);
-        let hi = Row([e.0[0], f.0[0], e.0[0], f.0[0]]);
-        let [left_lo, left_hi] = columns(input, 1);
-        let [right_lo, right_hi] = columns(input, 5);
-        return collect_six(
-            nine::<_, N, INVERSE>(lo, left_lo, right_lo),
-            nine::<_, N, INVERSE>(hi, left_hi, right_hi),
-        );
-    }
-    if N == 24 || N == 36 {
-        let [lo, hi] = six_columns::<_, N, INVERSE>(input, 0);
-        if N == 24 {
-            return collect_six(four::<_, INVERSE>(lo), four::<_, INVERSE>(hi));
-        }
-        let [lo2, hi2] = six_columns::<_, N, INVERSE>(input, 2);
-        return collect_six(
-            finish_six::<_, INVERSE>(lo, lo2),
-            finish_six::<_, INVERSE>(hi, hi2),
-        );
-    }
-
     let height = radix(N).unwrap();
-    if height == 7 {
+    let width = N / height;
+    if width == 9 {
+        // Column zero needs no twiddles. Columns 1–4 and 5–8 are full tiles.
+        let zero = first_pass::<_, N, INVERSE>(|i| Row([input[i * 9]; 4]));
+        let left = columns::<_, N, INVERSE>(input, width, 1);
+        let right = columns::<_, N, INVERSE>(input, width, 5);
+        let finish = finish_nine::<_, N, INVERSE>;
+        return collect([
+            finish(&zero, left[0], right[0], 0),
+            finish(&zero, left[1], right[1], 4),
+            finish(&zero, left[2], right[2], 8),
+        ]);
+    }
+    if height == 7 && width >= 16 {
         return seven::apply::<_, N, INVERSE>(input);
     }
-    let width = N / height;
     let left = columns::<_, N, INVERSE>(input, width, 0);
     if width == 4 {
         // Array::map outlines each f64 butterfly and spills the tiles on ARM.
@@ -394,6 +393,17 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         .unwrap()
 }
 
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn finish_nine<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    zero: &[Row<T>; 12],
+    [b, c, d, e]: [Row<T>; 4],
+    [f, g, h, i]: [Row<T>; 4],
+    base: usize,
+) -> [Row<T>; 9] {
+    let a = Row(from_fn(|j| zero[base + j].0[0]));
+    nine::<_, N, INVERSE>([a, b, c, d, e, f, g, h, i])
+}
+
 #[inline(always)]
 fn finish_twelve<T: FftScalar, const INVERSE: bool>(tiles: [[Row<T>; 4]; 3]) -> [Row<T>; 12] {
     twelve::<_, INVERSE>(|j| tiles[j / 4][j % 4])
@@ -421,6 +431,24 @@ fn pack_eleven<T>(
 fn collect<T: Copy, const N: usize, const WIDTH: usize>(
     [a, b, c]: [[Row<T>; WIDTH]; 3],
 ) -> [Complex<T>; N] {
+    if N == 3 * WIDTH {
+        let rows = a.map(|Row([x, y, z, _])| [x, y, z]);
+        return *rows.as_flattened().first_chunk::<N>().unwrap();
+    }
+    if N == 6 * WIDTH {
+        return collect_six(a, b);
+    }
+    if N == 7 * WIDTH {
+        return seven::collect(a, b);
+    }
+    if N == 9 * WIDTH {
+        let packed: [_; WIDTH] = from_fn(|i| {
+            let [p, q, r, s] = a[i].0;
+            let [t, u, v, w] = b[i].0;
+            [p, q, r, s, t, u, v, w, c[i].0[0]]
+        });
+        return *packed.as_flattened().first_chunk::<N>().unwrap();
+    }
     if N == 10 * WIDTH {
         let rows: [_; WIDTH] = from_fn(|i| pack_ten(a[i], b[i], c[i]));
         return *rows.as_flattened().first_chunk::<N>().unwrap();

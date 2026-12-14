@@ -204,8 +204,8 @@ def run(binaries, output, env, launches, sizes):
     if cpus:
         placements.append(('pinned', cpus[0]))
     names = [name for name in BUILDS if name in binaries]
-    supported = {12, 16, 17, 24, 27, 32, 36, 40, 44, 48, 54, 56, 60, 72, 80, 84, 88, 96,
-                 112, 120, 128, 132, 144, 160, 168, 176, 192}
+    supported = {12, 16, 17, 24, 27, 32, 36, 40, 44, 48, 54, 56, 60, 63, 72, 80, 81, 84, 88, 90,
+                 96, 99, 108, 112, 120, 128, 132, 144, 160, 168, 176, 192}
     extra = sorted(set(sizes) & supported)
     binary_sizes(binaries, output.with_name('binary-sizes.csv'))
     rows = []

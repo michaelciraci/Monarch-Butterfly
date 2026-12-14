@@ -28,8 +28,8 @@ def factors(n):
 
 def planner(n, precision, interleaved):
     # Mirrors FftPlan::algorithm with no audit features.
-    if interleaved and n in (8, 12, 16, 24, 27, 32, 36, 40, 44, 48, 54, 56, 60, 64, 72, 80, 84,
-                             88, 96, 112, 120, 128, 132, 144, 160, 168, 176, 192):
+    if interleaved and n in (8, 12, 16, 24, 27, 32, 36, 40, 44, 48, 54, 56, 60, 63, 64, 72, 80, 81, 84,
+                             88, 90, 96, 99, 108, 112, 120, 128, 132, 144, 160, 168, 176, 192):
         return 'interleaved'
     fs = factors(n)
     prime = len(fs) == 1

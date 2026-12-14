@@ -27,6 +27,11 @@ mod radix_nine {
     use super::*;
     compare_against_rustfft!(size_27, 27);
     compare_against_rustfft!(size_54, 54);
+    compare_against_rustfft!(size_63, 63);
+    compare_against_rustfft!(size_81, 81);
+    compare_against_rustfft!(size_90, 90);
+    compare_against_rustfft!(size_99, 99);
+    compare_against_rustfft!(size_108, 108);
 }
 
 mod radix_ten {
