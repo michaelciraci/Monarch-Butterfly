@@ -6,7 +6,6 @@ use core::array::from_fn;
 
 mod coprime;
 mod seven;
-#[cfg(feature = "planner-audit-columns")]
 pub(super) mod single;
 
 // The planner chooses a first-pass height. N / height selects the second

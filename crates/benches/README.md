@@ -467,28 +467,34 @@ dispatch is available, select `full_sweep` to measure 1–200 in four jobs
 and include AVX without FMA. The sweep runs three trials of three 3 ms
 rounds. Compare ratios within each job.
 
-### Single-column experiment
+### Single-column schedule
 
-The focused workflow runs a separate comparison on Linux SSE2 and NEON.
-At 162, 165, 176, 180, 198 and 200 points, `planner-audit-columns`
-processes one column per call when a SIMD register holds one complex value
-(`f64` on these backends). The first pass writes its transposed results into
-the output buffer. The second pass reads and overwrites one independent
-transform at a time. Both passes reuse the default butterflies. The default
-build keeps four columns together. The `f32` runs serve as an unchanged control.
+At 162, 165, 176, 180, 198 and 200 points, Monarch processes one column
+per call when a SIMD register holds one complex value (`f64` on SSE2 and
+NEON). The first pass writes its transposed results into the output buffer.
+The second pass reads and overwrites one independent transform at a time.
+Both passes share butterflies with the four-column schedule used by wider
+vectors. The split control bypasses both schedules.
 
-To reproduce the comparison locally, run
+The focused workflow compares the current and pre-push revisions on Linux
+SSE2 and NEON. Reproduce it with a checkout of the earlier revision at
+`../previous`.
 
 ```sh
 python3 crates/benches/planner_audit.py --source . --single-binary --reusable \
-  --sizes 162,165,176,180,198,200 --variant columns --variant split_base \
+  --regression-baseline ../previous --sizes 162,165,176,180,198,200 --variant split_base \
   --trials 7 --rounds 3 --budget-ms 8 --output crates/benches/results/columns/results.json
 ```
 
-Each ratio in the single-column summary is the median of seven paired
-trial ratios. A value below 1 means the experimental schedule took less
-time than the indicated reference. The RustFFT column uses the immutable
-input measurement from the experimental binary.
+The report uses medians of paired trial ratios. `Monarch/previous` below
+1 indicates a speedup. `RustFFT/previous` compares the identical reference
+workload across the two binaries. The last column counts trials where
+Monarch took over 5% longer than the previous revision.
+
+SSE2 also runs with `--sizes 160,162,165,168,176,180,192,198,200` on the
+same host. Compare `results.json` and `expanded.json` to see whether
+slowdowns persist when the binary includes neighboring transforms.
+In particular, check the unchanged `f32` forward transforms at 162 and 198.
 
 ### Comparing identical input and output buffers
 

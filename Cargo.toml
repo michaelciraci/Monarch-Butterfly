@@ -19,7 +19,6 @@ force-direct-primes = []
 experimental-rader = []
 # Benchmark-only planner alternatives, enabled individually for audits.
 planner-audit-split = []
-planner-audit-columns = []
 planner-audit-shared-radix3 = ["planner-audit-split"]
 planner-audit-base12 = ["planner-audit-split"]
 planner-audit-batched = ["planner-audit-split"]

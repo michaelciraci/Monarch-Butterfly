@@ -1,7 +1,13 @@
-//! Benchmark one column per call when a vector holds one complex value.
+//! Process one column per call when a vector holds one complex value.
 //! Row operations are lane independent. Splatting the input and using only
 //! lane zero lets LLVM discard the other lanes of the shared butterflies.
 use super::{coprime, first_pass, from_fn, radix, sixteen, unrolled, Complex, FftRoots, Row};
+
+// On these large compositions, unrolling four columns spills too many
+// intermediates when each complex number needs a whole vector register.
+pub(in crate::interleaved) const fn preferred(n: usize, lanes: usize) -> bool {
+    lanes == 2 && matches!(n, 162 | 165 | 176 | 180 | 198 | 200)
+}
 
 #[inline(always)]
 pub(in crate::interleaved) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(

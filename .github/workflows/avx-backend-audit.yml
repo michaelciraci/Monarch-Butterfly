@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   columns:
-    name: Single-column experiment (${{ matrix.backend }})
+    name: Mixed-radix regression check (${{ matrix.backend }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -42,24 +42,42 @@ jobs:
       RUSTFLAGS: '-C target-cpu=native'
     steps:
       - uses: actions/checkout@v4
-      - name: Compare reusable buffers with the current and split planners
+        with:
+          fetch-depth: 0
+      - name: Compare reusable buffers with the pre-push revision
         shell: bash
+        env:
+          BASELINE: ${{ !github.event.created && github.event.before || 'HEAD^1' }}
+          BACKEND: ${{ matrix.backend }}
         run: |
           set -o pipefail
+          git cat-file -e "$BASELINE^{commit}" || git fetch --no-tags origin "$BASELINE"
+          git worktree add --detach "$RUNNER_TEMP/previous" "$BASELINE"
+          echo "Comparing $(git -C "$RUNNER_TEMP/previous" rev-parse HEAD) → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           rustup update stable --no-self-update
           rustup default stable
-          mkdir -p "$RUNNER_TEMP/columns"
-          python3 crates/benches/planner_audit.py --source . --single-binary --reusable \
-            --sizes 162,165,176,180,198,200 --variant columns --variant split_base \
-            --trials 7 --rounds 3 --budget-ms 8 --output "$RUNNER_TEMP/columns/results.json" \
-            | tee "$RUNNER_TEMP/columns/summary.txt"
-          {
-            echo '### Single-column time ratios (lower is faster, f32 is unchanged)'
-            echo '```'
-            sed '/Historical by-value workload/,$d' "$RUNNER_TEMP/columns/summary.txt"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          output="$RUNNER_TEMP/columns"
+          mkdir -p "$output"
+          compare_layout() {
+            local name="$1" sizes="$2"
+            python3 crates/benches/planner_audit.py --source . --single-binary --reusable \
+              --regression-baseline "$RUNNER_TEMP/previous" --sizes "$sizes" --variant split_base \
+              --trials 7 --rounds 3 --budget-ms 8 --output "$output/$name.json" \
+              | tee "$output/$name.txt"
+            {
+              echo "### $BACKEND paired time ratios for $sizes"
+              echo '```'
+              sed '/Historical by-value workload/,$d' "$output/$name.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+          compare_layout results 162,165,176,180,198,200
+          # Rebuild with neighboring sizes to check f32 sensitivity to binary layout.
+          if [[ "$BACKEND" == SSE2 ]]; then
+            compare_layout expanded 160,162,165,168,176,180,192,198,200
+          fi
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: columns-${{ matrix.backend }}
           path: ${{ runner.temp }}/columns/

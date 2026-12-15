@@ -15,8 +15,7 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    #[cfg(feature = "planner-audit-columns")]
-    if const { T::Simd::LANES == 2 && matches!(N, 162 | 165 | 176 | 180 | 198 | 200) } {
+    if const { mixed::single::preferred(N, T::Simd::LANES) } {
         return mixed::single::apply::<T, N, INVERSE>(input, output);
     }
     *output = match N {

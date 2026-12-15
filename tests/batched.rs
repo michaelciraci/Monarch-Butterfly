@@ -114,4 +114,9 @@ fn interleaved_array_and_slice_inputs_match_rustfft() {
     check!(f32, 128, 0.0001);
     check!(f64, 32, 1e-11);
     check!(f64, 128, 1e-11);
+    // Reuse the output for an independent inverse after each second-pass layout.
+    check!(f64, 165, 1e-11);
+    check!(f64, 176, 1e-11);
+    check!(f64, 162, 1e-11);
+    check!(f64, 200, 1e-11);
 }
