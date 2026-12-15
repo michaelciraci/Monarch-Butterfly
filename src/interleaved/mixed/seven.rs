@@ -82,7 +82,7 @@ pub(super) fn collect<T: Copy, const N: usize, const WIDTH: usize>(
     lo: [Row<T>; WIDTH],
     hi: [Row<T>; WIDTH],
 ) -> [Complex<T>; N] {
-    let rows: [_; WIDTH] = from_fn(|i| pack(lo[i], hi[i]));
+    let rows: [_; WIDTH] = super::pack_rows(|i| pack(lo[i], hi[i]));
     *rows.as_flattened().first_chunk::<N>().unwrap()
 }
 

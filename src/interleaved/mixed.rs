@@ -4,19 +4,20 @@ use super::{
 };
 use core::array::from_fn;
 
+mod coprime;
 mod seven;
 
 // The planner chooses a first-pass height. N / height selects the second
 // pass. Keep the measured combinations here, independent of the SIMD ISA.
 const fn radix(n: usize) -> Option<usize> {
     match n {
-        12 | 18 | 27 | 33 => Some(3),
+        12 | 18 | 27 | 33 | 45 => Some(3),
         24 | 36 | 54 | 66 => Some(6),
-        28 | 42 | 56 | 63 | 77 | 84 | 112 | 168 => Some(7),
-        81 => Some(9),
-        40 | 60 | 80 | 90 | 110 | 120 | 160 => Some(10),
-        44 | 88 | 99 | 121 | 132 | 176 => Some(11),
-        48 | 72 | 96 | 108 | 144 | 192 => Some(12),
+        28 | 42 | 56 | 63 | 77 | 84 | 105 | 112 | 126 | 140 | 168 => Some(7),
+        81 | 135 | 162 => Some(9),
+        40 | 60 | 80 | 90 | 110 | 120 | 150 | 160 | 200 => Some(10),
+        44 | 88 | 99 | 121 | 132 | 165 | 176 | 198 => Some(11),
+        48 | 72 | 96 | 108 | 144 | 180 | 192 => Some(12),
         _ => None,
     }
 }
@@ -310,7 +311,33 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
             finish(&zero, left[2], right[2], 8),
         ]);
     }
-    if height == 7 && width >= 16 {
+    match width {
+        15 => {
+            return coprime::apply::<_, N, INVERSE, 15, 3, 5>(
+                input,
+                |[a, b, c]| three::<_, INVERSE>(a, b, c),
+                five::<_, N, INVERSE>,
+            )
+        }
+        18 => {
+            return coprime::apply::<_, N, INVERSE, 18, 2, 9>(
+                input,
+                |[a, b]| [a.add(b), a.sub(b)],
+                // A bare function item leaves the Fn shim out of line on ARM.
+                #[inline(always)]
+                |values| nine::<_, N, INVERSE>(values),
+            );
+        }
+        20 => {
+            return coprime::apply::<_, N, INVERSE, 20, 4, 5>(
+                input,
+                four::<_, INVERSE>,
+                five::<_, N, INVERSE>,
+            )
+        }
+        _ => {}
+    }
+    if height == 7 && matches!(width, 16 | 24) {
         return seven::apply::<_, N, INVERSE>(input);
     }
     let left = columns::<_, N, INVERSE>(input, width, 0);
@@ -461,7 +488,7 @@ fn collect<T: Copy, const N: usize, const WIDTH: usize>(
         return seven::collect(a, b);
     }
     if N == 9 * WIDTH {
-        let packed: [_; WIDTH] = from_fn(|i| {
+        let packed: [_; WIDTH] = pack_rows(|i| {
             let [p, q, r, s] = a[i].0;
             let [t, u, v, w] = b[i].0;
             [p, q, r, s, t, u, v, w, c[i].0[0]]
@@ -469,17 +496,44 @@ fn collect<T: Copy, const N: usize, const WIDTH: usize>(
         return *packed.as_flattened().first_chunk::<N>().unwrap();
     }
     if N == 10 * WIDTH {
-        let rows: [_; WIDTH] = from_fn(|i| pack_ten(a[i], b[i], c[i]));
+        let rows: [_; WIDTH] = pack_rows(|i| pack_ten(a[i], b[i], c[i]));
         return *rows.as_flattened().first_chunk::<N>().unwrap();
     }
     if N == 11 * WIDTH {
-        let rows: [_; WIDTH] = from_fn(|i| pack_eleven(a[i], b[i], c[i]));
+        let rows: [_; WIDTH] = pack_rows(|i| pack_eleven(a[i], b[i], c[i]));
         return *rows.as_flattened().first_chunk::<N>().unwrap();
     }
-    let rows: [_; WIDTH] = from_fn(|i| [a[i].0, b[i].0, c[i].0]);
+    let rows: [_; WIDTH] = pack_rows(|i| [a[i].0, b[i].0, c[i].0]);
     *rows
         .as_flattened()
         .as_flattened()
         .first_chunk::<N>()
         .unwrap()
+}
+
+// Small output rows already unroll well. The wider passes need fixed
+// indices to avoid a separate packing loop and a full output copy.
+#[inline(always)]
+fn pack_rows<T: Copy, const WIDTH: usize>(f: impl Fn(usize) -> T) -> [T; WIDTH] {
+    if WIDTH <= 12 {
+        from_fn(f)
+    } else {
+        unrolled(f)
+    }
+}
+
+// LLVM otherwise outlines the larger butterfly and output arrays, spilling
+// whole tiles to the stack. Keep the indices visible to the optimizer.
+#[inline(always)]
+fn unrolled<T: Copy, const K: usize>(f: impl Fn(usize) -> T) -> [T; K] {
+    const { assert!(K > 0 && K <= 20) }
+    if cfg!(debug_assertions) {
+        return from_fn(f);
+    }
+    let mut out = [f(0); K];
+    macro_rules! fill {
+        ($($i:literal),*) => { $(if K > $i { out[$i] = f($i); })* };
+    }
+    fill!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
+    out
 }

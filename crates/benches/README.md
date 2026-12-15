@@ -350,7 +350,7 @@ branch, changes to its workflow or script on the working branch also trigger it.
 
 ## AVX and FMA backend experiment
 
-The `AVX backend experiment` workflow measures all 41 interleaved lengths
+The `AVX backend experiment` workflow measures all 52 interleaved lengths
 and the fallback at 17 on one x86 runner. It compares the previous and current
 AVX+FMA builds, the default SSE2 backend and RustFFT in both precisions
 and directions.
@@ -366,7 +366,7 @@ the previous AVX+FMA revision for the by-value comparison.
 
 | Planner | Default backend (SSE2 on x86) | AVX+FMA |
 | --- | --- | --- |
-| Default (interleaved at 41 lengths) | `candidate` | `avx_fma` |
+| Default (interleaved at 52 lengths) | `candidate` | `avx_fma` |
 | Batched where available | `batched` | `batched_avx_fma` |
 | Split control | `split_base` | `split_fma` |
 
@@ -520,7 +520,7 @@ To reproduce on an AVX+FMA host, run
 python3 crates/benches/planner_audit.py --source . --single-binary --stability \
   --variant avx_fma --variant batched --variant batched_avx_fma \
   --variant split_base --variant split_fma \
-  --sizes 8,12,16,17,18,24,27,28,32,33,36,40,42,44,48,54,56,60,63,64,66,72,77,80,81,84,88,90,96,99,108,110,112,120,121,128,132,144,160,168,176,192 --trials 7 --rounds 3 --budget-ms 8 \
+  --sizes 8,12,16,17,18,24,27,28,32,33,36,40,42,44,45,48,54,56,60,63,64,66,72,77,80,81,84,88,90,96,99,105,108,110,112,120,121,126,128,132,135,140,144,150,160,162,165,168,176,180,192,198,200 --trials 7 --rounds 3 --budget-ms 8 \
   --output crates/benches/results/stability/results.json
 ```
 

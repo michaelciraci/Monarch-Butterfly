@@ -27,6 +27,21 @@ mod mixed_compositions {
     compare_against_rustfft!(size_121, 121);
 }
 
+mod coprime_stages {
+    use super::*;
+    compare_against_rustfft!(size_45, 45);
+    compare_against_rustfft!(size_105, 105);
+    compare_against_rustfft!(size_126, 126);
+    compare_against_rustfft!(size_135, 135);
+    compare_against_rustfft!(size_140, 140);
+    compare_against_rustfft!(size_150, 150);
+    compare_against_rustfft!(size_162, 162);
+    compare_against_rustfft!(size_165, 165);
+    compare_against_rustfft!(size_180, 180);
+    compare_against_rustfft!(size_198, 198);
+    compare_against_rustfft!(size_200, 200);
+}
+
 mod radix_seven {
     use super::*;
     compare_against_rustfft!(size_56, 56);
