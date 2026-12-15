@@ -1,26 +1,5 @@
 //! Good-Thomas second passes composed from two coprime butterflies.
-use super::{collect, columns, five, four, from_fn, nine, three, unrolled, Complex, FftRoots, Row};
-
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool, const WIDTH: usize>(
-    input: &[Complex<T>; N],
-) -> [Complex<T>; N] {
-    // Anchor the last tile at the right edge. A partial tile overlaps
-    // its neighbor, so use the same start for loading and indexing.
-    let start = |tile: usize| (4 * tile).min(WIDTH - 4);
-    // Width 15 consumes four tiles. Its unused fifth tile duplicates the last.
-    let tiles: [_; 5] = unrolled(
-        #[inline(always)]
-        |i| columns::<_, N, INVERSE>(input, WIDTH, start(i)),
-    );
-    collect(unrolled(
-        #[inline(always)]
-        |group| {
-            let at = |i: usize| tiles[i / 4][group][i - start(i / 4)];
-            finish::<_, N, INVERSE, WIDTH>(at)
-        },
-    ))
-}
+use super::{five, four, from_fn, nine, three, unrolled, FftRoots, Row};
 
 // Both schedules read the same logical columns, either from transposed
 // tiles or from the caller's output buffer.

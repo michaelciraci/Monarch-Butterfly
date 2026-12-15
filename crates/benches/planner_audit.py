@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+from analyze_families import INTERLEAVED_SIZES
 from paired_scan import HARNESS, command, measure, prepare
 from scan import sizes_from_spec
 
@@ -40,7 +41,8 @@ def main():
                           help='also measure AVX+FMA from this checkout alongside --variant avx_fma')
     baseline.add_argument('--regression-baseline', type=Path,
                           help='pair reusable timings with the same backends from this checkout')
-    parser.add_argument('--sizes', help='FFT lengths or ranges (default: 1-200 for sharded scans)')
+    parser.add_argument('--sizes', help='FFT lengths, ranges, or focused for interleaved plans '
+                        'and a fallback (default: 1-200)')
     parser.add_argument('--trials', type=int, default=3)
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--budget-ms', type=int, default=3)
@@ -67,8 +69,11 @@ def main():
     if not args.verify_only and args.output is None:
         parser.error('--output is required unless --verify-only is set')
     if args.single_binary and args.sizes is None:
-        parser.error('--single-binary requires an explicit --sizes list or range')
-    sizes = sizes_from_spec(args.sizes if args.sizes is not None else '1-200')
+        parser.error('--single-binary requires --sizes')
+    if args.sizes == 'focused':
+        sizes = sorted(INTERLEAVED_SIZES | {17})
+    else:
+        sizes = sizes_from_spec(args.sizes if args.sizes is not None else '1-200')
     source = args.source.resolve()
     env = os.environ.copy()
     env.setdefault('RUSTFLAGS', '-C target-cpu=native')
@@ -76,6 +81,8 @@ def main():
     if args.verify_only:
         # Verification does not report timings; faster builds make a full sweep practical.
         env['CARGO_PROFILE_RELEASE_OPT_LEVEL'] = '0'
+        # Use the compact debug schedules when LLVM cannot eliminate unused tiles.
+        env['CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS'] = 'true'
 
     batched_sizes = [n for n in sizes if n in (8, 32, 36, 64, 72, 128, 144)]
     batched_fma = 'planner-audit-batched,simd-audit-fma'

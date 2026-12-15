@@ -87,11 +87,11 @@ jobs:
   compare:
     name: x86 sizes ${{ matrix.sizes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        sizes: ${{ fromJSON(inputs.full_sweep && '["1-50","51-100","101-150","151-200"]' || '["8,12,16,17,18,24,27,28,32,33,36,40,42,44,45,48,54,56,60,63,64,66,72,77,80,81,84,88,90,96,99,105,108,110,112,120,121,126,128,132,135,140,144,150,160,162,165,168,176,180,192,198,200"]') }}
+        sizes: ${{ fromJSON(inputs.full_sweep && '["1-50","51-100","101-150","151-200"]' || '["focused"]') }}
     env:
       CARGO_BUILD_JOBS: '1'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -139,11 +139,11 @@ jobs:
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/avx-backend-audit"
           rustc -C target-cpu=native --print cfg > "$RUNNER_TEMP/avx-backend-audit/target-cfg.txt"
-          if [[ "$AUDIT_SIZES" == *-* ]]; then
-            options=(--variant avx_backend --trials 3 --budget-ms 3)
-          else
+          if [[ "$AUDIT_SIZES" == focused ]]; then
             options=(--single-binary --stability --variant batched --variant batched_avx_fma
                      --trials 7 --budget-ms 8)
+          else
+            options=(--variant avx_backend --trials 3 --budget-ms 3)
           fi
           python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
             --avx-fma-baseline "$RUNNER_TEMP/previous" --variant avx_fma --variant split_base --variant split_fma --rounds 3 "${options[@]}" \

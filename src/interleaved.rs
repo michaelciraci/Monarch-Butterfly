@@ -22,7 +22,7 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         16 | 64 => square::<_, N, INVERSE>(input),
         32 | 128 => rectangle::<_, N, INVERSE>(input),
         8 => two_by_four::<_, N, INVERSE>(input),
-        _ if mixed::supports(N) => mixed::apply::<_, N, INVERSE>(input),
+        _ if const { mixed::supports(N) } => mixed::apply::<_, N, INVERSE>(input),
         _ => unreachable!("unsupported interleaved length"),
     };
 }
@@ -297,19 +297,34 @@ fn public_dispatch() {
             "size {N}"
         );
     }
-    macro_rules! check_sizes {
-        ($($n:literal),*) => {$(
-            check::<f32, $n, false>();
-            check::<f32, $n, true>();
-            check::<f64, $n, false>();
-            check::<f64, $n, true>();
+    fn check_size<const N: usize>() {
+        check::<f32, N, false>();
+        check::<f32, N, true>();
+        check::<f64, N, false>();
+        check::<f64, N, true>();
+    }
+    check_size::<8>();
+    check_size::<16>();
+    check_size::<32>();
+    check_size::<64>();
+    check_size::<128>();
+
+    // Multiple orientations can be legal. Pin the measured order as well
+    // as the public dispatch so a priority change cannot silently flip it.
+    macro_rules! check_pairs {
+        ($height:literal; $($width:literal),*) => {$(
+            assert_eq!(mixed::radix($height * $width), Some($height));
+            check_size::<{ $height * $width }>();
         )*};
     }
-    check_sizes!(
-        8, 12, 16, 18, 24, 27, 28, 32, 33, 36, 40, 42, 44, 45, 48, 54, 56, 60, 63, 64, 66, 72, 77,
-        80, 81, 84, 88, 90, 96, 99, 105, 108, 110, 112, 120, 121, 126, 128, 132, 135, 140, 144,
-        150, 160, 162, 165, 168, 176, 180, 192, 198, 200
-    );
+    check_pairs!(3; 4, 5, 6, 7, 9, 11, 13, 15);
+    check_pairs!(5; 4, 5, 6, 11, 13, 15, 20);
+    check_pairs!(6; 4, 6, 9, 11, 13);
+    check_pairs!(7; 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 18, 20, 24);
+    check_pairs!(9; 9, 13, 15, 18);
+    check_pairs!(10; 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 20);
+    check_pairs!(11; 4, 8, 9, 11, 12, 13, 15, 16, 18);
+    check_pairs!(12; 4, 6, 8, 9, 12, 13, 15, 16);
     assert!(matches!(
         FftPlan::<6, false>::algorithm::<f32>(),
         Algorithm::Radix3PowerOfTwo

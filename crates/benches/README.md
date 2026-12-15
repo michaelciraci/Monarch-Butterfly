@@ -350,7 +350,7 @@ branch, changes to its workflow or script on the working branch also trigger it.
 
 ## AVX and FMA backend experiment
 
-The `AVX backend experiment` workflow measures all 52 interleaved lengths
+The `AVX backend experiment` workflow uses `--sizes focused` to measure all interleaved lengths
 and the fallback at 17 on one x86 runner. It compares the previous and current
 AVX+FMA builds, the default SSE2 backend and RustFFT in both precisions
 and directions.
@@ -366,7 +366,7 @@ the previous AVX+FMA revision for the by-value comparison.
 
 | Planner | Default backend (SSE2 on x86) | AVX+FMA |
 | --- | --- | --- |
-| Default (interleaved at 52 lengths) | `candidate` | `avx_fma` |
+| Default | `candidate` | `avx_fma` |
 | Batched where available | `batched` | `batched_avx_fma` |
 | Split control | `split_base` | `split_fma` |
 
@@ -377,29 +377,39 @@ default kernels cannot hide their alternatives. Square and
 rectangular plans keep complex pairs together across two butterfly
 passes with twiddle multiplication and a transpose in between.
 
-| First pass × second pass | Lengths in the same order |
-| --- | --- |
-| 2×4, 4×4, 8×4, 8×8, 8×16 | 8, 16, 32, 64, 128 |
-| 3×4, 3×6 | 12, 18 |
-| 3×9, 6×9, 7×9, 9×9, 10×9, 11×9, 12×9 | 27, 54, 63, 81, 90, 99, 108 |
-| 6×4, 6×6 | 24, 36 |
-| 7×4, 7×6, 7×8, 7×12, 7×16, 7×24 | 28, 42, 56, 84, 112, 168 |
-| 10×4, 10×6, 10×8, 10×12, 10×16 | 40, 60, 80, 120, 160 |
-| 11×4, 11×8, 11×12, 11×16 | 44, 88, 132, 176 |
-| 3×11, 6×11, 7×11, 10×11, 11×11 | 33, 66, 77, 110, 121 |
-| 12×4, 12×6, 12×8, 12×12, 12×16 | 48, 72, 96, 144, 192 |
-| 3×15, 7×15, 9×15, 10×15, 11×15, 12×15 | 45, 105, 135, 150, 165, 180 |
-| 7×18, 9×18, 11×18 | 126, 162, 198 |
-| 7×20, 10×20 | 140, 200 |
+The power-of-two plans use 2×4, 4×4, 8×4, 8×8 and 8×16 for lengths
+8, 16, 32, 64 and 128. The mixed-radix planner tries first-pass heights
+in priority order and checks which second-pass widths fit. For example,
+55 and 110 both use the same 11-point second pass. The table shows the
+selected orientation when more than one factorization fits.
+
+| First pass | Second passes | Lengths in the same order |
+| --- | --- | --- |
+| 3 | 4, 5, 6, 7, 9, 11, 13, 15 | 12, 15, 18, 21, 27, 33, 39, 45 |
+| 5 | 4, 5, 6, 11, 13, 15, 20 | 20, 25, 30, 55, 65, 75, 100 |
+| 6 | 4, 6, 9, 11, 13 | 24, 36, 54, 66, 78 |
+| 7 | 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 18, 20, 24 | 28, 35, 42, 49, 56, 63, 70, 77, 84, 91, 105, 112, 126, 140, 168 |
+| 9 | 9, 13, 15, 18 | 81, 117, 135, 162 |
+| 10 | 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 20 | 40, 50, 60, 80, 90, 110, 120, 130, 150, 160, 200 |
+| 11 | 4, 8, 9, 11, 12, 13, 15, 16, 18 | 44, 88, 99, 121, 132, 143, 165, 176, 198 |
+| 12 | 4, 6, 8, 9, 12, 13, 15, 16 | 48, 72, 96, 108, 144, 156, 180, 192 |
+
+The general second pass reads logical columns from four-column tiles.
+When the width is not a multiple of four, the last tile ends at the
+right edge. For example, width 11 reads columns 0–3, 4–7 and 7–10,
+using column seven only once. Width nine and the wide output permutations
+at 16 and 24 use dedicated schedules.
 
 The 15-, 18- and 20-point second passes share a Good-Thomas permutation.
 They reuse smaller butterflies in 3×5, 2×9 and 4×5 combinations, respectively.
 The permutation handles the ordering between the two factors without
 additional twiddle multiplications.
 
-The standalone 12-point transform uses a 3×4 Good-Thomas decomposition.
-It permutes the input and output to avoid twiddle multiplication. The
-fourth lane after transposition holds a duplicate that the final stores skip.
+When the first pass has three rows and the width is coprime to three,
+the planner uses the same Good-Thomas layout at 12, 15, 21, 33 and 39.
+Permuting the input and output avoids twiddle multiplication between
+passes. The fourth lane after transposition holds a duplicate that the
+final stores skip.
 
 For a second pass of width nine, the first pass handles column zero
 without twiddle multiplication. Columns 1–4 and 5–8 fill two complete
@@ -407,23 +417,17 @@ tiles. The same 9-point butterfly built from two radix-3 stages finishes
 each group of up to four first-pass bins. The 81-point plan uses that
 butterfly on both passes. The standalone 9-point plan is unchanged.
 
-The 7-point pass pairs inputs at indices `j` and `7 - j` to compute
-opposite bins together. At 168 points the second pass uses a 3×8
-Good-Thomas decomposition. The final write puts bins in frequency order
-and drops the padding lane. The standalone 7-point FFT keeps its existing
-plan. At 84 points `planner-audit-base12` selects the base-12 alternative.
+The 7-, 11- and 13-point butterflies share a symmetric DFT. Each
+opposite pair of samples contributes one sum and one difference.
+The two corresponding output bins share the cosine sum and use
+opposite signs for the sine term. At 168 points the second pass uses
+a 3×8 Good-Thomas decomposition. At 84 points `planner-audit-base12`
+selects the base-12 alternative.
 
 The 10-point pass uses a 2×5 Good-Thomas decomposition. Each 5-point
 transform shares the cosine and sine sums between opposite bins. The
 last transpose contains two padding lanes that are dropped at output.
 The standalone 10-point FFT keeps its existing plan.
-
-The 11-point pass computes four columns together. It pairs inputs at
-indices `j` and `11 - j` to share work between opposite frequency bins.
-As a first pass, it pads the final transpose with a duplicate row that is
-dropped at output. As a second pass, it reads columns 0–3, 4–7 and 7–10,
-skipping the repeated column seven. The 121-point plan uses both passes.
-The standalone 11-point FFT keeps its existing plan.
 
 The public wrappers inline the selected kernels. For other lengths they
 borrow the input for a separate function with no inline hint.
@@ -557,7 +561,7 @@ To reproduce on an AVX+FMA host, run
 python3 crates/benches/planner_audit.py --source . --single-binary --stability \
   --variant avx_fma --variant batched --variant batched_avx_fma \
   --variant split_base --variant split_fma \
-  --sizes 8,12,16,17,18,24,27,28,32,33,36,40,42,44,45,48,54,56,60,63,64,66,72,77,80,81,84,88,90,96,99,105,108,110,112,120,121,126,128,132,135,140,144,150,160,162,165,168,176,180,192,198,200 --trials 7 --rounds 3 --budget-ms 8 \
+  --sizes focused --trials 7 --rounds 3 --budget-ms 8 \
   --output crates/benches/results/stability/results.json
 ```
 

@@ -43,9 +43,13 @@ def prepare(root, source, destination, env, shards, feature=None, shared_target=
             selected = [n for n in selected_sizes if single_binary or low <= n <= high]
             cases = ''.join(f'    scan_support::cases::<{n}>(),\n' for n in selected)
             driver = 'stability' if stability else 'scan_support'
+            args = '&[\n' + cases + '    ]'
+            if stability:
+                probes = ''.join(f'    ({n}, scan_support::probe::<{n}>),\n' for n in selected)
+                args += ', &[\n' + probes + '    ]'
             (destination / 'src' / 'bin' / f'{name}.rs').write_text(
                 f'#[path = "../{driver}.rs"]\nmod scan_support;\n\n'
-                'fn main() {\n    scan_support::main(&[\n' + cases + '    ]);\n}\n')
+                f'fn main() {{\n    scan_support::main({args});\n}}\n')
     manifest = destination / 'Cargo.toml'
     contents = manifest.read_text()
     old = 'path = "../../"'

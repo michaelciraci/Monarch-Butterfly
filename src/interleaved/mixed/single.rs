@@ -14,7 +14,7 @@ pub(in crate::interleaved) fn apply<T: FftRoots<N>, const N: usize, const INVERS
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    let height = radix(N).unwrap();
+    let height = const { radix(N) }.unwrap();
     for column in 0..N / height {
         first::<_, N, INVERSE>(input, output, column);
     }

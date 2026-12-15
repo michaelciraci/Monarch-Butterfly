@@ -72,7 +72,7 @@ fn sweep() {
     }
 }
 
-pub fn main(groups: &[[scan::Case; 4]]) {
+pub fn main(groups: &[[scan::Case; 4]], probes: &[(usize, fn(usize))]) {
     let mut args = std::env::args().skip(1);
     let launch: Option<usize> = match args.next().as_deref() {
         Some("--stability") => Some(args.next().unwrap().parse().unwrap()),
@@ -91,89 +91,36 @@ pub fn main(groups: &[[scan::Case; 4]]) {
         "size,precision,direction,mode,padding,input_mod64,output_mod64,stack_mod4096,round,iterations,cpu_start,cpu_end,ns"
     );
     let Some(launch) = launch else { return sweep() };
+    probe::<8>(launch);
+    probe::<64>(launch);
+    for arg in args {
+        let n: usize = arg.parse().unwrap();
+        let (_, measure) = probes
+            .iter()
+            .find(|(size, _)| *size == n)
+            .unwrap_or_else(|| panic!("unexpected extra size {n}"));
+        measure(launch);
+    }
+}
+
+pub fn probe<const N: usize>(launch: usize) {
     macro_rules! probe {
-        ($n:literal, $ty:ty, $measure:ident, $inverse:literal, $direction:literal) => {{
-            let label = concat!(stringify!($n), ",", stringify!($ty), ",", $direction);
-            if matches!($n, 8 | 64) {
+        ($ty:ty, $measure:ident, $inverse:literal, $direction:literal) => {{
+            let label = format!("{N},{},{}", stringify!($ty), $direction);
+            if matches!(N, 8 | 64) {
                 let mut frames = [stack::<16>, stack::<32>, stack::<48>, stack::<64>];
                 frames.rotate_left(launch % 4);
                 for frame in frames {
-                    frame(label, scan::$measure::<$n, $inverse>);
+                    frame(&label, scan::$measure::<N, $inverse>);
                 }
             }
-            buffers::compare::<$ty, $n, $inverse>(
-                launch,
-                matches!($n, 8 | 64),
-                |mode, a, b, run| {
-                    sample(&format!("{label},{mode},,{a},{b}"), run);
-                },
-            );
+            buffers::compare::<$ty, N, $inverse>(launch, matches!(N, 8 | 64), |mode, a, b, run| {
+                sample(&format!("{label},{mode},,{a},{b}"), run);
+            });
         }};
     }
-    macro_rules! size {
-        ($n:literal) => {{
-            probe!($n, f32, measure_f32, false, "forward");
-            probe!($n, f32, measure_f32, true, "inverse");
-            probe!($n, f64, measure_f64, false, "forward");
-            probe!($n, f64, measure_f64, true, "inverse");
-        }};
-    }
-    size!(8);
-    size!(64);
-    for n in args {
-        match n.as_str() {
-            "12" => size!(12),
-            "16" => size!(16),
-            "17" => size!(17),
-            "18" => size!(18),
-            "24" => size!(24),
-            "27" => size!(27),
-            "28" => size!(28),
-            "32" => size!(32),
-            "33" => size!(33),
-            "36" => size!(36),
-            "40" => size!(40),
-            "42" => size!(42),
-            "44" => size!(44),
-            "45" => size!(45),
-            "48" => size!(48),
-            "54" => size!(54),
-            "56" => size!(56),
-            "60" => size!(60),
-            "63" => size!(63),
-            "66" => size!(66),
-            "72" => size!(72),
-            "77" => size!(77),
-            "80" => size!(80),
-            "81" => size!(81),
-            "84" => size!(84),
-            "88" => size!(88),
-            "90" => size!(90),
-            "96" => size!(96),
-            "99" => size!(99),
-            "105" => size!(105),
-            "108" => size!(108),
-            "110" => size!(110),
-            "112" => size!(112),
-            "120" => size!(120),
-            "121" => size!(121),
-            "126" => size!(126),
-            "128" => size!(128),
-            "132" => size!(132),
-            "135" => size!(135),
-            "140" => size!(140),
-            "144" => size!(144),
-            "150" => size!(150),
-            "160" => size!(160),
-            "162" => size!(162),
-            "165" => size!(165),
-            "168" => size!(168),
-            "176" => size!(176),
-            "180" => size!(180),
-            "192" => size!(192),
-            "198" => size!(198),
-            "200" => size!(200),
-            _ => panic!("unexpected extra size {n}"),
-        }
-    }
+    probe!(f32, measure_f32, false, "forward");
+    probe!(f32, measure_f32, true, "inverse");
+    probe!(f64, measure_f64, false, "forward");
+    probe!(f64, measure_f64, true, "inverse");
 }

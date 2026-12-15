@@ -1,56 +1,5 @@
-//! Seven-point butterfly and output permutations for widths 16 and 24.
-use super::{
-    columns, eight, from_fn, scalar_twiddle, sixteen, three, Complex, FftRoots, FftScalar, Row,
-    SimdBackend,
-};
-
-// The cosine sum contributes equally to bins k and 7-k. The sine sum
-// contributes with opposite signs. turn() applies the transform direction.
-#[inline(always)]
-fn bin_pair<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    x0: Row<T>,
-    sums: [Row<T>; 3],
-    diffs: [Row<T>; 3],
-    k: usize,
-) -> [Row<T>; 2] {
-    let root = |j| scalar_twiddle::<N, true, T>(j * k * (N / 7));
-    let [a, b, c] = [root(1), root(2), root(3)];
-    let mac = |x, w, y| T::Simd::mul_add(x, T::Simd::splat(w), y);
-    let [s1, s2, s3] = sums;
-    let even = Row::combine([x0, s1, s2, s3], |[x, p, q, r]| {
-        let x = mac(p, a.re, x);
-        let x = mac(q, b.re, x);
-        mac(r, c.re, x)
-    });
-    let odd = Row::combine(diffs, |[p, q, r]| {
-        let x = T::Simd::mul(p, T::Simd::splat(a.im));
-        let x = mac(q, b.im, x);
-        mac(r, c.im, x)
-    })
-    .turn::<INVERSE>();
-    [even.add(odd), even.sub(odd)]
-}
-
-#[inline(always)]
-pub(super) fn butterfly<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    at: impl Fn(usize) -> Row<T>,
-) -> [Row<T>; 7] {
-    let x0 = at(0);
-    let pair = |j| {
-        let (a, b) = (at(j), at(7 - j));
-        (a.add(b), a.sub(b))
-    };
-    let (s1, d1) = pair(1);
-    let (s2, d2) = pair(2);
-    let (s3, d3) = pair(3);
-    let sums = [s1, s2, s3];
-    let diffs = [d1, d2, d3];
-    let y0 = x0.add(s1).add(s2).add(s3);
-    let [y1, y6] = bin_pair::<_, N, INVERSE>(x0, sums, diffs, 1);
-    let [y2, y5] = bin_pair::<_, N, INVERSE>(x0, sums, diffs, 2);
-    let [y3, y4] = bin_pair::<_, N, INVERSE>(x0, sums, diffs, 3);
-    [y0, y1, y2, y3, y4, y5, y6]
-}
+//! Seven-row output permutations for widths 16 and 24.
+use super::{columns, eight, from_fn, sixteen, three, Complex, FftRoots, FftScalar, Row};
 
 // Good-Thomas with n = 3a + 8b (mod 24). Each output k uses (k mod 8, k mod 3).
 #[inline(always)]

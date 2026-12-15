@@ -13,7 +13,9 @@ They also share the code that loads columns, applies twiddle factors
 and transposes intermediate results.
 
 On SIMD targets, the planner automatically keeps real and imaginary parts
-together through both passes at [52 supported lengths](crates/benches/README.md#public-interleaved-plans).
+together through both passes for [compatible factor pairs](crates/benches/README.md#public-interleaved-plans).
+It chooses the two butterflies and their order at compile time. For example,
+55 and 65 use the same 5-point first pass with 11- and 13-point second passes.
 The scalar backend keeps its existing plans.
 
 The library supports `no_std` and uses stack storage without heap allocation.

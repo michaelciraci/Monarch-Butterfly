@@ -15,6 +15,30 @@ compare_against_rustfft!(size_128, 128);
 compare_against_rustfft!(size_144, 144);
 compare_against_rustfft!(size_192, 192);
 
+mod factor_pairs {
+    use super::*;
+    compare_against_rustfft!(size_15, 15);
+    compare_against_rustfft!(size_20, 20);
+    compare_against_rustfft!(size_21, 21);
+    compare_against_rustfft!(size_25, 25);
+    compare_against_rustfft!(size_30, 30);
+    compare_against_rustfft!(size_35, 35);
+    compare_against_rustfft!(size_39, 39);
+    compare_against_rustfft!(size_49, 49);
+    compare_against_rustfft!(size_50, 50);
+    compare_against_rustfft!(size_55, 55);
+    compare_against_rustfft!(size_65, 65);
+    compare_against_rustfft!(size_70, 70);
+    compare_against_rustfft!(size_75, 75);
+    compare_against_rustfft!(size_78, 78);
+    compare_against_rustfft!(size_91, 91);
+    compare_against_rustfft!(size_100, 100);
+    compare_against_rustfft!(size_117, 117);
+    compare_against_rustfft!(size_130, 130);
+    compare_against_rustfft!(size_143, 143);
+    compare_against_rustfft!(size_156, 156);
+}
+
 mod mixed_compositions {
     use super::*;
     compare_against_rustfft!(size_18, 18);

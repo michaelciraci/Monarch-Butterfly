@@ -8,19 +8,31 @@ mod coprime;
 mod seven;
 pub(super) mod single;
 
-// The planner chooses a first-pass height. N / height selects the second
-// pass. Keep the measured combinations here, independent of the SIMD ISA.
-const fn radix(n: usize) -> Option<usize> {
-    match n {
-        12 | 18 | 27 | 33 | 45 => Some(3),
-        24 | 36 | 54 | 66 => Some(6),
-        28 | 42 | 56 | 63 | 77 | 84 | 105 | 112 | 126 | 140 | 168 => Some(7),
-        81 | 135 | 162 => Some(9),
-        40 | 60 | 80 | 90 | 110 | 120 | 150 | 160 | 200 => Some(10),
-        44 | 88 | 99 | 121 | 132 | 165 | 176 | 198 => Some(11),
-        48 | 72 | 96 | 108 | 144 | 180 | 192 => Some(12),
-        _ => None,
+// Try first-pass butterflies in order of preference. A second pass can
+// serve every compatible first pass without registering their products.
+pub(super) const fn radix(n: usize) -> Option<usize> {
+    let heights = [7, 11, 12, 10, 6, 3, 9, 5];
+    let mut fallback = None;
+    let mut i = 0;
+    while i < heights.len() {
+        let height = heights[i];
+        i += 1;
+        if !n.is_multiple_of(height) {
+            continue;
+        }
+        match n / height {
+            // Prefer the measured 6 × 11 orientation over 11 × 6.
+            6 if height == 11 => continue,
+            4 | 6 | 8 | 9 | 11 | 12 | 13 | 15 | 18 | 20 => return Some(height),
+            // The wide output permutations support specific row counts.
+            16 if matches!(height, 7 | 10 | 11 | 12) => return Some(height),
+            24 if height == 7 => return Some(height),
+            // Prefer the established passes when both orientations fit.
+            5 | 7 | 10 if fallback.is_none() => fallback = Some(height),
+            _ => {}
+        }
     }
+    fallback
 }
 
 pub(super) const fn supports(n: usize) -> bool {
@@ -50,16 +62,6 @@ fn six<T: FftScalar, const INVERSE: bool>([a, b, c, d, e, f]: [Row<T>; 6]) -> [R
 #[inline(always)]
 fn load<T: FftScalar, const N: usize>(input: &[Complex<T>; N], offset: usize) -> Row<T> {
     Row(from_fn(|j| input[offset + j]))
-}
-
-// Two overlapping tiles cover six columns. After transpose, discard the
-// two columns already accounted for in the left tile.
-#[inline(always)]
-fn finish_six<T: FftScalar, const INVERSE: bool>(
-    [a, b, c, d]: [Row<T>; 4],
-    [_, _, e, f]: [Row<T>; 4],
-) -> [Row<T>; 6] {
-    six::<_, INVERSE>([a, b, c, d, e, f])
 }
 
 #[inline(always)]
@@ -151,61 +153,48 @@ fn ten<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     ]
 }
 
-// Each pair of bins k and 11-k shares the cosine sum. Only the sign of
-// the rotated sine sum changes. Keep the four columns in complex pairs.
+// Odd DFTs share sums and differences of opposite samples. The two
+// outputs of each pair differ only by the sign of the rotated sine sum.
 #[inline(always)]
-fn bin_pair<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    x0: Row<T>,
-    sums: &[Row<T>; 5],
-    diffs: &[Row<T>; 5],
-    k: usize,
-) -> [Row<T>; 2] {
-    // Use positive sines here. turn() below applies the transform direction.
-    let root = |j| scalar_twiddle::<N, true, T>(j * k * (N / 11));
-    let [a, b, c, d, e] = [root(1), root(2), root(3), root(4), root(5)];
-    let mac = |x, w, y| T::Simd::mul_add(x, T::Simd::splat(w), y);
-    let [s1, s2, s3, s4, s5] = *sums;
-    let even = Row::combine([x0, s1, s2, s3, s4, s5], |[x, p, q, r, s, t]| {
-        let x = mac(p, a.re, x);
-        let x = mac(q, b.re, x);
-        let x = mac(r, c.re, x);
-        let x = mac(s, d.re, x);
-        mac(t, e.re, x)
-    });
-    let odd = Row::combine(*diffs, |[p, q, r, s, t]| {
-        let x = T::Simd::mul(p, T::Simd::splat(a.im));
-        let x = mac(q, b.im, x);
-        let x = mac(r, c.im, x);
-        let x = mac(s, d.im, x);
-        mac(t, e.im, x)
-    })
-    .turn::<INVERSE>();
-    [even.add(odd), even.sub(odd)]
-}
-
-#[inline(always)]
-fn eleven<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+fn odd<
+    T: FftRoots<N>,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    const PAIRS: usize,
+>(
     at: impl Fn(usize) -> Row<T>,
-) -> [Row<T>; 11] {
+) -> [Row<T>; LEN] {
+    const { assert!(LEN == 2 * PAIRS + 1) }
     let x0 = at(0);
-    let pair = |i: usize| {
-        let (a, b) = (at(i), at(11 - i));
-        (a.add(b), a.sub(b))
-    };
-    let (s1, d1) = pair(1);
-    let (s2, d2) = pair(2);
-    let (s3, d3) = pair(3);
-    let (s4, d4) = pair(4);
-    let (s5, d5) = pair(5);
-    let sums = [s1, s2, s3, s4, s5];
-    let diffs = [d1, d2, d3, d4, d5];
-    let y0 = x0.add(s1).add(s2).add(s3).add(s4).add(s5);
-    let [y1, y10] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 1);
-    let [y2, y9] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 2);
-    let [y3, y8] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 3);
-    let [y4, y7] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 4);
-    let [y5, y6] = bin_pair::<_, N, INVERSE>(x0, &sums, &diffs, 5);
-    [y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10]
+    let sums: [_; PAIRS] = unrolled(|i| at(i + 1).add(at(LEN - i - 1)));
+    let diffs: [_; PAIRS] = unrolled(|i| at(i + 1).sub(at(LEN - i - 1)));
+    let dc = sums.into_iter().fold(x0, Row::add);
+    let bins: [_; PAIRS] = unrolled(
+        #[inline(always)]
+        |i| {
+            let roots: [_; PAIRS] =
+                unrolled(|j| scalar_twiddle::<N, true, T>((j + 1) * (i + 1) * (N / LEN)));
+            let mac = |x, w, y| T::Simd::mul_add(x, T::Simd::splat(w), y);
+            let mut even = x0;
+            for j in 0..PAIRS {
+                even = Row::combine([sums[j], even], |[x, y]| mac(x, roots[j].re, y));
+            }
+            let mut odd = Row::combine([diffs[0]], |[x]| {
+                T::Simd::mul(x, T::Simd::splat(roots[0].im))
+            });
+            for j in 1..PAIRS {
+                odd = Row::combine([diffs[j], odd], |[x, y]| mac(x, roots[j].im, y));
+            }
+            let odd = odd.turn::<INVERSE>();
+            [even.add(odd), even.sub(odd)]
+        },
+    );
+    unrolled(|k| match k {
+        0 => dc,
+        k if k <= PAIRS => bins[k - 1][0],
+        _ => bins[LEN - 1 - k][1],
+    })
 }
 
 // All first passes return up to three four-bin tiles. Extra lanes never
@@ -221,6 +210,7 @@ fn first_pass<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     // Fixed loads keep LLVM from outlining the larger array initializers.
     match const { radix(N) } {
         Some(3) => pad(three::<_, INVERSE>(at(0), at(1), at(2))),
+        Some(5) => pad(five::<_, N, INVERSE>([at(0), at(1), at(2), at(3), at(4)])),
         Some(6) => pad(six::<_, INVERSE>([
             at(0),
             at(1),
@@ -229,7 +219,7 @@ fn first_pass<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
             at(4),
             at(5),
         ])),
-        Some(7) => pad(seven::butterfly::<_, N, INVERSE>(at)),
+        Some(7) => pad(odd::<_, N, INVERSE, 7, 3>(at)),
         Some(9) => pad(nine::<_, N, INVERSE>([
             at(0),
             at(1),
@@ -242,7 +232,7 @@ fn first_pass<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
             at(8),
         ])),
         Some(10) => pad(ten::<_, N, INVERSE>(at)),
-        Some(11) => pad(eleven::<_, N, INVERSE>(at)),
+        Some(11) => pad(odd::<_, N, INVERSE, 11, 5>(at)),
         Some(12) => twelve::<_, INVERSE>(at),
         _ => unreachable!(),
     }
@@ -266,14 +256,14 @@ fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
             let c = c.twiddle::<N, INVERSE>(2, start).0;
             [T::Simd::transpose4([a.0, b, c, c]).map(Row); 3]
         }
-        Some(6 | 7) => {
+        Some(5..=7) => {
             let low = tile::<_, N, INVERSE>([a, b, c, d], 0, start);
             let e = e.twiddle::<N, INVERSE>(4, start).0;
             let f = f.twiddle::<N, INVERSE>(5, start).0;
-            let rows = if N / width == 6 {
-                [e, f, e, f]
-            } else {
-                [e, f, g.twiddle::<N, INVERSE>(6, start).0, e]
+            let rows = match N / width {
+                5 => [e; 4],
+                6 => [e, f, e, f],
+                _ => [e, f, g.twiddle::<N, INVERSE>(6, start).0, e],
             };
             [low, T::Simd::transpose4(rows).map(Row), low]
         }
@@ -289,16 +279,7 @@ fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
-    if N == 12 {
-        // Good-Thomas: n = 4a + 3b mod 12, k maps to (k mod 3, k mod 4).
-        let row = |a: usize| Row(from_fn(|b| input[(4 * a + 3 * b) % 12]));
-        let [a, b, c] = three::<_, INVERSE>(row(0), row(1), row(2));
-        // Duplicate the last row to fill the tile. The output uses only three lanes.
-        let columns = T::Simd::transpose4([a.0, b.0, c.0, c.0]);
-        let bins = four::<_, INVERSE>(columns.map(Row));
-        return from_fn(|k| bins[k % 4].0[k % 3]);
-    }
-    let height = radix(N).unwrap();
+    let height = const { radix(N) }.unwrap();
     let width = N / height;
     if width == 9 {
         // Column zero needs no twiddles. Columns 1–4 and 5–8 are full tiles.
@@ -312,61 +293,40 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
             finish(&zero, left[2], right[2], 8),
         ]);
     }
-    match width {
-        15 => return coprime::apply::<_, N, INVERSE, 15>(input),
-        18 => return coprime::apply::<_, N, INVERSE, 18>(input),
-        20 => return coprime::apply::<_, N, INVERSE, 20>(input),
-        _ => {}
+    // Each second-pass butterfly reads logical columns in frequency order.
+    // The return array fixes the width and all tile offsets at compile time.
+    macro_rules! finish {
+        ($at:ident => $bins:expr) => {
+            return compose::<_, N, INVERSE, _>(
+                input,
+                #[inline(always)]
+                |columns| {
+                    let $at = |i| columns.get(i);
+                    $bins
+                },
+            )
+        };
     }
-    if height == 7 && matches!(width, 16 | 24) {
-        return seven::apply::<_, N, INVERSE>(input);
+    match width {
+        4 => finish!(at => four::<_, INVERSE>(from_fn(at))),
+        5 => finish!(at => five::<_, N, INVERSE>(from_fn(at))),
+        6 => finish!(at => six::<_, INVERSE>(from_fn(at))),
+        7 => finish!(at => odd::<_, N, INVERSE, 7, 3>(at)),
+        8 => finish!(at => eight::<_, INVERSE>(from_fn(at))),
+        10 => finish!(at => ten::<_, N, INVERSE>(at)),
+        11 => finish!(at => odd::<_, N, INVERSE, 11, 5>(at)),
+        12 => finish!(at => twelve::<_, INVERSE>(at)),
+        13 => finish!(at => odd::<_, N, INVERSE, 13, 6>(at)),
+        15 => finish!(at => coprime::finish::<_, N, INVERSE, 15>(at)),
+        18 => finish!(at => coprime::finish::<_, N, INVERSE, 18>(at)),
+        20 => finish!(at => coprime::finish::<_, N, INVERSE, 20>(at)),
+        16 | 24 if height == 7 => return seven::apply::<_, N, INVERSE>(input),
+        16 => {}
+        _ => unreachable!(),
     }
     let left = columns::<_, N, INVERSE>(input, width, 0);
-    if width == 4 {
-        // Array::map outlines each f64 butterfly and spills the tiles on ARM.
-        let [a, b, c] = left;
-        return collect([
-            four::<_, INVERSE>(a),
-            four::<_, INVERSE>(b),
-            four::<_, INVERSE>(c),
-        ]);
-    }
-
-    // Anchor the last tile to the right edge. The second pass skips the
-    // overlap for widths six (two columns) and eleven (one column).
     let right = columns::<_, N, INVERSE>(input, width, width - 4);
-    if width == 6 {
-        let finish = |i: usize| finish_six::<_, INVERSE>(left[i], right[i]);
-        return collect([finish(0), finish(1), finish(2)]);
-    }
-    if width == 8 {
-        let finish = |i: usize| {
-            let [a, b, c, d] = left[i];
-            let [e, f, g, h] = right[i];
-            eight::<_, INVERSE>([a, b, c, d, e, f, g, h])
-        };
-        return collect([finish(0), finish(1), finish(2)]);
-    }
-
     let middle = columns::<_, N, INVERSE>(input, width, 4);
-    if width == 11 {
-        return collect([
-            finish_eleven::<_, N, INVERSE>([left[0], middle[0], right[0]]),
-            finish_eleven::<_, N, INVERSE>([left[1], middle[1], right[1]]),
-            finish_eleven::<_, N, INVERSE>([left[2], middle[2], right[2]]),
-        ]);
-    }
-    if width == 12 {
-        // Keep the three large butterflies in the caller. An outlined
-        // closure materializes every intermediate tile on the stack.
-        return collect([
-            finish_twelve::<_, INVERSE>([left[0], middle[0], right[0]]),
-            finish_twelve::<_, INVERSE>([left[1], middle[1], right[1]]),
-            finish_twelve::<_, INVERSE>([left[2], middle[2], right[2]]),
-        ]);
-    }
-
-    assert_eq!(width, 16);
     let third = columns::<_, N, INVERSE>(input, width, 8);
     let [a, b] = sixteen::<_, N, INVERSE>([left[0], middle[0], third[0], right[0]]);
     let [c, d] = sixteen::<_, N, INVERSE>([left[1], middle[1], third[1], right[1]]);
@@ -419,21 +379,67 @@ fn finish_nine<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     nine::<_, N, INVERSE>([a, b, c, d, e, f, g, h, i])
 }
 
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn finish_eleven<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    [left, middle, right]: [[Row<T>; 4]; 3],
-) -> [Row<T>; 11] {
-    // Columns 0–3, 4–7 and 7–10. Read column seven from the middle tile.
-    eleven::<_, N, INVERSE>(|j| match j {
-        0..4 => left[j],
-        4..8 => middle[j - 4],
-        _ => right[j - 7],
-    })
+// The last tile ends on the right edge. Overlapping columns are read
+// from the earlier tile, so loads and the transpose never need a tail loop.
+struct Columns<'a, T, const WIDTH: usize> {
+    tiles: &'a [[[Row<T>; 4]; 3]; 5],
+    group: usize,
 }
 
-#[inline(always)]
-fn finish_twelve<T: FftScalar, const INVERSE: bool>(tiles: [[Row<T>; 4]; 3]) -> [Row<T>; 12] {
-    twelve::<_, INVERSE>(|j| tiles[j / 4][j % 4])
+impl<T: Copy, const WIDTH: usize> Columns<'_, T, WIDTH> {
+    #[inline(always)]
+    fn start(tile: usize) -> usize {
+        (4 * tile).min(WIDTH - 4)
+    }
+
+    #[inline(always)]
+    fn get(&self, i: usize) -> Row<T> {
+        let tile = i / 4;
+        self.tiles[tile][self.group][i - Self::start(tile)]
+    }
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn compose<T: FftRoots<N>, const N: usize, const INVERSE: bool, const WIDTH: usize>(
+    input: &[Complex<T>; N],
+    finish: impl Fn(Columns<'_, T, WIDTH>) -> [Row<T>; WIDTH],
+) -> [Complex<T>; N] {
+    const { assert!(WIDTH >= 4 && WIDTH <= 20) }
+    // With three rows and a coprime width, Good-Thomas replaces all the
+    // twiddle products with permutations. Input n = WIDTH*a + 3*b mod N.
+    let coprime = N == 3 * WIDTH && !WIDTH.is_multiple_of(3);
+    let tiles = unrolled(
+        #[inline(always)]
+        |i| {
+            let start = Columns::<T, WIDTH>::start(i);
+            if coprime {
+                let row = |a: usize| Row(from_fn(|b| input[(WIDTH * a + 3 * (start + b)) % N]));
+                let [a, b, c] = three::<_, INVERSE>(row(0), row(1), row(2));
+                [T::Simd::transpose4([a.0, b.0, c.0, c.0]).map(Row); 3]
+            } else {
+                columns::<_, N, INVERSE>(input, WIDTH, start)
+            }
+        },
+    );
+    if coprime {
+        // Output k comes from column k mod WIDTH and lane k mod 3.
+        let bins = finish(Columns {
+            tiles: &tiles,
+            group: 0,
+        });
+        let groups: [[_; 3]; WIDTH] =
+            unrolled(|i| from_fn(|lane| bins[(3 * i + lane) % WIDTH].0[lane]));
+        return *groups.as_flattened().first_chunk::<N>().unwrap();
+    }
+    collect(unrolled(
+        #[inline(always)]
+        |group| {
+            finish(Columns {
+                tiles: &tiles,
+                group,
+            })
+        },
+    ))
 }
 
 #[inline(always)]
@@ -460,6 +466,13 @@ fn collect<T: Copy, const N: usize, const WIDTH: usize>(
 ) -> [Complex<T>; N] {
     if N == 3 * WIDTH {
         let rows = a.map(|Row([x, y, z, _])| [x, y, z]);
+        return *rows.as_flattened().first_chunk::<N>().unwrap();
+    }
+    if N == 5 * WIDTH {
+        let rows: [_; WIDTH] = pack_rows(|i| {
+            let [p, q, r, s] = a[i].0;
+            [p, q, r, s, b[i].0[0]]
+        });
         return *rows.as_flattened().first_chunk::<N>().unwrap();
     }
     if N == 6 * WIDTH {
