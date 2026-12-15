@@ -86,6 +86,7 @@ def main():
         'direct': ('force-direct-primes', [n for n in sizes if n >= 160 and rader(n)]),
         'batched': ('planner-audit-batched', batched_sizes),
         'batched_avx_fma': (batched_fma, batched_sizes),
+        'columns': ('monarch-butterfly/planner-audit-columns', sizes),
         'split_base': (split, sizes),
         'split_fma': ('simd-audit-fma,' + split, sizes),
         'base12': ('planner-audit-base12', [n for n in sizes if n in (12, 72, 84, 96, 144, 192)]),
@@ -207,6 +208,24 @@ def main():
                 stability.run(binaries, args.output.with_name('stability.csv'), env, args.trials, sizes)
 
 
+def column_comparison(document):
+    """Pair runs by trial before taking the median for each transform."""
+    from scorecard import reusable_trials
+    meta = document['metadata']
+    times = reusable_trials(document['reusable'], meta['variants'], meta['trials'])
+    for n in meta['sizes']:
+        for precision in ('f32', 'f64'):
+            for direction in ('forward', 'inverse'):
+                case = n, precision, direction
+                ratios = []
+                for trial in range(1, meta['trials'] + 1):
+                    columns, rustfft = times[('columns', *case, trial)]
+                    current = times[('candidate', *case, trial)][0]
+                    split = times[('split_base', *case, trial)][0]
+                    ratios.append((columns / current, columns / split, columns / rustfft))
+                yield case, tuple(map(statistics.median, zip(*ratios)))
+
+
 def save_results(args, source, sources, sizes, env, variants, records, probes, reusable,
                  regression, previous_reusable):
     metadata = {'machine': platform.machine(), 'platform': platform.platform(),
@@ -251,6 +270,10 @@ def save_results(args, source, sources, sizes, env, variants, records, probes, r
             ratios = [row[key] for row in rows if key in row]
             print(f'{key.removesuffix("_over_auto")}: {sum(r < 1 for r in ratios)}/{len(ratios)} wins, '
                   f'median time ratio {statistics.median(ratios):.3f}')
+        if {'columns', 'split_base'} <= variants.keys():
+            print('size precision direction columns/current columns/split columns/RustFFT')
+            for (n, precision, direction), ratios in column_comparison(document):
+                print(f'{n:4d} {precision:9s} {direction:9s}', *(f'{x:14.3f}' for x in ratios))
         print('\nHistorical by-value workload')
     args.output.write_text(json.dumps(document, indent=2) + '\n')
     grouped = {}

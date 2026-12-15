@@ -53,7 +53,7 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
             Algorithm::Interleaved
         )
     } {
-        *output = interleaved::apply::<T, N, INVERSE>(input);
+        interleaved::apply::<T, N, INVERSE>(input, output);
         return;
     }
     FftPlan::<N, INVERSE>::apply_complex(input, output)

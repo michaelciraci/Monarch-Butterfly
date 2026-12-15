@@ -13,14 +13,19 @@ pub(super) const fn supports(n: usize) -> bool {
 #[inline(always)]
 pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
-) -> [Complex<T>; N] {
-    match N {
+    output: &mut [Complex<T>; N],
+) {
+    #[cfg(feature = "planner-audit-columns")]
+    if const { T::Simd::LANES == 2 && matches!(N, 162 | 165 | 176 | 180 | 198 | 200) } {
+        return mixed::single::apply::<T, N, INVERSE>(input, output);
+    }
+    *output = match N {
         16 | 64 => square::<_, N, INVERSE>(input),
         32 | 128 => rectangle::<_, N, INVERSE>(input),
         8 => two_by_four::<_, N, INVERSE>(input),
         _ if mixed::supports(N) => mixed::apply::<_, N, INVERSE>(input),
         _ => unreachable!("unsupported interleaved length"),
-    }
+    };
 }
 
 #[derive(Clone, Copy)]

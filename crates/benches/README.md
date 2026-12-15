@@ -388,6 +388,14 @@ passes with twiddle multiplication and a transpose in between.
 | 11×4, 11×8, 11×12, 11×16 | 44, 88, 132, 176 |
 | 3×11, 6×11, 7×11, 10×11, 11×11 | 33, 66, 77, 110, 121 |
 | 12×4, 12×6, 12×8, 12×12, 12×16 | 48, 72, 96, 144, 192 |
+| 3×15, 7×15, 9×15, 10×15, 11×15, 12×15 | 45, 105, 135, 150, 165, 180 |
+| 7×18, 9×18, 11×18 | 126, 162, 198 |
+| 7×20, 10×20 | 140, 200 |
+
+The 15-, 18- and 20-point second passes share a Good-Thomas permutation.
+They reuse smaller butterflies in 3×5, 2×9 and 4×5 combinations, respectively.
+The permutation handles the ordering between the two factors without
+additional twiddle multiplications.
 
 The standalone 12-point transform uses a 3×4 Good-Thomas decomposition.
 It permutes the input and output to avoid twiddle multiplication. The
@@ -458,6 +466,29 @@ Pushing changes to the workflow, `planner_audit.py`, `src/` or `Cargo.toml` on
 dispatch is available, select `full_sweep` to measure 1–200 in four jobs
 and include AVX without FMA. The sweep runs three trials of three 3 ms
 rounds. Compare ratios within each job.
+
+### Single-column experiment
+
+The focused workflow runs a separate comparison on Linux SSE2 and NEON.
+At 162, 165, 176, 180, 198 and 200 points, `planner-audit-columns`
+processes one column per call when a SIMD register holds one complex value
+(`f64` on these backends). The first pass writes its transposed results into
+the output buffer. The second pass reads and overwrites one independent
+transform at a time. Both passes reuse the default butterflies. The default
+build keeps four columns together. The `f32` runs serve as an unchanged control.
+
+To reproduce the comparison locally, run
+
+```sh
+python3 crates/benches/planner_audit.py --source . --single-binary --reusable \
+  --sizes 162,165,176,180,198,200 --variant columns --variant split_base \
+  --trials 7 --rounds 3 --budget-ms 8 --output crates/benches/results/columns/results.json
+```
+
+Each ratio in the single-column summary is the median of seven paired
+trial ratios. A value below 1 means the experimental schedule took less
+time than the indicated reference. The RustFFT column uses the immutable
+input measurement from the experimental binary.
 
 ### Comparing identical input and output buffers
 

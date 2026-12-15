@@ -6,6 +6,8 @@ use core::array::from_fn;
 
 mod coprime;
 mod seven;
+#[cfg(feature = "planner-audit-columns")]
+pub(super) mod single;
 
 // The planner chooses a first-pass height. N / height selects the second
 // pass. Keep the measured combinations here, independent of the SIMD ISA.
@@ -312,29 +314,9 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         ]);
     }
     match width {
-        15 => {
-            return coprime::apply::<_, N, INVERSE, 15, 3, 5>(
-                input,
-                |[a, b, c]| three::<_, INVERSE>(a, b, c),
-                five::<_, N, INVERSE>,
-            )
-        }
-        18 => {
-            return coprime::apply::<_, N, INVERSE, 18, 2, 9>(
-                input,
-                |[a, b]| [a.add(b), a.sub(b)],
-                // A bare function item leaves the Fn shim out of line on ARM.
-                #[inline(always)]
-                |values| nine::<_, N, INVERSE>(values),
-            );
-        }
-        20 => {
-            return coprime::apply::<_, N, INVERSE, 20, 4, 5>(
-                input,
-                four::<_, INVERSE>,
-                five::<_, N, INVERSE>,
-            )
-        }
+        15 => return coprime::apply::<_, N, INVERSE, 15>(input),
+        18 => return coprime::apply::<_, N, INVERSE, 18>(input),
+        20 => return coprime::apply::<_, N, INVERSE, 20>(input),
         _ => {}
     }
     if height == 7 && matches!(width, 16 | 24) {
@@ -525,7 +507,7 @@ fn pack_rows<T: Copy, const WIDTH: usize>(f: impl Fn(usize) -> T) -> [T; WIDTH] 
 // LLVM otherwise outlines the larger butterfly and output arrays, spilling
 // whole tiles to the stack. Keep the indices visible to the optimizer.
 #[inline(always)]
-fn unrolled<T: Copy, const K: usize>(f: impl Fn(usize) -> T) -> [T; K] {
+fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
     const { assert!(K > 0 && K <= 20) }
     if cfg!(debug_assertions) {
         return from_fn(f);

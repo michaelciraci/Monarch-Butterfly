@@ -34,6 +34,23 @@ def shard(system='macOS', cpu='arm64'):
 
 
 class RegressionReport(unittest.TestCase):
+    def test_column_schedule_pairs_times_by_trial(self):
+        sizes = [198]
+        times = {'candidate': [10, 20, 100], 'columns': [3, 40, 20], 'split_base': [2, 80, 10]}
+        doc = {
+            'metadata': {'trials': 3, 'sizes': sizes, 'variants': {k: {'sizes': sizes} for k in times}},
+            'reusable': [
+                dict(implementation=name, size=198, precision=p, direction=d, trial=i,
+                     monarch_ns=ns, rustfft_ns=5 if name == 'columns' else 100)
+                for name, values in times.items() for i, ns in enumerate(values, 1)
+                for p in ('f32', 'f64') for d in ('forward', 'inverse')
+            ],
+        }
+        rows = dict(planner_audit.column_comparison(doc))
+        self.assertEqual(len(rows), 4)
+        # Median of 0.3, 2 and 0.2. Dividing the medians gives 1.
+        self.assertEqual(rows[198, 'f64', 'inverse'], (0.3, 1.5, 4))
+
     def test_target_detection_includes_kernel_edits(self):
         with TemporaryDirectory() as tmp:
             old, new = Path(tmp) / 'old', Path(tmp) / 'new'

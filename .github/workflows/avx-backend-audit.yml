@@ -27,6 +27,45 @@ permissions:
   contents: read
 
 jobs:
+  columns:
+    name: Single-column experiment (${{ matrix.backend }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {backend: SSE2, runner: ubuntu-24.04}
+          - {backend: NEON, runner: ubuntu-24.04-arm}
+    env:
+      CARGO_BUILD_JOBS: '1'
+      RUSTFLAGS: '-C target-cpu=native'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare reusable buffers with the current and split planners
+        shell: bash
+        run: |
+          set -o pipefail
+          rustup update stable --no-self-update
+          rustup default stable
+          mkdir -p "$RUNNER_TEMP/columns"
+          python3 crates/benches/planner_audit.py --source . --single-binary --reusable \
+            --sizes 162,165,176,180,198,200 --variant columns --variant split_base \
+            --trials 7 --rounds 3 --budget-ms 8 --output "$RUNNER_TEMP/columns/results.json" \
+            | tee "$RUNNER_TEMP/columns/summary.txt"
+          {
+            echo '### Single-column time ratios (lower is faster, f32 is unchanged)'
+            echo '```'
+            sed '/Historical by-value workload/,$d' "$RUNNER_TEMP/columns/summary.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: columns-${{ matrix.backend }}
+          path: ${{ runner.temp }}/columns/
+          if-no-files-found: error
+          retention-days: 7
+
   compare:
     name: x86 sizes ${{ matrix.sizes }}
     runs-on: ubuntu-24.04
