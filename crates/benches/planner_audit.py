@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
@@ -17,6 +18,8 @@ sys.dont_write_bytecode = True
 from analyze_families import INTERLEAVED_SIZES
 from paired_scan import HARNESS, command, measure, prepare
 from scan import sizes_from_spec
+
+TWIDDLED = 'monarch-butterfly/planner-audit-twiddled'
 
 
 def prime(n):
@@ -41,6 +44,8 @@ def main():
                           help='also measure AVX+FMA from this checkout alongside --variant avx_fma')
     baseline.add_argument('--regression-baseline', type=Path,
                           help='pair reusable timings with the same backends from this checkout')
+    baseline.add_argument('--twiddled-control', action='store_true',
+                          help='pair each backend with its regular twiddled three-row layout')
     parser.add_argument('--sizes', help='FFT lengths, ranges, or focused for interleaved plans '
                         'and a fallback (default: 1-200)')
     parser.add_argument('--trials', type=int, default=3)
@@ -48,6 +53,8 @@ def main():
     parser.add_argument('--budget-ms', type=int, default=3)
     parser.add_argument('--single-binary', action='store_true',
                         help='compile all lengths specified by --sizes together for each implementation')
+    parser.add_argument('--save-binaries', type=Path,
+                        help='save the measured single-binary builds for disassembly')
     parser.add_argument('--stability', action='store_true',
                         help='diagnose timing variability at 8 and 64 after the focused AVX audit')
     parser.add_argument('--reusable', action='store_true',
@@ -64,12 +71,18 @@ def main():
         parser.error('--reusable requires a timed scan')
     if args.regression_baseline and not args.reusable:
         parser.error('--regression-baseline requires --reusable')
-    if args.regression_baseline and args.trials < 2:
-        parser.error('--regression-baseline requires at least two trials')
+    if args.twiddled_control and not (args.reusable and args.single_binary):
+        parser.error('--twiddled-control requires --single-binary and --reusable')
+    if args.twiddled_control and args.probe_rustfft_backends:
+        parser.error('--twiddled-control only measures the reusable workload')
+    if (args.regression_baseline or args.twiddled_control) and args.trials < 2:
+        parser.error('paired comparisons require at least two trials')
     if not args.verify_only and args.output is None:
         parser.error('--output is required unless --verify-only is set')
     if args.single_binary and args.sizes is None:
         parser.error('--single-binary requires --sizes')
+    if args.save_binaries and (not args.single_binary or args.verify_only):
+        parser.error('--save-binaries requires a timed --single-binary run')
     if args.sizes == 'focused':
         sizes = sorted(INTERLEAVED_SIZES | {17})
     else:
@@ -100,7 +113,10 @@ def main():
         'avx_backend': ('simd-audit-avx', sizes),
         'avx_fma': ('simd-audit-fma', sizes),
     }
-    requested = set(args.variant or ('rader', 'direct'))
+    defaults = () if args.twiddled_control else ('rader', 'direct')
+    requested = set(args.variant or defaults)
+    if args.twiddled_control and requested - {'avx_backend', 'avx_fma'}:
+        parser.error('--twiddled-control supports only the default, avx_backend and avx_fma builds')
     if args.stability and (args.verify_only or not args.single_binary or not {8, 64} <= set(sizes)
                            or not {'batched', 'avx_fma', 'batched_avx_fma'} <= requested):
         parser.error('--stability needs a timed --single-binary scan including 8 and 64 '
@@ -116,9 +132,9 @@ def main():
             parser.error('--avx-fma-baseline requires --variant avx_fma')
         variants['previous_avx_fma'] = variants['avx_fma']
         sources['previous_avx_fma'] = args.avx_fma_baseline.resolve()
-    # Keep the parent out of the historical workload and RustFFT scorecards.
+    # Controls run only in the paired reusable workload.
     builds = variants.copy()
-    previous = {}
+    controls = {}
     regression = None
     if args.regression_baseline:
         from regressions import IMPLEMENTATIONS, comparison_metadata
@@ -127,9 +143,14 @@ def main():
         for name in IMPLEMENTATIONS:
             if name not in variants:
                 continue
-            previous[name] = 'previous_' + name
-            builds[previous[name]] = variants[name]
-            sources[previous[name]] = parent
+            controls[name] = 'previous_' + name
+            builds[controls[name]] = variants[name]
+            sources[controls[name]] = parent
+    if args.twiddled_control:
+        for name, (feature, selected) in variants.items():
+            controls[name] = 'twiddled_' + name
+            builds[controls[name]] = (f'{feature},{TWIDDLED}' if feature else TWIDDLED, selected)
+            sources[controls[name]] = source
     if args.single_binary:
         # The generated driver replaces the first shard with the full selection.
         groups = {1: sizes}
@@ -138,7 +159,7 @@ def main():
         groups = {low: group for low, group in groups.items() if group}
     records = []
     reusable = []
-    previous_reusable = []
+    control_samples = []
     with tempfile.TemporaryDirectory(prefix='monarch-planner-audit-') as temporary:
         binaries = {}
         for name, (feature, selected) in builds.items():
@@ -152,7 +173,7 @@ def main():
                 enabled += ',reusable-buffers'
             binaries[name] = prepare(HARNESS, sources[name], Path(temporary) / name, env, shards, enabled,
                                      shared_target=Path(temporary) / 'target',
-                                     include_rustfft=not args.verify_only,
+                                     include_rustfft=not (args.verify_only or args.twiddled_control),
                                      selected_sizes=sizes if args.single_binary else (
                                          selected if args.verify_only else None),
                                      single_binary=args.single_binary, stability=args.stability)
@@ -176,25 +197,29 @@ def main():
             shard = f'scan_{low:03d}_{low + 19:03d}'
             for trial in range(args.trials):
                 order = [name for name, (_, selected) in variants.items()
-                         if any(n in selected for n in group)] + ['rustfft', *probes]
+                         if any(n in selected for n in group)]
+                # The layout audit already times immutable RustFFT in each paired launch.
+                if not args.twiddled_control:
+                    order.extend(['rustfft', *probes])
                 if trial % 2:
                     order.reverse()
                 offset = (trial // 2) % len(order)
                 order = order[offset:] + order[:offset]
                 for name in order:
                     selected = [n for n in group if n in variants[name][1]] if name in variants else group
-                    binary = binaries[name] / shard if name in variants else reference
-                    print(f'Measuring {shard}, trial {trial + 1}: {name}', file=sys.stderr, flush=True)
-                    for (size, precision, direction), value in measure(
-                            binary, selected, args.budget_ms, args.rounds, env, probes.get(name)).items():
-                        records.append({'size': size, 'precision': precision, 'direction': direction,
-                                        'trial': trial + 1, 'implementation': name,
-                                        'ns_per_transform': value})
+                    if not args.twiddled_control:
+                        binary = binaries[name] / shard if name in variants else reference
+                        print(f'Measuring {shard}, trial {trial + 1}: {name}', file=sys.stderr, flush=True)
+                        for (size, precision, direction), value in measure(
+                                binary, selected, args.budget_ms, args.rounds, env, probes.get(name)).items():
+                            records.append({'size': size, 'precision': precision, 'direction': direction,
+                                            'trial': trial + 1, 'implementation': name,
+                                            'ns_per_transform': value})
                     if args.reusable and name in variants:
-                        # Run the two revisions consecutively, reversing the order each trial.
+                        # Keep each pair adjacent and reverse the order each trial.
                         runs = [(name, reusable)]
-                        if name in previous:
-                            runs.append((previous[name], previous_reusable))
+                        if name in controls:
+                            runs.append((controls[name], control_samples))
                             if trial % 2:
                                 runs.reverse()
                         for build, samples in runs:
@@ -206,7 +231,11 @@ def main():
                                                 'trial': trial + 1, 'implementation': name,
                                                 'monarch_ns': monarch, 'rustfft_ns': rustfft})
         save_results(args, source, sources, sizes, env, variants, records, probes, reusable,
-                     regression, previous_reusable)
+                     regression, control_samples)
+        if args.save_binaries:
+            args.save_binaries.mkdir(parents=True, exist_ok=True)
+            for name, directory in binaries.items():
+                shutil.copy2(directory / 'scan_001_020', args.save_binaries / name)
         if args.stability:
             import stability
             print('Checking process, stack and buffer variability at 8 and 64', file=sys.stderr, flush=True)
@@ -214,7 +243,7 @@ def main():
                 stability.run(binaries, args.output.with_name('stability.csv'), env, args.trials, sizes)
 
 
-def focused_comparison(document):
+def focused_comparison(document, control_key='previous_reusable'):
     """Compare consecutive launches and track drift in the RustFFT reference."""
     from regressions import IMPLEMENTATIONS
     from scorecard import reusable_trials
@@ -222,7 +251,7 @@ def focused_comparison(document):
     variants, trials = meta['variants'], meta['trials']
     paired = {name: v for name, v in variants.items() if name in IMPLEMENTATIONS}
     current = reusable_trials(document['reusable'], variants, trials)
-    previous = reusable_trials(document['previous_reusable'], paired, trials)
+    previous = reusable_trials(document[control_key], paired, trials)
     grouped = {}
     for key, (before, old_reference) in previous.items():
         now, reference = current[key]
@@ -232,7 +261,7 @@ def focused_comparison(document):
 
 
 def save_results(args, source, sources, sizes, env, variants, records, probes, reusable,
-                 regression, previous_reusable):
+                 regression, control_samples):
     metadata = {'machine': platform.machine(), 'platform': platform.platform(),
                 'rustc': command(['rustc', '--version', '--verbose']),
                 'revision': command(['git', 'rev-parse', 'HEAD'], cwd=source),
@@ -262,9 +291,13 @@ def save_results(args, source, sources, sizes, env, variants, records, probes, r
             metadata['cpu_brand'] = 'unavailable'
     args.output.parent.mkdir(parents=True, exist_ok=True)
     document = {'metadata': metadata, 'results': records}
+    control_key = 'twiddled_reusable' if args.twiddled_control else 'previous_reusable'
     if regression is not None:
         metadata['regression'] = regression
-        document['previous_reusable'] = previous_reusable
+    if args.twiddled_control:
+        metadata['control_feature'] = TWIDDLED
+    if regression is not None or args.twiddled_control:
+        document[control_key] = control_samples
     if args.reusable:
         from scorecard import reusable_rows
         document['reusable'] = reusable
@@ -275,13 +308,18 @@ def save_results(args, source, sources, sizes, env, variants, records, probes, r
             ratios = [row[key] for row in rows if key in row]
             print(f'{key.removesuffix("_over_auto")}: {sum(r < 1 for r in ratios)}/{len(ratios)} wins, '
                   f'median time ratio {statistics.median(ratios):.3f}')
-        if args.single_binary and regression is not None:
-            print('build size precision direction Monarch/previous RustFFT/previous Monarch/RustFFT trials>5%slower')
-            for (name, n, precision, direction), ratios, slower in focused_comparison(document):
+        if args.single_binary and (regression is not None or args.twiddled_control):
+            labels = ('default/twiddled RustFFT_drift' if args.twiddled_control
+                      else 'Monarch/previous RustFFT/previous')
+            print(f'build size precision direction {labels} Monarch/RustFFT trials>5%slower')
+            for (name, n, precision, direction), ratios, slower in focused_comparison(document, control_key):
                 print(f'{name} {n:4d} {precision:9s} {direction:9s}', *(f'{x:15.3f}' for x in ratios),
                       f'{slower}/{args.trials}')
-        print('\nHistorical by-value workload')
     args.output.write_text(json.dumps(document, indent=2) + '\n')
+    if args.twiddled_control:
+        return
+    if args.reusable:
+        print('\nHistorical by-value workload')
     grouped = {}
     for row in records:
         key = row['size'], row['precision'], row['direction']

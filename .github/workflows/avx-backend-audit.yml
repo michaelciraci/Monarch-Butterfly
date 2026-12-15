@@ -27,6 +27,64 @@ permissions:
   contents: read
 
 jobs:
+  three-row:
+    name: Good-Thomas vs twiddled (${{ matrix.host }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {host: x86, runner: ubuntu-24.04}
+          - {host: arm, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare three-row layouts with reusable buffers
+        shell: bash
+        env:
+          HOST_ARCH: ${{ matrix.host }}
+        run: |
+          set -eo pipefail
+          rustup update stable --no-self-update
+          rustup default stable
+          root="$RUNNER_TEMP/three-row"
+          mkdir -p "$root"
+          lscpu | tee "$root/cpu.txt"
+          options=()
+          targets=(native)
+          if [[ "$HOST_ARCH" == x86 ]]; then
+            grep -qw avx /proc/cpuinfo
+            grep -qw fma /proc/cpuinfo
+            options+=(--variant avx_backend --variant avx_fma)
+            # Compare native tuning with a fixed target on this same machine.
+            targets+=(x86-64-v3)
+          fi
+          for cpu in "${targets[@]}"; do
+            output="$root/$cpu"
+            mkdir -p "$output"
+            export RUSTFLAGS="-C target-cpu=$cpu"
+            rustc -C target-cpu="$cpu" --print cfg > "$output/target-cfg.txt"
+            python3 -B crates/benches/planner_audit.py --source . --single-binary --reusable \
+              --twiddled-control --sizes 12,15,18,21,27,33,39,45 "${options[@]}" \
+              --trials 8 --rounds 3 --budget-ms 6 --save-binaries "$output/bin" \
+              --output "$output/results.json" | tee "$output/summary.txt"
+            {
+              echo "### Three-row layouts on $cpu"
+              grep 'Model name:' "$root/cpu.txt" || true
+              echo 'Ratios below 1 favor Good-Thomas. Lengths 18, 27 and 45 are controls.'
+              echo '```'
+              cat "$output/summary.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: three-row-${{ matrix.host }}
+          path: ${{ runner.temp }}/three-row/
+          if-no-files-found: error
+          retention-days: 7
+
   columns:
     name: Mixed-radix regression check (${{ matrix.backend }})
     runs-on: ${{ matrix.runner }}

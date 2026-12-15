@@ -19,6 +19,8 @@ force-direct-primes = []
 experimental-rader = []
 # Benchmark-only planner alternatives, enabled individually for audits.
 planner-audit-split = []
+# Keep interleaved butterflies but use twiddles for coprime three-row plans.
+planner-audit-twiddled = []
 planner-audit-shared-radix3 = ["planner-audit-split"]
 planner-audit-base12 = ["planner-audit-split"]
 planner-audit-batched = ["planner-audit-split"]

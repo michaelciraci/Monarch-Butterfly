@@ -407,7 +407,8 @@ fn compose<T: FftRoots<N>, const N: usize, const INVERSE: bool, const WIDTH: usi
     const { assert!(WIDTH >= 4 && WIDTH <= 20) }
     // With three rows and a coprime width, Good-Thomas replaces all the
     // twiddle products with permutations. Input n = WIDTH*a + 3*b mod N.
-    let coprime = N == 3 * WIDTH && !WIDTH.is_multiple_of(3);
+    let coprime =
+        !cfg!(feature = "planner-audit-twiddled") && N == 3 * WIDTH && !WIDTH.is_multiple_of(3);
     let tiles = unrolled(
         #[inline(always)]
         |i| {
@@ -465,7 +466,11 @@ fn collect<T: Copy, const N: usize, const WIDTH: usize>(
     [a, b, c]: [[Row<T>; WIDTH]; 3],
 ) -> [Complex<T>; N] {
     if N == 3 * WIDTH {
-        let rows = a.map(|Row([x, y, z, _])| [x, y, z]);
+        // Array::map can outline the padding removal and copy the whole result.
+        let rows: [_; WIDTH] = unrolled(|i| {
+            let Row([x, y, z, _]) = a[i];
+            [x, y, z]
+        });
         return *rows.as_flattened().first_chunk::<N>().unwrap();
     }
     if N == 5 * WIDTH {

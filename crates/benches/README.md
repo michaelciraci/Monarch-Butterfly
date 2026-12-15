@@ -471,6 +471,35 @@ dispatch is available, select `full_sweep` to measure 1–200 in four jobs
 and include AVX without FMA. The sweep runs three trials of three 3 ms
 rounds. Compare ratios within each job.
 
+### Good–Thomas and regular three-row layouts
+
+The focused workflow compares two builds of the same revision. The default
+uses Good–Thomas at 12, 15, 21, 33 and 39. The `planner-audit-twiddled`
+control keeps the factor order and butterflies but reads contiguous columns
+and applies twiddle factors between passes. Lengths 18, 27 and 45 use the same
+schedule in both builds, so they help estimate measurement variability.
+
+Run the default backend locally with
+
+```sh
+python3 -B crates/benches/planner_audit.py --source . --single-binary --reusable \
+  --twiddled-control --sizes 12,15,18,21,27,33,39,45 --trials 8 --rounds 3 --budget-ms 6 \
+  --output crates/benches/results/three-row/results.json
+```
+
+On x86 with AVX and FMA, add `--variant avx_backend --variant avx_fma`
+to measure those builds alongside SSE2. CI runs the comparison with
+`target-cpu=native` and then `target-cpu=x86-64-v3` on the same x86 machine.
+The ARM job measures native NEON. Each artifact includes CPU details and
+the timed executables saved by `--save-binaries` for disassembly.
+
+Both builds verify their outputs against RustFFT before timing. Paired
+launches alternate order each trial. In the reusable-buffer table,
+`default/twiddled` below 1 favors the default. `RustFFT_drift` compares
+the identical immutable RustFFT workload in the two launches. Look for
+ratios near 1 on that reference and on the three control lengths. The
+JSON stores the paired timings in `reusable` and `twiddled_reusable`.
+
 ### Single-column schedule
 
 At 162, 165, 176, 180, 198 and 200 points, Monarch processes one column

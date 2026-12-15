@@ -34,6 +34,50 @@ def shard(system='macOS', cpu='arm64'):
 
 
 class RegressionReport(unittest.TestCase):
+    def test_twiddled_control_is_paired_in_the_same_checkout(self):
+        builds, order = {}, []
+
+        def prepare(harness, source, destination, env, shards, features, **kwargs):
+            builds[destination.name] = (source, features)
+            destination.mkdir()
+            (destination / shards[0]).write_text(features)
+            return destination
+
+        def measure(binary, sizes, *args, reusable_trial=None):
+            name = binary.parent.name
+            self.assertIsNotNone(reusable_trial)
+            order.append((reusable_trial, name))
+            times = (20, 10) if name.startswith('twiddled_') else (15, 10)
+            return {(n, p, d): times for n in sizes for p in ('f32', 'f64')
+                    for d in ('forward', 'inverse')}
+
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'layouts.json'
+            argv = ['planner_audit.py', '--source', tmp, '--sizes', '21,27', '--trials', '2',
+                    '--single-binary', '--reusable', '--twiddled-control', '--output', str(output),
+                    '--save-binaries', str(Path(tmp) / 'bin'),
+                    '--variant', 'avx_backend', '--variant', 'avx_fma']
+            with patch('sys.argv', argv), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                    patch.multiple(planner_audit, prepare=prepare, measure=measure, command=lambda *a, **kw: ''):
+                planner_audit.main()
+            doc = json.loads(output.read_text())
+            for name, (_, features) in builds.items():
+                self.assertEqual((Path(tmp) / 'bin' / name).read_text(), features)
+        self.assertNotIn('regression', doc['metadata'])
+        self.assertNotIn('previous_reusable', doc)
+        self.assertEqual(len(builds), 6)
+        for name in ('candidate', 'avx_backend', 'avx_fma'):
+            control = 'twiddled_' + name
+            source, features = builds[name]
+            self.assertEqual(builds[control][0], source)
+            self.assertEqual(set(builds[control][1].split(',')),
+                             set(features.split(',')) | {'monarch-butterfly/planner-audit-twiddled'})
+            self.assertEqual(order.index((0, control)), order.index((0, name)) + 1)
+            self.assertEqual(order.index((1, name)), order.index((1, control)) + 1)
+        cases = list(planner_audit.focused_comparison(doc, 'twiddled_reusable'))
+        self.assertEqual(len(cases), 24)
+        self.assertTrue(all(ratios == (0.75, 1, 1.5) for _, ratios, _ in cases))
+
     def test_focused_comparison_pairs_both_libraries_by_trial(self):
         doc = shard()
         for row, ns, reference in zip(doc['reusable'], (105, 100, 240), (10, 60, 40)):
