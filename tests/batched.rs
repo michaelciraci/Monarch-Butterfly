@@ -15,6 +15,18 @@ compare_against_rustfft!(size_128, 128);
 compare_against_rustfft!(size_144, 144);
 compare_against_rustfft!(size_192, 192);
 
+mod mixed_compositions {
+    use super::*;
+    compare_against_rustfft!(size_18, 18);
+    compare_against_rustfft!(size_28, 28);
+    compare_against_rustfft!(size_33, 33);
+    compare_against_rustfft!(size_42, 42);
+    compare_against_rustfft!(size_66, 66);
+    compare_against_rustfft!(size_77, 77);
+    compare_against_rustfft!(size_110, 110);
+    compare_against_rustfft!(size_121, 121);
+}
+
 mod radix_seven {
     use super::*;
     compare_against_rustfft!(size_56, 56);

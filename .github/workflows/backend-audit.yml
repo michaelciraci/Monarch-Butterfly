@@ -29,6 +29,11 @@ on:
 permissions:
   contents: read
 
+# A multi-commit push should measure the entire change. Manual runs and
+# branch creation have no previous tip, so keep the first-parent comparison.
+env:
+  BENCHMARK_BASELINE: ${{ !github.event.created && github.event.before || 'HEAD^1' }}
+
 jobs:
   audit:
     name: ${{ matrix.host.name }} sizes ${{ matrix.sizes }}
@@ -50,9 +55,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
-      - name: Check out the first parent for same-run comparisons
-        run: git worktree add --detach "$RUNNER_TEMP/previous" HEAD^1
+          fetch-depth: 0
+      - name: Check out the baseline for same-run comparisons
+        shell: bash
+        run: |
+          # A force push can remove the previous tip from all branches.
+          git cat-file -e "$BENCHMARK_BASELINE^{commit}" || git fetch --no-tags origin "$BENCHMARK_BASELINE"
+          git worktree add --detach "$RUNNER_TEMP/previous" "$BENCHMARK_BASELINE"
       - name: Select stable Rust
         run: |
           rustup update stable --no-self-update
@@ -122,7 +131,7 @@ jobs:
             --reusable --csv reusable.csv --cases-csv reusable-cases.csv \
             | tee reusable.md >> "$GITHUB_STEP_SUMMARY"
           python3 -B crates/benches/regressions.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
-            --baseline "$(git rev-parse HEAD^1)" --affected-sizes "$AFFECTED_SIZES" \
+            --baseline "$(git rev-parse "$BENCHMARK_BASELINE")" --affected-sizes "$AFFECTED_SIZES" \
             | tee regressions.md >> "$GITHUB_STEP_SUMMARY"
           python3 crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
             --csv scorecard.csv | tee scorecard.md >> "$GITHUB_STEP_SUMMARY"

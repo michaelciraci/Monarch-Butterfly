@@ -8,6 +8,7 @@ from collections import defaultdict
 from itertools import product
 from statistics import median
 
+from analyze_families import INTERLEAVED_SIZES
 from paired_scan import command
 
 BUILDS = ('candidate', 'avx_fma', 'batched', 'batched_avx_fma', 'split_fma', 'split_base')
@@ -204,9 +205,8 @@ def run(binaries, output, env, launches, sizes):
     if cpus:
         placements.append(('pinned', cpus[0]))
     names = [name for name in BUILDS if name in binaries]
-    supported = {12, 16, 17, 24, 27, 32, 36, 40, 44, 48, 54, 56, 60, 63, 72, 80, 81, 84, 88, 90,
-                 96, 99, 108, 112, 120, 128, 132, 144, 160, 168, 176, 192}
-    extra = sorted(set(sizes) & supported)
+    # The driver always measures 8 and 64. Include 17 as the fallback control.
+    extra = sorted((set(sizes) & (INTERLEAVED_SIZES | {17})) - {8, 64})
     binary_sizes(binaries, output.with_name('binary-sizes.csv'))
     rows = []
     with output.open('w', newline='') as file:

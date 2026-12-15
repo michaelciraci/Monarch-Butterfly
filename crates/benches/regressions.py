@@ -26,14 +26,17 @@ def plans(source):
 
 def comparison_metadata(source, previous):
     current, baseline = plans(source), plans(previous)
-    # A kernel can change without changing the top-level planner label.
-    trailer = command(['git', 'log', '-1', '--format=%(trailers:key=FFT-Sizes,valueonly,separator=%x2C)'],
-                      cwd=source)
+    revision = command(['git', 'rev-parse', 'HEAD'], cwd=previous)
+    # Include kernel edits declared on any commit in the push, even when a
+    # later commit only updates the benchmark harness.
+    trailers = command(['git', 'log', '--format=%(trailers:key=FFT-Sizes,valueonly,separator=%x2C)',
+                        f'{revision}..HEAD'], cwd=source)
+    declared = {n for line in trailers.splitlines() if line.strip() for n in sizes_from_spec(line)}
     return {
-        'revision': command(['git', 'rev-parse', 'HEAD'], cwd=previous),
+        'revision': revision,
         'dirty_checkout': bool(command(['git', 'status', '--porcelain'], cwd=previous)),
         'plan_changes': [n for n in current if current[n] != baseline[n]],
-        'declared_sizes': sizes_from_spec(trailer) if trailer else [],
+        'declared_sizes': sorted(declared),
     }
 
 

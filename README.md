@@ -13,7 +13,7 @@ They also share the code that loads columns, applies twiddle factors
 and transposes intermediate results.
 
 On SIMD targets, the planner automatically keeps real and imaginary parts
-together through both passes at [33 supported lengths](crates/benches/README.md#public-interleaved-plans).
+together through both passes at [41 supported lengths](crates/benches/README.md#public-interleaved-plans).
 The scalar backend keeps its existing plans.
 
 The library supports `no_std` and uses stack storage without heap allocation.

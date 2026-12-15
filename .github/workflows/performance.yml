@@ -54,7 +54,7 @@ jobs:
       - name: Check out baseline
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.baseline || github.sha }}
+          ref: ${{ inputs.baseline || (!github.event.created && github.event.before) || github.sha }}
           path: baseline
       - name: Select stable Rust
         run: |

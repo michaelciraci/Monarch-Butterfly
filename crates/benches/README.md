@@ -77,8 +77,9 @@ Until this workflow exists on the default branch, pushes to
 transform, or focused-test files trigger it. After it exists on the default
 branch, select **Actions → Performance comparison → Run workflow**, choose the
 candidate branch, and optionally enter a baseline full commit SHA, branch, or
-tag. The checked-out branch's commit is always the candidate. Pushes and manual
-runs without a baseline use the candidate itself as the baseline. In that case
+tag. The checked-out branch's commit is always the candidate. Pushes compare
+against the branch tip before the push. New branches and manual runs without
+a baseline use the candidate itself as the baseline. In that case
 the baseline/candidate ratio shows measurement noise, while direct/candidate
 measures the planner choice. The default sizes are
 `17,19,23,29,31,37,41,43,61,62,67,70,71,73,89,93,97,101,103,107,109,113,124,127,151,157,163,167,173,179,181,191,193,197,199`.
@@ -201,18 +202,19 @@ python3 crates/benches/planner_audit.py --source . --single-binary --sizes 8,17,
   --variant split_base --reusable --output crates/benches/results/paired-buffers.json
 ```
 
-### Regressions against the previous commit
+### Regressions across a push
 
-The full workflow also compares Monarch with the first parent of the
-benchmarked commit. Each runner builds both revisions with the current
+The full workflow compares the branch tip before the push with the final
+commit of the push. Manual runs and new branches use the first parent of
+the benchmarked commit. Each runner builds both revisions with the current
 harness, lockfile, toolchain and backend features. Both builds must pass
 verification against RustFFT. Within each trial, the two reusable-buffer
 measurements run consecutively with alternating revision order. This adds
-one parent build per ARM backend and three on x86. The historical by-value
+one baseline build per ARM backend and three on x86. The historical by-value
 workload and the two split controls keep their existing measurements.
 
 The report covers 800 cases on each of the five current backends. For each
-case it takes the median of the three current/parent Monarch time ratios.
+case it takes the median of the three current/baseline Monarch time ratios.
 It then computes the geometric mean of those ratios with equal weight per
 case. Negative percentage changes mean shorter execution times. The combined
 row weights each of the 4,000 cases equally.
@@ -220,9 +222,10 @@ row weights each of the 4,000 cases equally.
 The **Other lengths** column excludes lengths where either precision's
 inferred top-level plan changed between the two revisions. A shared kernel
 can change without changing a plan. To identify additional targeted lengths,
-add an optional Git trailer such as `FFT-Sizes: 27,54,80-82` to the commit or
-use the `affected_sizes` input on a manual run. These labels only affect the
-breakdown. The full comparison and regression flags always include every case.
+add an optional Git trailer such as `FFT-Sizes: 27,54,80-82` to any commit
+in the push or use the `affected_sizes` input on a manual run. These labels
+only affect the breakdown. The full comparison and regression flags always
+include every case.
 When the library is unchanged, the comparison measures run-to-run variation.
 
 | File in `backend-scorecard` | Contents |
@@ -235,9 +238,9 @@ The flags use strict thresholds. A slowdown over 10% also counts toward
 the 5% threshold. The report distinguishes a median slowdown from one
 that exceeds the same threshold in every trial. Timing flags are advisory.
 Missing, duplicate or invalid trials and inconsistent revisions fail the
-report. Raw parent samples are in `previous_reusable` in each shard's
-`results.json`. The `metadata.regression` field records the parent,
-inferred changes and any lengths declared in the commit.
+report. Raw baseline samples are in `previous_reusable` in each shard's
+`results.json`. The `metadata.regression` field records the baseline,
+inferred changes and any lengths declared across the compared commits.
 
 ### Historical baseline
 
@@ -298,12 +301,13 @@ python3 crates/benches/scorecard.py "$ARTIFACTS" --revision "$SHA" \
 python3 crates/benches/scorecard.py "$ARTIFACTS" --revision "$SHA" --csv scorecard.csv
 ```
 
-For runs with parent measurements, regenerate the regression report with
-the same manual size input, if any.
+For runs with baseline measurements, use the full baseline SHA from
+`metadata.regression.revision` in a shard's `results.json` and the same
+manual size input, if any.
 
 ```sh
 python3 -B crates/benches/regressions.py "$ARTIFACTS" --revision "$SHA" \
-  --baseline "$(git rev-parse "${SHA}^1")" --affected-sizes "${AFFECTED_SIZES:-}" \
+  --baseline "$BASELINE_SHA" --affected-sizes "${AFFECTED_SIZES:-}" \
   --output "$ARTIFACTS" > "$ARTIFACTS/regressions.md"
 ```
 
@@ -346,9 +350,8 @@ branch, changes to its workflow or script on the working branch also trigger it.
 
 ## AVX and FMA backend experiment
 
-The `AVX backend experiment` workflow measures 8, 12, 16, 17, 24, 27, 32, 36, 40, 44,
-48, 54, 56, 60, 63, 64, 72, 80, 81, 84, 88, 90, 96, 99, 108, 112, 120, 128, 132,
-144, 160, 168, 176 and 192 points on one x86 runner. It compares the previous and current
+The `AVX backend experiment` workflow measures all 41 interleaved lengths
+and the fallback at 17 on one x86 runner. It compares the previous and current
 AVX+FMA builds, the default SSE2 backend and RustFFT in both precisions
 and directions.
 At 8, 32, 36, 64, 72, 128 and 144 it also tests the batched plan with
@@ -363,7 +366,7 @@ the previous AVX+FMA revision for the by-value comparison.
 
 | Planner | Default backend (SSE2 on x86) | AVX+FMA |
 | --- | --- | --- |
-| Default (interleaved at 33 lengths) | `candidate` | `avx_fma` |
+| Default (interleaved at 41 lengths) | `candidate` | `avx_fma` |
 | Batched where available | `batched` | `batched_avx_fma` |
 | Split control | `split_base` | `split_fma` |
 
@@ -377,12 +380,13 @@ passes with twiddle multiplication and a transpose in between.
 | First pass × second pass | Lengths in the same order |
 | --- | --- |
 | 2×4, 4×4, 8×4, 8×8, 8×16 | 8, 16, 32, 64, 128 |
-| 3×4 | 12 |
+| 3×4, 3×6 | 12, 18 |
 | 3×9, 6×9, 7×9, 9×9, 10×9, 11×9, 12×9 | 27, 54, 63, 81, 90, 99, 108 |
 | 6×4, 6×6 | 24, 36 |
-| 7×8, 7×12, 7×16, 7×24 | 56, 84, 112, 168 |
+| 7×4, 7×6, 7×8, 7×12, 7×16, 7×24 | 28, 42, 56, 84, 112, 168 |
 | 10×4, 10×6, 10×8, 10×12, 10×16 | 40, 60, 80, 120, 160 |
 | 11×4, 11×8, 11×12, 11×16 | 44, 88, 132, 176 |
+| 3×11, 6×11, 7×11, 10×11, 11×11 | 33, 66, 77, 110, 121 |
 | 12×4, 12×6, 12×8, 12×12, 12×16 | 48, 72, 96, 144, 192 |
 
 The standalone 12-point transform uses a 3×4 Good-Thomas decomposition.
@@ -408,8 +412,9 @@ The standalone 10-point FFT keeps its existing plan.
 
 The 11-point pass computes four columns together. It pairs inputs at
 indices `j` and `11 - j` to share work between opposite frequency bins.
-The final transpose has three valid rows and a duplicate row. The second
-pass keeps each lane independent and drops the duplicate at output.
+As a first pass, it pads the final transpose with a duplicate row that is
+dropped at output. As a second pass, it reads columns 0–3, 4–7 and 7–10,
+skipping the repeated column seven. The 121-point plan uses both passes.
 The standalone 11-point FFT keeps its existing plan.
 
 The public wrappers inline the selected kernels. For other lengths they
@@ -423,9 +428,9 @@ At 17, all builds use the fallback plan.
 `binary-sizes.csv` reports file and text section sizes in bytes for
 the six focused executables, including RustFFT.
 
-The baseline is the parent of the most recent first-parent commit touching
-`src/` or `Cargo.toml`. This keeps a separate workflow commit from changing
-the baseline. Both revisions must support `simd-audit-fma`.
+Pushes compare against the branch tip before the push. Manual runs and
+new branches use the parent of the most recent first-parent commit touching
+`src/` or `Cargo.toml`. Both revisions must support `simd-audit-fma`.
 
 All builds use the current benchmark harness and `-C target-cpu=native`.
 Each Monarch build is checked against RustFFT before timing. The historical
@@ -515,7 +520,7 @@ To reproduce on an AVX+FMA host, run
 python3 crates/benches/planner_audit.py --source . --single-binary --stability \
   --variant avx_fma --variant batched --variant batched_avx_fma \
   --variant split_base --variant split_fma \
-  --sizes 8,12,16,17,24,27,32,36,40,44,48,54,56,60,63,64,72,80,81,84,88,90,96,99,108,112,120,128,132,144,160,168,176,192 --trials 7 --rounds 3 --budget-ms 8 \
+  --sizes 8,12,16,17,18,24,27,28,32,33,36,40,42,44,48,54,56,60,63,64,66,72,77,80,81,84,88,90,96,99,108,110,112,120,121,128,132,144,160,168,176,192 --trials 7 --rounds 3 --budget-ms 8 \
   --output crates/benches/results/stability/results.json
 ```
 

@@ -43,10 +43,11 @@ class RegressionReport(unittest.TestCase):
             (old / script).write_text('def planner(n, p): return "original"')
             (new / script).write_text('def planner(n, p, interleaved):\n'
                                       '    return "new" if interleaved and n == 12 and p == "f64" else "original"')
-            with patch.object(regressions, 'command', side_effect=['27,53-54', 'old', '']):
+            with patch.object(regressions, 'command', side_effect=['old', '27,53-54\n\n18,27', '']) as git:
                 meta = regressions.comparison_metadata(new, old)
+            self.assertEqual(git.call_args_list[1].args[0][-1], 'old..HEAD')
             self.assertEqual(meta['plan_changes'], [12])
-            self.assertEqual(meta['declared_sizes'], [27, 53, 54])
+            self.assertEqual(meta['declared_sizes'], [18, 27, 53, 54])
 
     def test_alternating_runs_use_the_same_features_and_distinct_sources(self):
         argv = ['planner_audit.py', '--source', 'new', '--regression-baseline', 'old',

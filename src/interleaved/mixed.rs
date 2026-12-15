@@ -10,12 +10,12 @@ mod seven;
 // pass. Keep the measured combinations here, independent of the SIMD ISA.
 const fn radix(n: usize) -> Option<usize> {
     match n {
-        12 | 27 => Some(3),
-        24 | 36 | 54 => Some(6),
-        56 | 63 | 84 | 112 | 168 => Some(7),
+        12 | 18 | 27 | 33 => Some(3),
+        24 | 36 | 54 | 66 => Some(6),
+        28 | 42 | 56 | 63 | 77 | 84 | 112 | 168 => Some(7),
         81 => Some(9),
-        40 | 60 | 80 | 90 | 120 | 160 => Some(10),
-        44 | 88 | 99 | 132 | 176 => Some(11),
+        40 | 60 | 80 | 90 | 110 | 120 | 160 => Some(10),
+        44 | 88 | 99 | 121 | 132 | 176 => Some(11),
         48 | 72 | 96 | 108 | 144 | 192 => Some(12),
         _ => None,
     }
@@ -324,8 +324,8 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         ]);
     }
 
-    // The final four columns start at 2 for width six and 4 for width
-    // eight. At width six discard the overlapping columns after transpose.
+    // Anchor the last tile to the right edge. The second pass skips the
+    // overlap for widths six (two columns) and eleven (one column).
     let right = columns::<_, N, INVERSE>(input, width, width - 4);
     if width == 6 {
         let finish = |i: usize| finish_six::<_, INVERSE>(left[i], right[i]);
@@ -341,6 +341,13 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     }
 
     let middle = columns::<_, N, INVERSE>(input, width, 4);
+    if width == 11 {
+        return collect([
+            finish_eleven::<_, N, INVERSE>([left[0], middle[0], right[0]]),
+            finish_eleven::<_, N, INVERSE>([left[1], middle[1], right[1]]),
+            finish_eleven::<_, N, INVERSE>([left[2], middle[2], right[2]]),
+        ]);
+    }
     if width == 12 {
         // Keep the three large butterflies in the caller. An outlined
         // closure materializes every intermediate tile on the stack.
@@ -402,6 +409,18 @@ fn finish_nine<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 ) -> [Row<T>; 9] {
     let a = Row(from_fn(|j| zero[base + j].0[0]));
     nine::<_, N, INVERSE>([a, b, c, d, e, f, g, h, i])
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn finish_eleven<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    [left, middle, right]: [[Row<T>; 4]; 3],
+) -> [Row<T>; 11] {
+    // Columns 0–3, 4–7 and 7–10. Read column seven from the middle tile.
+    eleven::<_, N, INVERSE>(|j| match j {
+        0..4 => left[j],
+        4..8 => middle[j - 4],
+        _ => right[j - 7],
+    })
 }
 
 #[inline(always)]

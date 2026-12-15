@@ -26,10 +26,16 @@ def factors(n):
     return result
 
 
+INTERLEAVED_SIZES = {
+    8, 12, 16, 18, 24, 27, 28, 32, 33, 36, 40, 42, 44, 48, 54, 56, 60, 63, 64, 66,
+    72, 77, 80, 81, 84, 88, 90, 96, 99, 108, 110, 112, 120, 121, 128, 132, 144, 160,
+    168, 176, 192,
+}
+
+
 def planner(n, precision, interleaved):
     # Mirrors FftPlan::algorithm with no audit features.
-    if interleaved and n in (8, 12, 16, 24, 27, 32, 36, 40, 44, 48, 54, 56, 60, 63, 64, 72, 80, 81, 84,
-                             88, 90, 96, 99, 108, 112, 120, 128, 132, 144, 160, 168, 176, 192):
+    if interleaved and n in INTERLEAVED_SIZES:
         return 'interleaved'
     fs = factors(n)
     prime = len(fs) == 1
