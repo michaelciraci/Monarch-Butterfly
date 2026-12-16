@@ -1,5 +1,5 @@
 //! Good-Thomas second passes composed from two coprime butterflies.
-use super::{five, four, from_fn, nine, three, unrolled, FftRoots, Row};
+use super::{five, four, from_fn, nine, odd, three, unrolled, FftRoots, Row};
 
 // Both schedules read the same logical columns, either from transposed
 // tiles or from the caller's output buffer.
@@ -7,7 +7,11 @@ use super::{five, four, from_fn, nine, three, unrolled, FftRoots, Row};
 pub(super) fn finish<T: FftRoots<N>, const N: usize, const INVERSE: bool, const WIDTH: usize>(
     at: impl Fn(usize) -> Row<T>,
 ) -> [Row<T>; WIDTH] {
+    let seven = |values: [Row<T>; 7]| odd::<_, N, INVERSE, 7, 3>(|i| values[i]);
     match WIDTH {
+        14 => compose::<_, WIDTH, 2, 7>(at, |[a, b]| [a.add(b), a.sub(b)], seven),
+        21 => compose::<_, WIDTH, 3, 7>(at, |[a, b, c]| three::<_, INVERSE>(a, b, c), seven),
+        28 => compose::<_, WIDTH, 4, 7>(at, four::<_, INVERSE>, seven),
         15 => compose::<_, WIDTH, 3, 5>(
             at,
             |[a, b, c]| three::<_, INVERSE>(a, b, c),
@@ -50,5 +54,6 @@ fn compose<T: Copy, const WIDTH: usize, const A: usize, const B: usize>(
         #[inline(always)]
         |a| second(from_fn(|b| rows[b][a])),
     );
-    from_fn::<_, WIDTH, _>(|k| bins[k % A][k % B])
+    // Keep both residues constant even when LLVM would loop over wide outputs.
+    unrolled(|k| bins[k % A][k % B])
 }

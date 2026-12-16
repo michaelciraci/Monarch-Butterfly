@@ -26,7 +26,7 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
             16 if matches!(height, 7 | 10 | 11 | 12) => return Some(height),
             24 if height == 7 => return Some(height),
             // Prefer the established passes when both orientations fit.
-            5 | 7 | 10 if fallback.is_none() => fallback = Some(height),
+            5 | 7 | 10 | 14 | 21 | 28 if fallback.is_none() => fallback = Some(height),
             _ => {}
         }
     }
@@ -340,9 +340,12 @@ fn plan<
         11 => odd::<_, N, INVERSE, 11, 5>(at),
         12 => twelve::<_, INVERSE>(at),
         13 => odd::<_, N, INVERSE, 13, 6>(at),
+        14 => coprime::finish::<_, N, INVERSE, 14>(at),
         15 => coprime::finish::<_, N, INVERSE, 15>(at),
         18 => coprime::finish::<_, N, INVERSE, 18>(at),
         20 => coprime::finish::<_, N, INVERSE, 20>(at),
+        21 => coprime::finish::<_, N, INVERSE, 21>(at),
+        28 => coprime::finish::<_, N, INVERSE, 28>(at),
     );
     let left = columns::<_, N, INVERSE, HEIGHT, GROUPS>(input, width, 0);
     let right = columns::<_, N, INVERSE, HEIGHT, GROUPS>(input, width, width - 4);
@@ -421,7 +424,7 @@ fn compose<
     input: &[Complex<T>; N],
     finish: impl Fn(Columns<'_, T, WIDTH, GROUPS>) -> [Row<T>; WIDTH],
 ) -> [Complex<T>; N] {
-    const { assert!(WIDTH >= 4 && WIDTH <= 20) }
+    const { assert!(WIDTH >= 4 && WIDTH <= 28) }
     // With three rows and a coprime width, Good-Thomas replaces all the
     // twiddle products with permutations. Input n = WIDTH*a + 3*b mod N.
     let coprime =
@@ -501,7 +504,7 @@ fn collect<
 // whole tiles to the stack. Keep the indices visible to the optimizer.
 #[inline(always)]
 fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
-    const { assert!(K > 0 && K <= 20) }
+    const { assert!(K > 0 && K <= 28) }
     if cfg!(debug_assertions) {
         return from_fn(f);
     }
@@ -510,5 +513,6 @@ fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
         ($($i:literal),*) => { $(if K > $i { out[$i] = f($i); })* };
     }
     fill!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
+    fill!(20, 21, 22, 23, 24, 25, 26, 27);
     out
 }

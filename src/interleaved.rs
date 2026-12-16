@@ -320,12 +320,12 @@ fn public_dispatch() {
     check_pairs!(3; 4, 5, 6, 7, 9, 11, 13, 15);
     check_pairs!(5; 4, 5, 6, 11, 13, 15, 20);
     check_pairs!(6; 4, 6, 9, 11, 13);
-    check_pairs!(7; 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 18, 20, 24);
-    check_pairs!(9; 9, 13, 15, 18);
+    check_pairs!(7; 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 21, 24, 28);
+    check_pairs!(9; 9, 13, 15, 18, 21);
     check_pairs!(10; 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 20);
-    check_pairs!(11; 4, 8, 9, 11, 12, 13, 15, 16, 18);
+    check_pairs!(11; 4, 8, 9, 11, 12, 13, 14, 15, 16, 18);
     check_pairs!(12; 4, 6, 8, 9, 12, 13, 15, 16);
-    check_pairs!(13; 4, 8, 13, 15);
+    check_pairs!(13; 4, 8, 13, 14, 15);
     assert!(matches!(
         FftPlan::<6, false>::algorithm::<f32>(),
         Algorithm::Radix3PowerOfTwo

@@ -45,12 +45,26 @@ jobs:
             grep -qw fma /proc/cpuinfo
             # Compare native tuning with a fixed target on this same machine.
             targets+=(x86-64-v3)
+            if rustc -C target-cpu=native --print cfg | grep -Fx 'target_feature="avx512f"'; then
+              targets+=(native-no-avx512)
+            fi
           fi
           for cpu in "${targets[@]}"; do
             output="$root/$cpu"
             mkdir -p "$output"
-            export RUSTFLAGS="-C target-cpu=$cpu"
-            rustc -C target-cpu="$cpu" --print cfg > "$output/target-cfg.txt"
+            flags=(-C "target-cpu=$cpu")
+            if [[ "$cpu" == native-no-avx512 ]]; then
+              flags=(-C target-cpu=native -C target-feature=-avx512f)
+            fi
+            export RUSTFLAGS="${flags[*]}"
+            rustc "${flags[@]}" --print cfg > "$output/target-cfg.txt"
+            if [[ "$cpu" == native-no-avx512 ]]; then
+              grep -Fx 'target_feature="fma"' "$output/target-cfg.txt"
+              grep -Fx 'target_feature="avx2"' "$output/target-cfg.txt"
+              if grep '^target_feature="avx512' "$output/target-cfg.txt"; then
+                exit 1
+              fi
+            fi
             python3 -B crates/benches/sweep.py --twiddled --sizes 12,15,18,21,27,33,39,45 \
               --trials 8 --output "$output" | tee "$output/summary.txt"
             {

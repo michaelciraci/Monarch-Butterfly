@@ -43,8 +43,11 @@ add a commit trailer such as `FFT-Sizes: 18,27,45` or set the manual
 The **Good-Thomas layout comparison** workflow pairs the default planner
 with `planner-audit-twiddled` on the same revision. Ratios below 1 favor
 Good-Thomas. Lengths 18, 27 and 45 serve as controls. The x86 job compares
-native and x86-64-v3 builds on the same host. Each artifact includes
-`results.json`, CPU details and the timed binaries.
+native and x86-64-v3 builds on the same host. If native enables AVX-512,
+the job also runs `native-no-avx512` with native tuning and AVX-512F
+disabled. It checks that AVX2 and FMA remain enabled and no AVX-512
+features remain. Each artifact includes `results.json`, CPU details,
+effective target features and the timed binaries.
 
 The Python utilities here only orchestrate CI and report results.
 Run their tests with `python3 -B -m unittest discover -s crates/benches`.
@@ -62,12 +65,12 @@ selected orientation when more than one factorization fits.
 | 3 | 4, 5, 6, 7, 9, 11, 13, 15 | 12, 15, 18, 21, 27, 33, 39, 45 |
 | 5 | 4, 5, 6, 11, 13, 15, 20 | 20, 25, 30, 55, 65, 75, 100 |
 | 6 | 4, 6, 9, 11, 13 | 24, 36, 54, 66, 78 |
-| 7 | 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 18, 20, 24 | 28, 35, 42, 49, 56, 63, 70, 77, 84, 91, 105, 112, 126, 140, 168 |
-| 9 | 9, 13, 15, 18 | 81, 117, 135, 162 |
+| 7 | 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 21, 24, 28 | 28, 35, 42, 49, 56, 63, 70, 77, 84, 91, 98, 105, 112, 126, 140, 147, 168, 196 |
+| 9 | 9, 13, 15, 18, 21 | 81, 117, 135, 162, 189 |
 | 10 | 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 20 | 40, 50, 60, 80, 90, 110, 120, 130, 150, 160, 200 |
-| 11 | 4, 8, 9, 11, 12, 13, 15, 16, 18 | 44, 88, 99, 121, 132, 143, 165, 176, 198 |
+| 11 | 4, 8, 9, 11, 12, 13, 14, 15, 16, 18 | 44, 88, 99, 121, 132, 143, 154, 165, 176, 198 |
 | 12 | 4, 6, 8, 9, 12, 13, 15, 16 | 48, 72, 96, 108, 144, 156, 180, 192 |
-| 13 | 4, 8, 13, 15 | 52, 104, 169, 195 |
+| 13 | 4, 8, 13, 14, 15 | 52, 104, 169, 182, 195 |
 
 The first pass determines the number of four-bin groups at compile time.
 For example, a 13-point pass fills three groups and one lane of a fourth.
@@ -81,8 +84,9 @@ right edge. For example, width 11 reads columns 0–3, 4–7 and 7–10,
 using column seven only once. Width nine and the wide output permutations
 at 16 and 24 use dedicated schedules.
 
-The 15-, 18- and 20-point second passes share a Good-Thomas permutation.
-They reuse smaller butterflies in 3×5, 2×9 and 4×5 combinations, respectively.
+Six second passes share a Good-Thomas permutation. Widths 14, 21 and 28
+combine the 7-point butterfly with a 2-, 3- or 4-point butterfly.
+Widths 15, 18 and 20 use 3×5, 2×9 and 4×5, respectively.
 The permutation handles the ordering between the two factors without
 additional twiddle multiplications.
 
