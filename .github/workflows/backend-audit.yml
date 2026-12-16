@@ -37,8 +37,12 @@ jobs:
         host:
           - {name: x86, runner: ubuntu-24.04}
           - {name: linux-arm, runner: ubuntu-24.04-arm}
-          - {name: apple, runner: macos-15}
         sizes: ['1-50', '51-100', '101-150', '151-200']
+        # Request one scarce Apple Silicon runner. sweep.py still builds
+        # at most 20 lengths at a time and scores every length on this host.
+        include:
+          - host: {name: apple, runner: macos-15}
+            sizes: '1-200'
     env:
       CARGO_BUILD_JOBS: '1'
       RUSTFLAGS: '-C target-cpu=native'

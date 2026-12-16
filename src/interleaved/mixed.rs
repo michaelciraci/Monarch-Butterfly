@@ -1,7 +1,5 @@
 //! Mixed-radix column transforms on four interleaved complex samples.
-use super::{
-    eight, four, scalar_twiddle, sixteen, tile, Complex, FftRoots, FftScalar, Row, SimdBackend,
-};
+use super::{eight, four, scalar_twiddle, sixteen, Complex, FftRoots, FftScalar, Row, SimdBackend};
 use core::array::from_fn;
 
 mod coprime;
@@ -256,12 +254,10 @@ fn columns<
         #[inline(always)]
         |group| {
             let base = 4 * group;
-            if base + 4 <= HEIGHT {
-                return tile::<_, N, INVERSE>(from_fn(|i| bins[base + i]), base, start);
-            }
-            // Repeat a live bin in the final partial tile. Each lane is
-            // independent and the output permutation drops the padding.
-            let rows = from_fn(|lane| {
+            // Keep the twiddle indices constant. On AVX, from_fn can
+            // outline this loop and spill the whole tile. Padding repeats
+            // the last live bin and is discarded at the final store.
+            let rows = unrolled(|lane| {
                 let i = (base + lane).min(HEIGHT - 1);
                 bins[i].twiddle::<N, INVERSE>(i, start).0
             });

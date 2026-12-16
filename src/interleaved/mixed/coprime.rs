@@ -41,9 +41,10 @@ fn compose<T: Copy, const WIDTH: usize, const A: usize, const B: usize>(
         assert!(a == 1);
     }
     // n = B*a + A*b (mod WIDTH). Each bin k uses (k mod A, k mod B).
+    // Keep the input permutation inline with the first butterfly.
     let rows: [_; B] = unrolled(
         #[inline(always)]
-        |b| first(from_fn(|a| at((B * a + A * b) % WIDTH))),
+        |b| first(unrolled(|a| at((B * a + A * b) % WIDTH))),
     );
     let bins: [_; A] = unrolled(
         #[inline(always)]
