@@ -66,7 +66,8 @@ class RegressionReport(unittest.TestCase):
                     source, features = builds[name]
                     self.assertEqual(source, sweep.ROOT)
                     if layout:
-                        self.assertEqual(builds[control], (source, features + ['planner-audit-twiddled']))
+                        self.assertEqual(features[-1], 'planner-audit-coprime')
+                        self.assertEqual(builds[control], (source, features[:-1] + ['planner-audit-twiddled']))
                         self.assertTrue((path / 'bin' / control).exists())
                     else:
                         self.assertEqual(builds[control], ((path / 'old').resolve(), features))

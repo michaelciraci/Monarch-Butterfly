@@ -427,8 +427,14 @@ fn compose<
     const { assert!(WIDTH >= 4 && WIDTH <= 28) }
     // With three rows and a coprime width, Good-Thomas replaces all the
     // twiddle products with permutations. Input n = WIDTH*a + 3*b mod N.
-    let coprime =
-        !cfg!(feature = "planner-audit-twiddled") && N == 3 * WIDTH && !WIDTH.is_multiple_of(3);
+    // With the AVX backend and AVX-512 enabled, LLVM turns the strided
+    // input permutation into expensive masked loads. Keep contiguous
+    // columns on that target. The layout audit measures both schedules.
+    let masked_loads = cfg!(all(feature = "simd-audit-avx", target_feature = "avx512f"));
+    let coprime = HEIGHT == 3
+        && !WIDTH.is_multiple_of(3)
+        && !cfg!(feature = "planner-audit-twiddled")
+        && (!masked_loads || cfg!(feature = "planner-audit-coprime"));
     let tiles: [_; TILES] = unrolled(
         #[inline(always)]
         |i| {

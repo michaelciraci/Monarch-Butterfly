@@ -115,6 +115,7 @@ def main():
     if args.baseline:
         meta['regression'] = comparison_metadata(ROOT, args.baseline.resolve())
     else:
+        meta['candidate_feature'] = 'planner-audit-coprime'
         meta['control_feature'] = 'planner-audit-twiddled'
 
     args.output.mkdir(parents=True, exist_ok=True)
@@ -127,7 +128,7 @@ def main():
         builds = {}
         for name, feature in variants.items():
             features = feature.split(',') if feature else []
-            builds[name] = new, features
+            builds[name] = new, features + ([meta['candidate_feature']] if args.twiddled else [])
             if args.twiddled:
                 builds['twiddled_' + name] = new, features + [meta['control_feature']]
             elif name in IMPLEMENTATIONS:
@@ -144,7 +145,7 @@ def main():
     document = {'metadata': meta, 'reusable': current, key: control}
     rows = list(focused_comparison(document, key))
     (args.output / 'results.json').write_text(json.dumps(document, indent=2) + '\n')
-    label = 'default/twiddled' if args.twiddled else 'current/previous'
+    label = 'coprime/twiddled' if args.twiddled else 'current/previous'
     print(f'backend size precision direction {label} RustFFT_drift Monarch/RustFFT trials>5%slower')
     for (name, n, precision, direction), ratios, slower in rows:
         print(f'{name} {n:4d} {precision:9s} {direction:9s}', *(f'{x:15.3f}' for x in ratios),

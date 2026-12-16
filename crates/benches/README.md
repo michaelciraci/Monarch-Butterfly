@@ -40,7 +40,7 @@ The report infers planner family changes. To identify kernel changes too,
 add a commit trailer such as `FFT-Sizes: 18,27,45` or set the manual
 `affected_sizes` input. All sizes remain in the report.
 
-The **Good-Thomas layout comparison** workflow pairs the default planner
+The **Good-Thomas layout comparison** workflow pairs `planner-audit-coprime`
 with `planner-audit-twiddled` on the same revision. Ratios below 1 favor
 Good-Thomas. Lengths 18, 27 and 45 serve as controls. The x86 job compares
 native and x86-64-v3 builds on the same host. If native enables AVX-512,
@@ -91,7 +91,11 @@ The permutation handles the ordering between the two factors without
 additional twiddle multiplications.
 
 When the first pass has three rows and the width is coprime to three,
-the planner uses the same Good-Thomas layout at 12, 15, 21, 33 and 39.
+the planner normally uses Good-Thomas at 12, 15, 21, 33 and 39.
+The AVX and AVX+FMA backends use contiguous columns and twiddles
+when the compiler target enables AVX-512F. On the Xeon 6975P-C,
+LLVM generated costly masked loads for the strided permutation.
+The SSE2 and NEON backends keep Good-Thomas.
 Permuting the input and output avoids twiddle multiplication between
 passes. The fourth lane after transposition holds a duplicate that the
 final stores skip.
