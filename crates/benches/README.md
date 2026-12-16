@@ -18,8 +18,9 @@ Silicon, Linux ARM and Linux x86. Open the job summary for results or
 download the `backend-scorecard` artifact.
 
 Linux splits the sweep into four jobs per architecture. Apple Silicon
-runs all 200 lengths in one job to reduce macOS runner requests. Each
-build still covers at most 20 lengths. The report requires all 800 cases
+runs all 200 lengths in one job to reduce macOS runner requests. To limit
+compiler memory, paired builds cover up to 10 lengths on macOS and 20
+on Linux. The report requires all 800 cases
 on every backend, including Apple Silicon.
 
 | File | Contents |

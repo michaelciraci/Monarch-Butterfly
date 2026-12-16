@@ -30,7 +30,7 @@ jobs:
   audit:
     name: ${{ matrix.host.name }} sizes ${{ matrix.sizes }}
     runs-on: ${{ matrix.host.runner }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.host.name == 'apple' && 150 || 90 }}
     strategy:
       fail-fast: false
       matrix:

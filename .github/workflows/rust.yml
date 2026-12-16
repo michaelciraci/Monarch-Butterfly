@@ -21,6 +21,10 @@ jobs:
     - name: Check formatting
       run: cargo fmt --check
     - name: Run tests
+      env:
+        CARGO_BUILD_JOBS: "1"
+        CARGO_INCREMENTAL: "0"
+        CARGO_PROFILE_TEST_DEBUG: "0"
       run: cargo test
     - name: Check all 200 lengths in small builds
       run: ./scripts/all-sizes.sh test

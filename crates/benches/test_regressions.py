@@ -34,6 +34,20 @@ def shard(system='macOS', cpu='arm64'):
 
 
 class RegressionReport(unittest.TestCase):
+    def test_scorecard_batches_cover_all_requested_sizes(self):
+        for system, lengths in [('darwin', [10, 10, 3]), ('linux', [20, 3])]:
+            with self.subTest(system=system), TemporaryDirectory() as tmp:
+                args = ['sweep.py', '--sizes', '1-23', '--baseline', tmp, '--output', tmp]
+                with patch('sys.argv', args), patch('sys.platform', system), \
+                        patch.object(sweep, 'run_group') as run, \
+                        patch.multiple(sweep, prepare=lambda src, dst: src,
+                                       comparison_metadata=lambda *a: {}, command=lambda *a, **kw: '',
+                                       focused_comparison=lambda *a: []), redirect_stdout(io.StringIO()):
+                    sweep.main()
+                batches = [call.args[2] for call in run.call_args_list]
+                self.assertEqual(list(map(len, batches)), lengths)
+                self.assertEqual([n for batch in batches for n in batch], list(range(1, 24)))
+
     def test_paired_builds(self):
         for layout in (False, True):
             with self.subTest(layout=layout), TemporaryDirectory() as tmp:

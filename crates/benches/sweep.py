@@ -133,8 +133,14 @@ def main():
                 builds['twiddled_' + name] = new, features + [meta['control_feature']]
             elif name in IMPLEMENTATIONS:
                 builds['previous_' + name] = old, features
-        for start in range(0, len(sizes), 20):
-            run_group(work, builds, sizes[start:start + 20], args.trials, current, control)
+        # Limit peak compiler memory on the macOS runner. Keep paired
+        # revisions in identical batches and layout experiments in one build.
+        batch_size = 10 if args.baseline and sys.platform == 'darwin' else 20
+        meta['batch_size'] = batch_size
+        for start in range(0, len(sizes), batch_size):
+            batch = sizes[start:start + batch_size]
+            print(f'Building lengths {batch}', file=sys.stderr, flush=True)
+            run_group(work, builds, batch, args.trials, current, control)
         if args.twiddled:
             binaries = args.output / 'bin'
             binaries.mkdir(exist_ok=True)
