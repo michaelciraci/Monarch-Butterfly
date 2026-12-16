@@ -1109,38 +1109,6 @@ impl<const N: usize, const INVERSE: bool> Bluestein<N, INVERSE> {
     }
 }
 
-// Bluestein remains available for future planner work even though the shared
-// policy does not currently select it within the supported range.
-#[cfg(test)]
-mod bluestein_regression {
-    use super::{Bluestein, Split};
-
-    macro_rules! round_trip {
-        ($test:ident, $scalar:ty, $tolerance:expr) => {
-            #[test]
-            fn $test() {
-                const N: usize = 103;
-                let mut input = Split {
-                    re: [0.0 as $scalar; N],
-                    im: [0.0 as $scalar; N],
-                };
-                for i in 0..N {
-                    input.re[i] = (i % 13) as $scalar / 13.0;
-                    input.im[i] = (i % 7) as $scalar / 7.0;
-                }
-                let recovered = Bluestein::<N, true>::split(Bluestein::<N, false>::split(input));
-                for i in 0..N {
-                    assert!((recovered.re[i] / N as $scalar - input.re[i]).abs() < $tolerance);
-                    assert!((recovered.im[i] / N as $scalar - input.im[i]).abs() < $tolerance);
-                }
-            }
-        };
-    }
-
-    round_trip!(f32_round_trip, f32, 1e-4);
-    round_trip!(f64_round_trip, f64, 1e-10);
-}
-
 // Cooley-Tukey plan: factorization parameters and twiddles are compile-time
 // data; the associated kernels operate directly from that plan.
 #[derive(Copy, Clone)]
@@ -1312,79 +1280,6 @@ const fn supports_rader(n: usize) -> bool {
         inner /= factor;
     }
     true
-}
-
-#[cfg(test)]
-mod rader_planner_tests {
-    use super::{supports_rader, Algorithm, FftPlan};
-
-    #[test]
-    fn selects_smooth_prime_lengths_only() {
-        for n in [
-            17, 19, 23, 29, 31, 37, 41, 43, 61, 67, 71, 73, 89, 97, 101, 109, 113, 127, 151, 163,
-            181, 193, 197, 199,
-        ] {
-            assert!(supports_rader(n), "size {n}");
-        }
-        for n in [1, 16, 21, 103, 107, 157] {
-            assert!(!supports_rader(n), "size {n}");
-        }
-        macro_rules! check_large_prime {
-            ($n:literal) => {
-                assert!(
-                    matches!(FftPlan::<$n, false>::algorithm::<f64>(), Algorithm::Rader),
-                    "f64 size {}",
-                    $n
-                );
-                assert!(
-                    !matches!(FftPlan::<$n, true>::algorithm::<f32>(), Algorithm::Rader),
-                    "f32 size {}",
-                    $n
-                );
-            };
-        }
-        check_large_prime!(163);
-        check_large_prime!(181);
-        check_large_prime!(193);
-        check_large_prime!(197);
-        check_large_prime!(199);
-
-        assert!(!matches!(
-            FftPlan::<109, false>::algorithm::<f64>(),
-            Algorithm::Rader
-        ));
-        assert!(matches!(
-            FftPlan::<103, false>::algorithm::<f32>(),
-            Algorithm::OddButterfly
-        ));
-    }
-}
-
-#[cfg(test)]
-mod planner_tests {
-    #[cfg(feature = "planner-audit-split")]
-    #[test]
-    fn split_control_preserves_alternative_plans() {
-        use super::{Algorithm, FftPlan};
-        for plan in [
-            FftPlan::<24, false>::algorithm::<f32>(),
-            FftPlan::<48, true>::algorithm::<f64>(),
-        ] {
-            assert!(matches!(plan, Algorithm::Radix3PowerOfTwo));
-        }
-        for plan in [
-            FftPlan::<96, false>::algorithm::<f32>(),
-            FftPlan::<192, true>::algorithm::<f64>(),
-        ] {
-            assert!(matches!(plan, Algorithm::Composite));
-        }
-    }
-
-    #[test]
-    fn default_factor_order_is_unchanged() {
-        let plan = super::CooleyTukey::<192, false>::FACTORIZATION;
-        assert_eq!(&plan.factors[..plan.len], &[2, 2, 2, 2, 2, 2, 3]);
-    }
 }
 
 #[derive(Copy, Clone)]
@@ -4170,4 +4065,109 @@ const fn smallest_factor(n: usize) -> usize {
 
 const fn is_prime(n: usize) -> bool {
     n >= 2 && smallest_factor(n) == n
+}
+
+// Bluestein remains available for future planner work even though the shared
+// policy does not currently select it within the supported range.
+#[cfg(test)]
+mod bluestein_regression {
+    use super::{Bluestein, Split};
+
+    macro_rules! round_trip {
+        ($test:ident, $scalar:ty, $tolerance:expr) => {
+            #[test]
+            fn $test() {
+                const N: usize = 103;
+                let mut input = Split {
+                    re: [0.0 as $scalar; N],
+                    im: [0.0 as $scalar; N],
+                };
+                for i in 0..N {
+                    input.re[i] = (i % 13) as $scalar / 13.0;
+                    input.im[i] = (i % 7) as $scalar / 7.0;
+                }
+                let recovered = Bluestein::<N, true>::split(Bluestein::<N, false>::split(input));
+                for i in 0..N {
+                    assert!((recovered.re[i] / N as $scalar - input.re[i]).abs() < $tolerance);
+                    assert!((recovered.im[i] / N as $scalar - input.im[i]).abs() < $tolerance);
+                }
+            }
+        };
+    }
+
+    round_trip!(f32_round_trip, f32, 1e-4);
+    round_trip!(f64_round_trip, f64, 1e-10);
+}
+
+#[cfg(test)]
+mod rader_planner_tests {
+    use super::{supports_rader, Algorithm, FftPlan};
+
+    #[test]
+    fn selects_smooth_prime_lengths_only() {
+        for n in [
+            17, 19, 23, 29, 31, 37, 41, 43, 61, 67, 71, 73, 89, 97, 101, 109, 113, 127, 151, 163,
+            181, 193, 197, 199,
+        ] {
+            assert!(supports_rader(n), "size {n}");
+        }
+        for n in [1, 16, 21, 103, 107, 157] {
+            assert!(!supports_rader(n), "size {n}");
+        }
+        macro_rules! check_large_prime {
+            ($n:literal) => {
+                assert!(
+                    matches!(FftPlan::<$n, false>::algorithm::<f64>(), Algorithm::Rader),
+                    "f64 size {}",
+                    $n
+                );
+                assert!(
+                    !matches!(FftPlan::<$n, true>::algorithm::<f32>(), Algorithm::Rader),
+                    "f32 size {}",
+                    $n
+                );
+            };
+        }
+        check_large_prime!(163);
+        check_large_prime!(181);
+        check_large_prime!(193);
+        check_large_prime!(197);
+        check_large_prime!(199);
+
+        assert!(!matches!(
+            FftPlan::<109, false>::algorithm::<f64>(),
+            Algorithm::Rader
+        ));
+        assert!(matches!(
+            FftPlan::<103, false>::algorithm::<f32>(),
+            Algorithm::OddButterfly
+        ));
+    }
+}
+
+#[cfg(test)]
+mod planner_tests {
+    #[cfg(feature = "planner-audit-split")]
+    #[test]
+    fn split_control_preserves_alternative_plans() {
+        use super::{Algorithm, FftPlan};
+        for plan in [
+            FftPlan::<24, false>::algorithm::<f32>(),
+            FftPlan::<48, true>::algorithm::<f64>(),
+        ] {
+            assert!(matches!(plan, Algorithm::Radix3PowerOfTwo));
+        }
+        for plan in [
+            FftPlan::<96, false>::algorithm::<f32>(),
+            FftPlan::<192, true>::algorithm::<f64>(),
+        ] {
+            assert!(matches!(plan, Algorithm::Composite));
+        }
+    }
+
+    #[test]
+    fn default_factor_order_is_unchanged() {
+        let plan = super::CooleyTukey::<192, false>::FACTORIZATION;
+        assert_eq!(&plan.factors[..plan.len], &[2, 2, 2, 2, 2, 2, 3]);
+    }
 }
