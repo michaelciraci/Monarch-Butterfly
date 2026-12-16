@@ -7,10 +7,9 @@ import math
 from pathlib import Path
 from statistics import median
 
-from analyze_families import analyze
 
 
-# Keep the two scorecards and the revision comparison on the same backends.
+# Keep the scorecard and the revision comparison on the same backends.
 PRIMARY = {
     'apple': {'candidate': 'NEON — Apple Silicon'},
     'linux-arm': {'candidate': 'NEON — Linux ARM'},
@@ -22,11 +21,6 @@ PRIMARY_ROWS = tuple((label, host, METRICS.get(name, name))
 BACKENDS = PRIMARY_ROWS + (
     ('SSE2 (split control)', 'x86', 'split_base'),
     ('AVX+FMA (split control)', 'x86', 'split_fma'),
-)
-# Before promotion, the extra x86 rows measured the opt-in interleaved planner.
-LEGACY_BACKENDS = PRIMARY_ROWS + (
-    ('SSE2 + interleaved', 'x86', 'interleaved_base'),
-    ('AVX+FMA + interleaved', 'x86', 'interleaved'),
 )
 CASES = {(n, precision, direction) for n in range(1, 201)
          for precision in ('f32', 'f64') for direction in ('forward', 'inverse')}
@@ -79,7 +73,7 @@ def runner(meta):
     return platform
 
 
-def collect(directory, revision, reusable=False):
+def collect(directory, revision):
     scores = {}
     for path in sorted(directory.glob('*/results.json')):
         document = json.loads(path.read_text())
@@ -87,13 +81,10 @@ def collect(directory, revision, reusable=False):
         if meta['revision'] != revision or meta['dirty_checkout']:
             raise ValueError(f'{path}: expected a clean build of {revision}')
         platform = runner(meta)
-        rows = reusable_rows(document) if reusable else analyze(path)
-        backends = LEGACY_BACKENDS if 'interleaved_base' in meta['variants'] else BACKENDS
+        rows = reusable_rows(document)
         if not scores:
-            scores = {label: {} for label, _, _ in backends}
-        elif scores.keys() != {label for label, _, _ in backends}:
-            raise ValueError(f'{path}: inconsistent planner variants across shards')
-        for label, host, metric in backends:
+            scores = {label: {} for label, _, _ in BACKENDS}
+        for label, host, metric in BACKENDS:
             if platform != host:
                 continue
             for row in rows:
@@ -112,9 +103,8 @@ def collect(directory, revision, reusable=False):
     return scores
 
 
-def report(scores, revision, output, reusable=False):
-    title = 'Reusable buffers' if reusable else 'Historical by-value workload'
-    print(f'## {title} — Monarch vs RustFFT at `{revision[:7]}`\n')
+def report(scores, revision, output):
+    print(f'## Reusable buffers — Monarch vs RustFFT at `{revision[:7]}`\n')
     print('| Backend | Monarch wins | RustFFT wins | Ties | Monarch win rate |')
     print('|---|---:|---:|---:|---:|')
     with output.open('w', newline='') as file:
@@ -132,12 +122,8 @@ def report(scores, revision, output, reusable=False):
     if 'SSE2 (split control)' in scores:
         print('The first five rows use the current planner. The two split controls disable '
               'interleaved kernels on the same x86 backends.')
-    if reusable:
-        print('Both libraries reuse the same aligned input and output buffers. '
-              'RustFFT uses automatic planning and `process_immutable_with_scratch`.\n')
-    else:
-        print('The Monarch benchmark consumes arrays by value. RustFFT uses automatic planning '
-              'and a timed input copy before the in-place FFT.\n')
+    print('Both libraries reuse the same aligned input and output buffers. '
+          'RustFFT uses automatic planning and `process_immutable_with_scratch`.\n')
 
 
 if __name__ == '__main__':
@@ -145,11 +131,10 @@ if __name__ == '__main__':
     parser.add_argument('directory', type=Path, help='downloaded artifacts with one directory per shard')
     parser.add_argument('--revision', required=True, help='full commit SHA expected in every shard')
     parser.add_argument('--csv', type=Path, required=True)
-    parser.add_argument('--reusable', action='store_true', help='score the paired reusable-buffer trials')
     parser.add_argument('--cases-csv', type=Path, help='also save per-case median time ratios')
     args = parser.parse_args()
-    scores = collect(args.directory, args.revision, args.reusable)
-    report(scores, args.revision, args.csv, args.reusable)
+    scores = collect(args.directory, args.revision)
+    report(scores, args.revision, args.csv)
     if args.cases_csv:
         with args.cases_csv.open('w', newline='') as file:
             writer = csv.writer(file)

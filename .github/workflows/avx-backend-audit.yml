@@ -1,27 +1,16 @@
-name: AVX backend experiment
+name: Good-Thomas layout comparison
 
 on:
   workflow_dispatch:
-    inputs:
-      full_sweep:
-        description: 'Run sizes 1–200 and include AVX without FMA'
-        type: boolean
-        default: false
   push:
     branches: [convert-proc-macro-to-const-generics]
     paths:
       - '.github/workflows/avx-backend-audit.yml'
       - 'src/**'
       - 'Cargo.toml'
-      - 'crates/benches/planner_audit.py'
-      - 'crates/benches/analyze_families.py'
-      - 'crates/benches/stability.py'
-      - 'crates/benches/src/stability.rs'
-      - 'crates/benches/src/buffers.rs'
-      - 'crates/benches/src/scan_support.rs'
-      - 'crates/benches/src/scan_api.rs'
-      - 'crates/benches/src/legacy_scan_api.rs'
-      - 'crates/benches/paired_scan.py'
+      - 'benches/**'
+      - 'crates/benches/sweep.py'
+      - 'crates/benches/Cargo.*'
 
 permissions:
   contents: read
@@ -50,12 +39,10 @@ jobs:
           root="$RUNNER_TEMP/three-row"
           mkdir -p "$root"
           lscpu | tee "$root/cpu.txt"
-          options=()
           targets=(native)
           if [[ "$HOST_ARCH" == x86 ]]; then
             grep -qw avx /proc/cpuinfo
             grep -qw fma /proc/cpuinfo
-            options+=(--variant avx_backend --variant avx_fma)
             # Compare native tuning with a fixed target on this same machine.
             targets+=(x86-64-v3)
           fi
@@ -64,10 +51,8 @@ jobs:
             mkdir -p "$output"
             export RUSTFLAGS="-C target-cpu=$cpu"
             rustc -C target-cpu="$cpu" --print cfg > "$output/target-cfg.txt"
-            python3 -B crates/benches/planner_audit.py --source . --single-binary --reusable \
-              --twiddled-control --sizes 12,15,18,21,27,33,39,45 "${options[@]}" \
-              --trials 8 --rounds 3 --budget-ms 6 --save-binaries "$output/bin" \
-              --output "$output/results.json" | tee "$output/summary.txt"
+            python3 -B crates/benches/sweep.py --twiddled --sizes 12,15,18,21,27,33,39,45 \
+              --trials 8 --output "$output" | tee "$output/summary.txt"
             {
               echo "### Three-row layouts on $cpu"
               grep 'Model name:' "$root/cpu.txt" || true
@@ -83,150 +68,4 @@ jobs:
           name: three-row-${{ matrix.host }}
           path: ${{ runner.temp }}/three-row/
           if-no-files-found: error
-          retention-days: 7
-
-  columns:
-    name: Mixed-radix regression check (${{ matrix.backend }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {backend: SSE2, runner: ubuntu-24.04}
-          - {backend: NEON, runner: ubuntu-24.04-arm}
-    env:
-      CARGO_BUILD_JOBS: '1'
-      RUSTFLAGS: '-C target-cpu=native'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Compare reusable buffers with the pre-push revision
-        shell: bash
-        env:
-          BASELINE: ${{ !github.event.created && github.event.before || 'HEAD^1' }}
-          BACKEND: ${{ matrix.backend }}
-        run: |
-          set -o pipefail
-          git cat-file -e "$BASELINE^{commit}" || git fetch --no-tags origin "$BASELINE"
-          git worktree add --detach "$RUNNER_TEMP/previous" "$BASELINE"
-          echo "Comparing $(git -C "$RUNNER_TEMP/previous" rev-parse HEAD) → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          rustup update stable --no-self-update
-          rustup default stable
-          output="$RUNNER_TEMP/columns"
-          mkdir -p "$output"
-          compare_layout() {
-            local name="$1" sizes="$2"
-            python3 crates/benches/planner_audit.py --source . --single-binary --reusable \
-              --regression-baseline "$RUNNER_TEMP/previous" --sizes "$sizes" --variant split_base \
-              --trials 7 --rounds 3 --budget-ms 8 --output "$output/$name.json" \
-              | tee "$output/$name.txt"
-            {
-              echo "### $BACKEND paired time ratios for $sizes"
-              echo '```'
-              sed '/Historical by-value workload/,$d' "$output/$name.txt"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          }
-          compare_layout results 162,165,176,180,198,200
-          # Rebuild with neighboring sizes to check f32 sensitivity to binary layout.
-          if [[ "$BACKEND" == SSE2 ]]; then
-            compare_layout expanded 160,162,165,168,176,180,192,198,200
-          fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: columns-${{ matrix.backend }}
-          path: ${{ runner.temp }}/columns/
-          if-no-files-found: error
-          retention-days: 7
-
-  compare:
-    name: x86 sizes ${{ matrix.sizes }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        sizes: ${{ fromJSON(inputs.full_sweep && '["1-50","51-100","101-150","151-200"]' || '["focused"]') }}
-    env:
-      CARGO_BUILD_JOBS: '1'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      RUSTFLAGS: '-C target-cpu=native'
-      AUDIT_SIZES: ${{ matrix.sizes }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Check out the pre-push revision for AVX+FMA
-        shell: bash
-        env:
-          BASELINE: ${{ !github.event.created && github.event.before || '' }}
-        run: |
-          if [[ -z "$BASELINE" ]]; then
-            # Manual runs and new branches have no previous tip.
-            BASELINE="$(git log -1 --first-parent --format=%H -- src Cargo.toml)^"
-          fi
-          git cat-file -e "$BASELINE^{commit}" || git fetch --no-tags origin "$BASELINE"
-          git worktree add --detach "$RUNNER_TEMP/previous" "$BASELINE"
-          echo "Previous AVX+FMA $(git -C "$RUNNER_TEMP/previous" rev-parse HEAD) → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - name: Select stable Rust
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
-      - name: Check source checkout and AVX support
-        shell: bash
-        run: |
-          test -z "$(git status --porcelain)"
-          grep -qw avx /proc/cpuinfo
-          grep -qw fma /proc/cpuinfo
-          rustc -C target-cpu=native --print cfg | grep -Fx 'target_feature="avx"'
-          rustc -C target-cpu=native --print cfg | grep -Fx 'target_feature="fma"'
-      - name: Check SIMD operations and FFTs against RustFFT
-        run: |
-          cargo generate-lockfile
-          cargo test --locked --features simd-audit-fma --lib avx_audit_tests::
-          cargo test --locked --features simd-audit-fma --test avx_backend
-          cargo test --locked --features planner-audit-batched,simd-audit-fma --test batched
-          cargo test --locked --lib --test batched
-          cargo test --locked --features simd-audit-fma --lib --test batched
-      - name: Compare plans, vector backends and buffer handling on the same runner
-        shell: bash
-        run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/avx-backend-audit"
-          rustc -C target-cpu=native --print cfg > "$RUNNER_TEMP/avx-backend-audit/target-cfg.txt"
-          if [[ "$AUDIT_SIZES" == focused ]]; then
-            options=(--single-binary --stability --variant batched --variant batched_avx_fma
-                     --trials 7 --budget-ms 8)
-          else
-            options=(--variant avx_backend --trials 3 --budget-ms 3)
-          fi
-          python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
-            --avx-fma-baseline "$RUNNER_TEMP/previous" --variant avx_fma --variant split_base --variant split_fma --rounds 3 "${options[@]}" \
-            --output "$RUNNER_TEMP/avx-backend-audit/results.json" \
-            | tee "$RUNNER_TEMP/avx-backend-audit/summary.txt"
-          python3 crates/benches/analyze_families.py "$RUNNER_TEMP/avx-backend-audit/results.json" \
-            --csv "$RUNNER_TEMP/avx-backend-audit/families.csv" \
-            | tee "$RUNNER_TEMP/avx-backend-audit/families.txt"
-          {
-            if [[ -f "$RUNNER_TEMP/avx-backend-audit/stability.txt" ]]; then
-              echo '### Matched buffers and timing stability'
-              echo '```'
-              cat "$RUNNER_TEMP/avx-backend-audit/stability.txt"
-              echo '```'
-            fi
-            echo '### Historical comparison using Monarch by value and RustFFT in place'
-            echo '```'
-            cat "$RUNNER_TEMP/avx-backend-audit/families.txt"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload measurements
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: avx-backend-${{ matrix.sizes }}
-          path: ${{ runner.temp }}/avx-backend-audit/
-          if-no-files-found: warn
           retention-days: 7

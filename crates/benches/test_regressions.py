@@ -2,12 +2,12 @@ import csv
 import io
 import json
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import planner_audit
+import sweep
 import regressions
 
 
@@ -34,55 +34,52 @@ def shard(system='macOS', cpu='arm64'):
 
 
 class RegressionReport(unittest.TestCase):
-    def test_twiddled_control_is_paired_in_the_same_checkout(self):
-        builds, order = {}, []
+    def test_paired_builds(self):
+        for layout in (False, True):
+            with self.subTest(layout=layout), TemporaryDirectory() as tmp:
+                builds, order = {}, []
 
-        def prepare(harness, source, destination, env, shards, features, **kwargs):
-            builds[destination.name] = (source, features)
-            destination.mkdir()
-            (destination / shards[0]).write_text(features)
-            return destination
+                def build(harness, target, output, sizes, features):
+                    builds[output.name] = harness, features
+                    output.touch()
 
-        def measure(binary, sizes, *args, reusable_trial=None):
-            name = binary.parent.name
-            self.assertIsNotNone(reusable_trial)
-            order.append((reusable_trial, name))
-            times = (20, 10) if name.startswith('twiddled_') else (15, 10)
-            return {(n, p, d): times for n in sizes for p in ('f32', 'f64')
-                    for d in ('forward', 'inverse')}
+                def measure(binary, name, trial):
+                    order.append((trial, binary.name))
+                    for n in [21, 27]:
+                        for p in ('f32', 'f64'):
+                            for d in ('forward', 'inverse'):
+                                yield dict(size=n, precision=p, direction=d, trial=trial + 1,
+                                           implementation=name, monarch_ns=15, rustfft_ns=10)
 
-        with TemporaryDirectory() as tmp:
-            output = Path(tmp) / 'layouts.json'
-            argv = ['planner_audit.py', '--source', tmp, '--sizes', '21,27', '--trials', '2',
-                    '--single-binary', '--reusable', '--twiddled-control', '--output', str(output),
-                    '--save-binaries', str(Path(tmp) / 'bin'),
-                    '--variant', 'avx_backend', '--variant', 'avx_fma']
-            with patch('sys.argv', argv), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
-                    patch.multiple(planner_audit, prepare=prepare, measure=measure, command=lambda *a, **kw: ''):
-                planner_audit.main()
-            doc = json.loads(output.read_text())
-            for name, (_, features) in builds.items():
-                self.assertEqual((Path(tmp) / 'bin' / name).read_text(), features)
-        self.assertNotIn('regression', doc['metadata'])
-        self.assertNotIn('previous_reusable', doc)
-        self.assertEqual(len(builds), 6)
-        for name in ('candidate', 'avx_backend', 'avx_fma'):
-            control = 'twiddled_' + name
-            source, features = builds[name]
-            self.assertEqual(builds[control][0], source)
-            self.assertEqual(set(builds[control][1].split(',')),
-                             set(features.split(',')) | {'monarch-butterfly/planner-audit-twiddled'})
-            self.assertEqual(order.index((0, control)), order.index((0, name)) + 1)
-            self.assertEqual(order.index((1, name)), order.index((1, control)) + 1)
-        cases = list(planner_audit.focused_comparison(doc, 'twiddled_reusable'))
-        self.assertEqual(len(cases), 24)
-        self.assertTrue(all(ratios == (0.75, 1, 1.5) for _, ratios, _ in cases))
+                path = Path(tmp)
+                args = ['sweep.py', '--sizes', '21,27', '--trials', '2', '--output', tmp]
+                args += ['--twiddled'] if layout else ['--baseline', str(path / 'old')]
+                with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                        patch.multiple(sweep, prepare=lambda src, dst: src, build=build, measure=measure,
+                                       comparison_metadata=lambda *a: {}, command=lambda *a, **kw: ''), \
+                        redirect_stdout(io.StringIO()):
+                    sweep.main()
+                doc = json.loads((path / 'results.json').read_text())
+                self.assertEqual(len(builds), 6 if layout else 8)
+                for name in ('candidate', 'avx_backend', 'avx_fma'):
+                    control = ('twiddled_' if layout else 'previous_') + name
+                    source, features = builds[name]
+                    self.assertEqual(source, sweep.ROOT)
+                    if layout:
+                        self.assertEqual(builds[control], (source, features + ['planner-audit-twiddled']))
+                        self.assertTrue((path / 'bin' / control).exists())
+                    else:
+                        self.assertEqual(builds[control], ((path / 'old').resolve(), features))
+                    self.assertEqual(order.index((0, control)), order.index((0, name)) + 1)
+                    self.assertEqual(order.index((1, name)), order.index((1, control)) + 1)
+                key = 'twiddled_reusable' if layout else 'previous_reusable'
+                self.assertEqual(len(list(sweep.focused_comparison(doc, key))), 24)
 
     def test_focused_comparison_pairs_both_libraries_by_trial(self):
         doc = shard()
         for row, ns, reference in zip(doc['reusable'], (105, 100, 240), (10, 60, 40)):
             row.update(monarch_ns=ns, rustfft_ns=reference)
-        rows = {case: (ratios, slower) for case, ratios, slower in planner_audit.focused_comparison(doc)}
+        rows = {case: (ratios, slower) for case, ratios, slower in sweep.focused_comparison(doc)}
         self.assertEqual(len(rows), 8)
         # Previous trials are stored in reverse order. Ratios use matched trial IDs.
         self.assertEqual(rows['candidate', 8, 'f32', 'forward'], ((1.05, 2, 6), 1))
@@ -93,7 +90,7 @@ class RegressionReport(unittest.TestCase):
             for root in (old, new):
                 (root / 'crates/benches').mkdir(parents=True)
             script = 'crates/benches/analyze_families.py'
-            (old / script).write_text('def planner(n, p): return "original"')
+            (old / script).write_text('def planner(n, p, interleaved): return "original"')
             (new / script).write_text('def planner(n, p, interleaved):\n'
                                       '    return "new" if interleaved and n == 12 and p == "f64" else "original"')
             with patch.object(regressions, 'command', side_effect=['old', '27,53-54\n\n18,27', '']) as git:
@@ -101,38 +98,6 @@ class RegressionReport(unittest.TestCase):
             self.assertEqual(git.call_args_list[1].args[0][-1], 'old..HEAD')
             self.assertEqual(meta['plan_changes'], [12])
             self.assertEqual(meta['declared_sizes'], [18, 27, 53, 54])
-
-    def test_alternating_runs_use_the_same_features_and_distinct_sources(self):
-        argv = ['planner_audit.py', '--source', 'new', '--regression-baseline', 'old',
-                '--variant', 'split_base', '--variant', 'avx_backend', '--variant', 'avx_fma',
-                '--reusable', '--sizes', '12', '--output', 'unused.json']
-        builds, order = {}, []
-
-        def prepare(harness, source, destination, env, shards, features, **kwargs):
-            builds[destination.name] = (source.name, features)
-            return destination
-
-        def measure(binary, *args, reusable_trial=None):
-            name = binary.parent.name
-            if reusable_trial is None:
-                self.assertFalse(name.startswith('previous_'))
-            else:
-                order.append((reusable_trial, name))
-            return {}
-
-        with patch('sys.argv', argv), patch.object(regressions, 'comparison_metadata'), \
-                patch.multiple(planner_audit, prepare=prepare, measure=measure,
-                               command=lambda *a, **kw: '', save_results=lambda *a: None), \
-                redirect_stderr(io.StringIO()):
-            planner_audit.main()
-        self.assertNotIn('previous_split_base', builds)
-        for name in ('candidate', 'avx_backend', 'avx_fma'):
-            previous = 'previous_' + name
-            self.assertEqual(builds[name][0], 'new')
-            self.assertEqual(builds[previous], ('old', builds[name][1]))
-            for trial in range(3):
-                first, second = (previous, name) if trial % 2 else (name, previous)
-                self.assertEqual(order.index((trial, second)), order.index((trial, first)) + 1)
 
     def test_pair_by_trial_then_take_median(self):
         doc = shard()

@@ -2,14 +2,12 @@
 """Compare two Monarch revisions using reusable buffers on the same runners."""
 import argparse
 import csv
-import inspect
 import json
+import subprocess
 from pathlib import Path
 from runpy import run_path
 from statistics import geometric_mean, median
 
-from paired_scan import command
-from scan import sizes_from_spec
 from scorecard import CASES, PRIMARY, reusable_trials, runner
 
 
@@ -17,11 +15,24 @@ from scorecard import CASES, PRIMARY, reusable_trials, runner
 IMPLEMENTATIONS = {'candidate': None, 'avx_backend': 'simd-audit-avx', 'avx_fma': 'simd-audit-fma'}
 
 
+def command(args, **kwargs):
+    return subprocess.check_output(args, text=True, **kwargs).strip()
+
+
+def sizes_from_spec(spec):
+    sizes = set()
+    for item in spec.split(','):
+        first, _, last = item.partition('-')
+        low, high = int(first), int(last or first)
+        if not 1 <= low <= high <= 200 or item.endswith('-'):
+            raise ValueError(f'invalid length or range: {item}')
+        sizes.update(range(low, high + 1))
+    return sorted(sizes)
+
+
 def plans(source):
-    """Use each checkout's own planner inference, including pre-promotion sweeps."""
     planner = run_path(str(source / 'crates/benches/analyze_families.py'))['planner']
-    options = {'interleaved': True} if 'interleaved' in inspect.signature(planner).parameters else {}
-    return {n: tuple(planner(n, p, **options) for p in ('f32', 'f64')) for n in range(1, 201)}
+    return {n: tuple(planner(n, p, interleaved=True) for p in ('f32', 'f64')) for n in range(1, 201)}
 
 
 def comparison_metadata(source, previous):

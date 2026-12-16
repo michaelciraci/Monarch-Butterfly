@@ -160,21 +160,6 @@ pub trait SimdBackend<T: FftScalar> {
 
     unsafe fn load(ptr: *const T) -> Self::Vector;
 
-    /// Load the real and imaginary components of one contiguous complex batch.
-    #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
-    #[inline(always)]
-    fn load_complex(input: &[Complex<T>]) -> (Self::Vector, Self::Vector) {
-        const { assert!(Self::LANES > 0 && Self::LANES <= MAX_SIMD_LANES) };
-        let mut re = [T::zero(); MAX_SIMD_LANES];
-        let mut im = [T::zero(); MAX_SIMD_LANES];
-        for lane in 0..Self::LANES {
-            re[lane] = input[lane].re;
-            im[lane] = input[lane].im;
-        }
-        // SAFETY: both arrays contain at least LANES initialized elements.
-        unsafe { (Self::load(re.as_ptr()), Self::load(im.as_ptr())) }
-    }
-
     /// Multiply four interleaved samples by -i (forward) or i (inverse).
     #[inline(always)]
     fn rotate4<const INVERSE: bool>(row: [Complex<T>; 4]) -> [Complex<T>; 4] {
@@ -272,20 +257,6 @@ mod simd_backend {
             unsafe { vld1q_f32(ptr) }
         }
 
-        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
-        #[inline(always)]
-        fn load_complex(input: &[super::Complex<f32>]) -> (Self::Vector, Self::Vector) {
-            assert!(input.len() >= Self::LANES);
-            // SAFETY: Complex<f32> is a repr(C) pair of adjacent f32 values.
-            // LANES complex samples contain two full vectors of scalars.
-            unsafe {
-                let ptr = input.as_ptr().cast();
-                let lo = vld1q_f32(ptr);
-                let hi = vld1q_f32(ptr.add(Self::LANES));
-                (vuzp1q_f32(lo, hi), vuzp2q_f32(lo, hi))
-            }
-        }
-
         #[inline(always)]
         unsafe fn store(ptr: *mut f32, value: Self::Vector) {
             // SAFETY: The caller guarantees four writable contiguous lanes.
@@ -329,20 +300,6 @@ mod simd_backend {
         unsafe fn load(ptr: *const f64) -> Self::Vector {
             // SAFETY: The caller guarantees two initialized contiguous lanes.
             unsafe { vld1q_f64(ptr) }
-        }
-
-        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
-        #[inline(always)]
-        fn load_complex(input: &[super::Complex<f64>]) -> (Self::Vector, Self::Vector) {
-            assert!(input.len() >= Self::LANES);
-            // SAFETY: Complex<f64> is a repr(C) pair of adjacent f64 values.
-            // LANES complex samples contain two full vectors of scalars.
-            unsafe {
-                let ptr = input.as_ptr().cast();
-                let lo = vld1q_f64(ptr);
-                let hi = vld1q_f64(ptr.add(Self::LANES));
-                (vuzp1q_f64(lo, hi), vuzp2q_f64(lo, hi))
-            }
         }
 
         #[inline(always)]
@@ -402,20 +359,6 @@ mod sse_backend {
             unsafe { _mm_loadu_ps(ptr) }
         }
 
-        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
-        #[inline(always)]
-        fn load_complex(input: &[super::Complex<f32>]) -> (Self::Vector, Self::Vector) {
-            assert!(input.len() >= Self::LANES);
-            // SAFETY: Complex<f32> is a repr(C) pair. The checked slice
-            // contains two full vectors and loadu permits unaligned input.
-            unsafe {
-                let ptr = input.as_ptr().cast();
-                let a = _mm_loadu_ps(ptr);
-                let b = _mm_loadu_ps(ptr.add(Self::LANES));
-                (_mm_shuffle_ps::<0x88>(a, b), _mm_shuffle_ps::<0xdd>(a, b))
-            }
-        }
-
         #[inline(always)]
         unsafe fn store(ptr: *mut f32, value: Self::Vector) {
             // SAFETY: The caller guarantees four writable contiguous lanes.
@@ -470,20 +413,6 @@ mod sse_backend {
         unsafe fn load(ptr: *const f64) -> Self::Vector {
             // SAFETY: SSE2 is guaranteed on x86_64 and the caller provides two lanes.
             unsafe { _mm_loadu_pd(ptr) }
-        }
-
-        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
-        #[inline(always)]
-        fn load_complex(input: &[super::Complex<f64>]) -> (Self::Vector, Self::Vector) {
-            assert!(input.len() >= Self::LANES);
-            // SAFETY: Complex<f64> is a repr(C) pair. The checked slice
-            // contains two full vectors and loadu permits unaligned input.
-            unsafe {
-                let ptr = input.as_ptr().cast();
-                let a = _mm_loadu_pd(ptr);
-                let b = _mm_loadu_pd(ptr.add(Self::LANES));
-                (_mm_unpacklo_pd(a, b), _mm_unpackhi_pd(a, b))
-            }
         }
 
         #[inline(always)]
@@ -560,25 +489,6 @@ mod simd_backend {
         unsafe fn load(ptr: *const f32) -> Self::Vector {
             // SAFETY: AVX is enabled for this binary; the caller supplies eight lanes.
             unsafe { _mm256_loadu_ps(ptr) }
-        }
-        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
-        #[inline(always)]
-        fn load_complex(input: &[super::Complex<f32>]) -> (Self::Vector, Self::Vector) {
-            assert!(input.len() >= Self::LANES);
-            // SAFETY: Complex<f32> is a repr(C) pair. The checked slice
-            // contains two full vectors and loadu permits unaligned input.
-            unsafe {
-                let ptr = input.as_ptr().cast();
-                let a = _mm256_loadu_ps(ptr);
-                let b = _mm256_loadu_ps(ptr.add(Self::LANES));
-                // Pair adjacent samples in each 128-bit half before unzipping.
-                let lo = _mm256_permute2f128_ps::<0x20>(a, b);
-                let hi = _mm256_permute2f128_ps::<0x31>(a, b);
-                (
-                    _mm256_shuffle_ps::<0x88>(lo, hi),
-                    _mm256_shuffle_ps::<0xdd>(lo, hi),
-                )
-            }
         }
 
         #[inline(always)]
@@ -669,22 +579,6 @@ mod simd_backend {
         unsafe fn load(ptr: *const f64) -> Self::Vector {
             // SAFETY: AVX is enabled for this binary; the caller supplies four lanes.
             unsafe { _mm256_loadu_pd(ptr) }
-        }
-        #[cfg(any(feature = "planner-audit-batched", feature = "planner-audit-base12"))]
-        #[inline(always)]
-        fn load_complex(input: &[super::Complex<f64>]) -> (Self::Vector, Self::Vector) {
-            assert!(input.len() >= Self::LANES);
-            // SAFETY: Complex<f64> is a repr(C) pair. The checked slice
-            // contains two full vectors and loadu permits unaligned input.
-            unsafe {
-                let ptr = input.as_ptr().cast();
-                let a = _mm256_loadu_pd(ptr);
-                let b = _mm256_loadu_pd(ptr.add(Self::LANES));
-                // Pair adjacent samples in each 128-bit half before unzipping.
-                let lo = _mm256_permute2f128_pd::<0x20>(a, b);
-                let hi = _mm256_permute2f128_pd::<0x31>(a, b);
-                (_mm256_unpacklo_pd(lo, hi), _mm256_unpackhi_pd(lo, hi))
-            }
         }
 
         #[inline(always)]
@@ -1420,11 +1314,7 @@ const fn supports_rader(n: usize) -> bool {
     true
 }
 
-#[cfg(all(
-    test,
-    feature = "experimental-rader",
-    not(feature = "force-direct-primes")
-))]
+#[cfg(test)]
 mod rader_planner_tests {
     use super::{supports_rader, Algorithm, FftPlan};
 
@@ -1439,41 +1329,15 @@ mod rader_planner_tests {
         for n in [1, 16, 21, 103, 107, 157] {
             assert!(!supports_rader(n), "size {n}");
         }
-        assert!(matches!(
-            FftPlan::<163, false>::algorithm::<f64>(),
-            Algorithm::Rader
-        ));
-        assert!(matches!(
-            FftPlan::<199, true>::algorithm::<f64>(),
-            Algorithm::Rader
-        ));
-        assert!(!matches!(
-            FftPlan::<103, false>::algorithm::<f64>(),
-            Algorithm::Rader
-        ));
-    }
-}
-
-#[cfg(test)]
-mod measured_planner_tests {
-    use super::{Algorithm, FftPlan};
-
-    #[test]
-    fn large_prime_dispatch_respects_precision_and_overrides() {
-        let direct_override = cfg!(feature = "force-direct-primes");
-        let experimental = cfg!(feature = "experimental-rader") && !direct_override;
-
         macro_rules! check_large_prime {
             ($n:literal) => {
-                assert_eq!(
+                assert!(
                     matches!(FftPlan::<$n, false>::algorithm::<f64>(), Algorithm::Rader),
-                    !direct_override,
                     "f64 size {}",
                     $n
                 );
-                assert_eq!(
-                    matches!(FftPlan::<$n, true>::algorithm::<f32>(), Algorithm::Rader),
-                    experimental,
+                assert!(
+                    !matches!(FftPlan::<$n, true>::algorithm::<f32>(), Algorithm::Rader),
                     "f32 size {}",
                     $n
                 );
@@ -1485,12 +1349,10 @@ mod measured_planner_tests {
         check_large_prime!(197);
         check_large_prime!(199);
 
-        if !experimental {
-            assert!(!matches!(
-                FftPlan::<109, false>::algorithm::<f64>(),
-                Algorithm::Rader
-            ));
-        }
+        assert!(!matches!(
+            FftPlan::<109, false>::algorithm::<f64>(),
+            Algorithm::Rader
+        ));
         assert!(matches!(
             FftPlan::<103, false>::algorithm::<f32>(),
             Algorithm::OddButterfly
@@ -1514,16 +1376,8 @@ mod planner_tests {
             FftPlan::<96, false>::algorithm::<f32>(),
             FftPlan::<192, true>::algorithm::<f64>(),
         ] {
-            #[cfg(feature = "planner-audit-base12")]
-            assert!(matches!(plan, Algorithm::Base12));
-            #[cfg(not(feature = "planner-audit-base12"))]
             assert!(matches!(plan, Algorithm::Composite));
         }
-        #[cfg(feature = "planner-audit-batched")]
-        assert!(matches!(
-            FftPlan::<64, false>::algorithm::<f32>(),
-            Algorithm::Batched
-        ));
     }
 
     #[test]
@@ -1542,10 +1396,6 @@ enum Algorithm {
     Radix3Square,
     Radix9Square,
     Radix3PowerOfTwo,
-    #[cfg(feature = "planner-audit-base12")]
-    Base12,
-    #[cfg(feature = "planner-audit-batched")]
-    Batched,
     Interleaved,
     OddButterfly,
     Composite,
@@ -1560,11 +1410,6 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         Algorithm::Identity
     } else if N.is_power_of_two() {
         Algorithm::Radix2
-    } else if cfg!(feature = "experimental-rader")
-        && !cfg!(feature = "force-direct-primes")
-        && supports_rader(N)
-    {
-        Algorithm::Rader
     } else if N % 2 == 1 && is_prime(N) && prefer_bluestein(N) {
         Algorithm::Bluestein
     } else if has_radix3_square(N) && !prefer_direct_odd::<N>() {
@@ -1582,10 +1427,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     // The tested scalar, NEON, and SSE2 backends favored Rader for this large
     // f64 family; smaller lengths and f32 did not consistently benefit.
     const fn measured_rader<T: FftScalar>() -> bool {
-        !cfg!(feature = "force-direct-primes")
-            && T::PREFER_LARGE_RADER
-            && N >= 160
-            && supports_rader(N)
+        T::PREFER_LARGE_RADER && N >= 160 && supports_rader(N)
     }
 
     const fn algorithm<T: FftScalar>() -> Algorithm {
@@ -1594,14 +1436,6 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             && interleaved::supports(N)
         {
             return Algorithm::Interleaved;
-        }
-        #[cfg(feature = "planner-audit-batched")]
-        if matches!(N, 8 | 32 | 36 | 64 | 72 | 128 | 144) {
-            return Algorithm::Batched;
-        }
-        #[cfg(feature = "planner-audit-base12")]
-        if base12::inner_radix(N).is_some() {
-            return Algorithm::Base12;
         }
         if Self::measured_rader::<T>() {
             Algorithm::Rader
@@ -1613,10 +1447,6 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     #[inline(always)]
     fn apply<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
         match const { Self::algorithm::<T>() } {
-            #[cfg(feature = "planner-audit-base12")]
-            Algorithm::Base12 => unreachable!("base12 input handled by apply_complex"),
-            #[cfg(feature = "planner-audit-batched")]
-            Algorithm::Batched => unreachable!("batched input handled by apply_complex"),
             Algorithm::Interleaved => unreachable!("interleaved input handled by transform"),
             Algorithm::Identity => input,
             Algorithm::Radix2 => Radix2Butterfly::<N, INVERSE>::split(input),
@@ -1632,10 +1462,6 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 
     fn apply_complex<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         match const { Self::algorithm::<T>() } {
-            #[cfg(feature = "planner-audit-batched")]
-            Algorithm::Batched => *output = batched::apply_complex::<T, N, INVERSE>(input),
-            #[cfg(feature = "planner-audit-base12")]
-            Algorithm::Base12 => *output = base12::apply_complex::<T, N, INVERSE>(input),
             Algorithm::OddButterfly if N > 15 => {
                 PrimeButterfly::<T, N, INVERSE, MAX_FACTORS>::split(Split::from_complex(input))
                     .write_complex(output)
@@ -1654,9 +1480,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 struct Rader<const N: usize, const INVERSE: bool>;
 
 impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
-    const ACTIVE: bool = !cfg!(feature = "force-direct-primes")
-        && supports_rader(N)
-        && (cfg!(feature = "experimental-rader") || N >= 160);
+    const ACTIVE: bool = N >= 160 && supports_rader(N);
     const LEN: usize = if N > 1 { N - 1 } else { 1 };
 
     const GENERATOR: usize = {
@@ -2894,11 +2718,6 @@ fn vector_radix3<T: FftScalar, B: SimdBackend<T>, const INVERSE: bool>(
     ]
 }
 
-#[cfg(feature = "planner-audit-base12")]
-mod base12;
-#[cfg(any(feature = "planner-audit-base12", feature = "planner-audit-batched"))]
-mod batched;
-
 mod interleaved;
 
 // A const-data 9-point kernel: the three nontrivial twiddles are fixed at
@@ -3134,32 +2953,6 @@ impl<const N: usize, const INVERSE: bool> Radix3PowerOfTwo<N, INVERSE> {
         }
         values = permuted;
 
-        if cfg!(feature = "planner-audit-shared-radix3") {
-            // The child FFT uses roots from the parent N-point table. The
-            // shared stages apply the matching N / stage_len root scale.
-            macro_rules! stage {
-                ($stage_len:literal) => {
-                    if len >= $stage_len {
-                        let mut base = 0;
-                        while base < len {
-                            Radix2Butterfly::<N, INVERSE>::stage::<T, T::Simd, $stage_len>(
-                                &mut values,
-                                base,
-                            );
-                            base += $stage_len;
-                        }
-                    }
-                };
-            }
-            stage!(2);
-            stage!(4);
-            stage!(8);
-            stage!(16);
-            stage!(32);
-            stage!(64);
-            return values;
-        }
-
         let mut stage_len = 2;
         while stage_len <= len {
             let half = stage_len / 2;
@@ -3219,27 +3012,6 @@ impl<const N: usize, const INVERSE: bool> Radix3PowerOfTwo<N, INVERSE> {
         let row0 = Self::radix2(row0, len);
         let row1 = Self::radix2(row1, len);
         let row2 = Self::radix2(row2, len);
-
-        if cfg!(feature = "planner-audit-shared-radix3") {
-            let mut output = CooleyBuffer::uninit();
-            let mut k = 0;
-            while k < len {
-                output.write_re(k, row0.re[k]);
-                output.write_im(k, row0.im[k]);
-                output.write_re(k + len, row1.re[k]);
-                output.write_im(k + len, row1.im[k]);
-                output.write_re(k + 2 * len, row2.re[k]);
-                output.write_im(k + 2 * len, row2.im[k]);
-                k += 1;
-            }
-            CooleyTukey::<N, INVERSE>::combine_radix3_range_in_place::<T, T::Simd>(
-                &mut output,
-                0,
-                len,
-                1,
-            );
-            return output.into_split();
-        }
 
         let mut output = Split {
             re: [zero; N],
@@ -3914,123 +3686,6 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
         }
         while q < sub_len {
             Self::combine_radix2_in_place(buffer, output_start, q, sub_len, root_scale);
-            q += 1;
-        }
-    }
-
-    // Four child transforms occupy contiguous, initialized subranges. The
-    // twiddled child results are combined with a four-point DFT in place.
-    #[cfg(feature = "planner-audit-base12")]
-    #[inline(always)]
-    fn combine_radix4_range_in_place<T: FftRoots<N>, B: SimdBackend<T>>(
-        buffer: &mut CooleyBuffer<T, N>,
-        output_start: usize,
-        sub_len: usize,
-        root_scale: usize,
-    ) {
-        const { assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES) };
-        let lanes = B::LANES;
-        let re = buffer.re.as_mut_ptr().cast::<T>();
-        let im = buffer.im.as_mut_ptr().cast::<T>();
-        let mut q = 0;
-        while q + lanes <= sub_len {
-            let mut wr = [[T::zero(); MAX_SIMD_LANES]; 3];
-            let mut wi = [[T::zero(); MAX_SIMD_LANES]; 3];
-            let mut lane = 0;
-            while lane < lanes {
-                let mut branch = 1;
-                while branch < 4 {
-                    let tw = scalar_twiddle::<N, INVERSE, T>(branch * (q + lane) * root_scale);
-                    wr[branch - 1][lane] = tw.re;
-                    wi[branch - 1][lane] = tw.im;
-                    branch += 1;
-                }
-                lane += 1;
-            }
-            let i0 = output_start + q;
-            let i1 = i0 + sub_len;
-            let i2 = i1 + sub_len;
-            let i3 = i2 + sub_len;
-            // SAFETY: q + lanes <= sub_len keeps all four input/output ranges
-            // inside initialized child transforms. Every active twiddle lane
-            // was initialized above, and all inputs are loaded before stores.
-            unsafe {
-                let zero = B::splat(T::zero());
-                let x0r = B::load(re.add(i0));
-                let x0i = B::load(im.add(i0));
-                let a1r = B::load(re.add(i1));
-                let a1i = B::load(im.add(i1));
-                let a2r = B::load(re.add(i2));
-                let a2i = B::load(im.add(i2));
-                let a3r = B::load(re.add(i3));
-                let a3i = B::load(im.add(i3));
-                let w1r = B::load(wr[0].as_ptr());
-                let w1i = B::load(wi[0].as_ptr());
-                let w2r = B::load(wr[1].as_ptr());
-                let w2i = B::load(wi[1].as_ptr());
-                let w3r = B::load(wr[2].as_ptr());
-                let w3i = B::load(wi[2].as_ptr());
-                let x1r = B::mul_add(a1r, w1r, B::mul(a1i, B::sub(zero, w1i)));
-                let x1i = B::mul_add(a1i, w1r, B::mul(a1r, w1i));
-                let x2r = B::mul_add(a2r, w2r, B::mul(a2i, B::sub(zero, w2i)));
-                let x2i = B::mul_add(a2i, w2r, B::mul(a2r, w2i));
-                let x3r = B::mul_add(a3r, w3r, B::mul(a3i, B::sub(zero, w3i)));
-                let x3i = B::mul_add(a3i, w3r, B::mul(a3r, w3i));
-                let e0r = B::add(x0r, x2r);
-                let e0i = B::add(x0i, x2i);
-                let e1r = B::sub(x0r, x2r);
-                let e1i = B::sub(x0i, x2i);
-                let s1r = B::add(x1r, x3r);
-                let s1i = B::add(x1i, x3i);
-                let d1r = B::sub(x1r, x3r);
-                let d1i = B::sub(x1i, x3i);
-                let (o1r, o1i) = if INVERSE {
-                    (B::sub(zero, d1i), d1r)
-                } else {
-                    (d1i, B::sub(zero, d1r))
-                };
-                B::store(re.add(i0), B::add(e0r, s1r));
-                B::store(im.add(i0), B::add(e0i, s1i));
-                B::store(re.add(i1), B::add(e1r, o1r));
-                B::store(im.add(i1), B::add(e1i, o1i));
-                B::store(re.add(i2), B::sub(e0r, s1r));
-                B::store(im.add(i2), B::sub(e0i, s1i));
-                B::store(re.add(i3), B::sub(e1r, o1r));
-                B::store(im.add(i3), B::sub(e1i, o1i));
-            }
-            q += lanes;
-        }
-        while q < sub_len {
-            let mut xr = [T::zero(); 4];
-            let mut xi = [T::zero(); 4];
-            let mut branch = 0;
-            while branch < 4 {
-                let index = output_start + branch * sub_len + q;
-                let tw = scalar_twiddle::<N, INVERSE, T>(branch * q * root_scale);
-                let r = buffer.read_re(index);
-                let i = buffer.read_im(index);
-                xr[branch] = r * tw.re - i * tw.im;
-                xi[branch] = r * tw.im + i * tw.re;
-                branch += 1;
-            }
-            let e0r = xr[0] + xr[2];
-            let e0i = xi[0] + xi[2];
-            let e1r = xr[0] - xr[2];
-            let e1i = xi[0] - xi[2];
-            let s1r = xr[1] + xr[3];
-            let s1i = xi[1] + xi[3];
-            let d1r = xr[1] - xr[3];
-            let d1i = xi[1] - xi[3];
-            let (o1r, o1i) = if INVERSE { (-d1i, d1r) } else { (d1i, -d1r) };
-            let out_r = [e0r + s1r, e1r + o1r, e0r - s1r, e1r - o1r];
-            let out_i = [e0i + s1i, e1i + o1i, e0i - s1i, e1i - o1i];
-            branch = 0;
-            while branch < 4 {
-                let index = output_start + branch * sub_len + q;
-                buffer.write_re(index, out_r[branch]);
-                buffer.write_im(index, out_i[branch]);
-                branch += 1;
-            }
             q += 1;
         }
     }

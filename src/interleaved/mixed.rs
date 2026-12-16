@@ -92,7 +92,7 @@ fn nine<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]]
 }
 
-// The same 3×4 Good-Thomas permutation as base12. Read from either the
+// Use a 3×4 Good-Thomas permutation. Read from either the
 // input matrix or the three transposed tiles of the 12×12 transform.
 #[inline(always)]
 fn twelve<T: FftScalar, const INVERSE: bool>(at: impl Fn(usize) -> Row<T>) -> [Row<T>; 12] {

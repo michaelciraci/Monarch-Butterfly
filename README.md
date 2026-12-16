@@ -21,6 +21,28 @@ The scalar backend keeps its existing plans.
 The library supports `no_std` and uses stack storage without heap allocation.
 It is an example implementation, not a performance-optimized release.
 
+## Tests and benchmarks
+
+Run these commands from the repository root with stable Rust. No Python setup is needed.
+
+```sh
+cargo test                       # API, safety, planner and numerical tests
+cargo bench                      # Compare 8, 21, 33, 64 and 192 with RustFFT
+FFT_SIZES=21,33 cargo test --test accuracy
+FFT_SIZES=21,33 cargo bench
+```
+
+Each selected length runs forward and inverse transforms in both `f32` and
+`f64`. The benchmark prints nanoseconds per transform and Monarch time
+divided by RustFFT time. **A ratio below 1 favors Monarch.**
+
+`FFT_SIZES` takes up to 20 comma-separated lengths from 1 to 200. Cargo
+recompiles the selected lengths when that list changes. The default tests
+cover representative lengths. Run `./scripts/all-sizes.sh test` to check
+all 200 lengths in small groups as CI does, or `./scripts/all-sizes.sh bench`
+to benchmark them. See the [benchmark notes](crates/benches/README.md) for the
+full scorecard and paired regression reports.
+
 ## Usage
 
 `fft` and `ifft` borrow the input and overwrite a separate output buffer.

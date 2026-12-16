@@ -48,7 +48,7 @@ class ReusableScorecard(unittest.TestCase):
                 shard = Path(directory) / cpu
                 shard.mkdir()
                 (shard / 'results.json').write_text(json.dumps({'metadata': meta, 'reusable': samples}))
-            scores = collect(Path(directory), 'test', reusable=True)
+            scores = collect(Path(directory), 'test')
             self.assertEqual(len(scores), 7)
             self.assertEqual(set(scores['SSE2'].values()), {1})
             self.assertEqual(set(scores['SSE2 (split control)'].values()), {2})

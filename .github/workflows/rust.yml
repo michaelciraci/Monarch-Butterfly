@@ -2,7 +2,7 @@ name: Rust
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main, convert-proc-macro-to-const-generics]
   pull_request:
     branches: [ "main" ]
 
@@ -17,11 +17,22 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Clippy
-      run: cargo clippy -- -D warnings
-    - name: Build
-      run: cargo build
+      run: cargo clippy --all-targets -- -D warnings
+    - name: Check formatting
+      run: cargo fmt --check
     - name: Run tests
       run: cargo test
+    - name: Check all 200 lengths in small builds
+      run: ./scripts/all-sizes.sh test
+
+  x86:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check AVX and FMA operations
+        run: |
+          cargo test --features simd-audit-avx --lib
+          cargo test --features simd-audit-fma --lib --test miri_safety
 
   miri:
     runs-on: ubuntu-latest
@@ -35,5 +46,3 @@ jobs:
       run: |
         cargo +nightly miri test --lib bluestein_regression
         cargo +nightly miri test --test miri_safety
-        cargo +nightly miri test --features force-direct-primes --test miri_safety
-        cargo +nightly miri test --features experimental-rader --test miri_safety

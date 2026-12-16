@@ -15,16 +15,8 @@ on:
       - 'Cargo.toml'
       - 'crates/benches/Cargo.toml'
       - 'crates/benches/Cargo.lock'
-      - 'crates/benches/analyze_families.py'
-      - 'crates/benches/scorecard.py'
-      - 'crates/benches/regressions.py'
-      - 'crates/benches/test_scorecard.py'
-      - 'crates/benches/test_regressions.py'
-      - 'crates/benches/src/scan_api.rs'
-      - 'crates/benches/src/scan_support.rs'
-      - 'crates/benches/src/buffers.rs'
-      - 'crates/benches/paired_scan.py'
-      - 'crates/benches/planner_audit.py'
+      - 'benches/**'
+      - 'crates/benches/*.py'
 
 permissions:
   contents: read
@@ -76,29 +68,15 @@ jobs:
           set -o pipefail
           mkdir -p "$AUDIT_OUTPUT"
           rustc -C target-cpu=native --print cfg > "$AUDIT_OUTPUT/target-cfg.txt"
-          options=(--variant split_base)
           if [[ "$AUDIT_HOST" == x86 ]]; then
             grep -Fx 'target_feature="avx"' "$AUDIT_OUTPUT/target-cfg.txt"
             grep -Fx 'target_feature="fma"' "$AUDIT_OUTPUT/target-cfg.txt"
-            options+=(--variant avx_backend --variant avx_fma --variant split_fma --probe-rustfft-backends)
           else
             grep -Fx 'target_feature="neon"' "$AUDIT_OUTPUT/target-cfg.txt"
           fi
-          python3 crates/benches/planner_audit.py --source . --sizes "$AUDIT_SIZES" \
-            --regression-baseline "$RUNNER_TEMP/previous" \
-            "${options[@]}" --reusable --trials 3 --rounds 3 --budget-ms 5 \
-            --output "$AUDIT_OUTPUT/results.json" > "$AUDIT_OUTPUT/measurements.txt"
-          if [[ "$AUDIT_HOST" == x86 ]]; then
-            python3 -c 'import json,sys; m=json.load(open(sys.argv[1]))["metadata"]; assert set(m["rustfft_backend_probes"]) == {"scalar", "sse"}, "RustFFT SSE and scalar probes required"' \
-              "$AUDIT_OUTPUT/results.json"
-          fi
-          python3 crates/benches/analyze_families.py "$AUDIT_OUTPUT/results.json" \
-            --csv "$AUDIT_OUTPUT/families.csv" | tee "$AUDIT_OUTPUT/families.txt"
-          {
-            echo '```'
-            cat "$AUDIT_OUTPUT/families.txt"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 -B crates/benches/sweep.py --sizes "$AUDIT_SIZES" \
+            --baseline "$RUNNER_TEMP/previous" --output "$AUDIT_OUTPUT" \
+            | tee "$AUDIT_OUTPUT/measurements.txt"
       - name: Upload measurements
         if: always()
         uses: actions/upload-artifact@v4
@@ -114,7 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Check paired scoring
         run: python3 -B -m unittest discover -s crates/benches -p 'test_*.py'
       - uses: actions/download-artifact@v4
@@ -127,14 +105,12 @@ jobs:
           AFFECTED_SIZES: ${{ inputs.affected_sizes }}
         run: |
           set -o pipefail
-          python3 crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
-            --reusable --csv reusable.csv --cases-csv reusable-cases.csv \
+          python3 -B crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
+            --csv reusable.csv --cases-csv reusable-cases.csv \
             | tee reusable.md >> "$GITHUB_STEP_SUMMARY"
           python3 -B crates/benches/regressions.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
             --baseline "$(git rev-parse "$BENCHMARK_BASELINE")" --affected-sizes "$AFFECTED_SIZES" \
             | tee regressions.md >> "$GITHUB_STEP_SUMMARY"
-          python3 crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" \
-            --csv scorecard.csv | tee scorecard.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: backend-scorecard
@@ -145,6 +121,4 @@ jobs:
             regressions.md
             regressions.csv
             regression-cases.csv
-            scorecard.md
-            scorecard.csv
           if-no-files-found: error
