@@ -83,7 +83,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--baseline', type=Path, help='previous checkout for the full scorecard')
-    mode.add_argument('--twiddled', action='store_true', help='compare three-row layouts')
+    mode.add_argument('--twiddled', action='store_true', help='compare two- and three-row layouts')
     parser.add_argument('--sizes', required=True)
     parser.add_argument('--trials', type=int, default=3)
     parser.add_argument('--output', type=Path, required=True, help='artifact directory')

@@ -30,6 +30,9 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
             _ => {}
         }
     }
+    if fallback.is_none() && n.is_multiple_of(2) && matches!(n / 2, 11 | 13) {
+        return Some(2);
+    }
     fallback
 }
 
@@ -205,6 +208,10 @@ fn first_pass<T: FftRoots<N>, const N: usize, const INVERSE: bool, const HEIGHT:
     }
     // Fixed loads keep LLVM from outlining the larger array initializers.
     match const { height(N) } {
+        2 => {
+            let (a, b) = (at(0), at(1));
+            pad([a.add(b), a.sub(b)])
+        }
         3 => pad(three::<_, INVERSE>(at(0), at(1), at(2))),
         5 => pad(five::<_, N, INVERSE>([at(0), at(1), at(2), at(3), at(4)])),
         6 => pad(six::<_, INVERSE>([
@@ -280,7 +287,7 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
             }
         };
     }
-    dispatch!(3, 5, 6, 7, 9, 10, 11, 12, 13)
+    dispatch!(2, 3, 5, 6, 7, 9, 10, 11, 12, 13)
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -411,6 +418,26 @@ impl<T: Copy, const WIDTH: usize, const GROUPS: usize> Columns<'_, T, WIDTH, GRO
     }
 }
 
+const fn use_coprime(height: usize, width: usize, lanes: usize) -> bool {
+    // With two or three rows and a coprime width, Good-Thomas replaces all the
+    // twiddle products with permutations. Input n = WIDTH*a + HEIGHT*b mod N.
+    // With the AVX backend and AVX-512 enabled, LLVM turns the strided
+    // input permutation into expensive masked loads. Keep contiguous
+    // columns on that target. The layout audit measures both schedules.
+    let masked_loads = cfg!(all(feature = "simd-audit-avx", target_feature = "avx512f"));
+    // For two rows, the permutation won on NEON only when a vector
+    // holds one complex sample. Wider vectors favor contiguous loads.
+    let prefer_permutation = match height {
+        2 => lanes == 2,
+        3 => !masked_loads,
+        _ => false,
+    };
+    matches!(height, 2 | 3)
+        && !width.is_multiple_of(height)
+        && !cfg!(feature = "planner-audit-twiddled")
+        && (prefer_permutation || cfg!(feature = "planner-audit-coprime"))
+}
+
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn compose<
     T: FftRoots<N>,
@@ -425,37 +452,29 @@ fn compose<
     finish: impl Fn(Columns<'_, T, WIDTH, GROUPS>) -> [Row<T>; WIDTH],
 ) -> [Complex<T>; N] {
     const { assert!(WIDTH >= 4 && WIDTH <= 28) }
-    // With three rows and a coprime width, Good-Thomas replaces all the
-    // twiddle products with permutations. Input n = WIDTH*a + 3*b mod N.
-    // With the AVX backend and AVX-512 enabled, LLVM turns the strided
-    // input permutation into expensive masked loads. Keep contiguous
-    // columns on that target. The layout audit measures both schedules.
-    let masked_loads = cfg!(all(feature = "simd-audit-avx", target_feature = "avx512f"));
-    let coprime = HEIGHT == 3
-        && !WIDTH.is_multiple_of(3)
-        && !cfg!(feature = "planner-audit-twiddled")
-        && (!masked_loads || cfg!(feature = "planner-audit-coprime"));
     let tiles: [_; TILES] = unrolled(
         #[inline(always)]
         |i| {
             let start = Columns::<T, WIDTH, GROUPS>::start(i);
-            if coprime {
-                let row = |a: usize| Row(from_fn(|b| input[(WIDTH * a + 3 * (start + b)) % N]));
-                let [a, b, c] = three::<_, INVERSE>(row(0), row(1), row(2));
-                [T::Simd::transpose4([a.0, b.0, c.0, c.0]).map(Row); GROUPS]
+            if const { use_coprime(HEIGHT, WIDTH, T::Simd::LANES) } {
+                let row =
+                    |a: usize| Row(from_fn(|b| input[(WIDTH * a + HEIGHT * (start + b)) % N]));
+                let bins = first_pass::<_, N, INVERSE, HEIGHT>(row);
+                let rows = unrolled(|i| bins[i.min(HEIGHT - 1)].0);
+                [T::Simd::transpose4(rows).map(Row); GROUPS]
             } else {
                 columns::<_, N, INVERSE, HEIGHT, GROUPS>(input, WIDTH, start)
             }
         },
     );
-    if coprime {
-        // Output k comes from column k mod WIDTH and lane k mod 3.
+    if const { use_coprime(HEIGHT, WIDTH, T::Simd::LANES) } {
+        // Output k comes from column k mod WIDTH and lane k mod HEIGHT.
         let bins = finish(Columns {
             tiles: &tiles,
             group: 0,
         });
-        let groups: [[_; 3]; WIDTH] =
-            unrolled(|i| from_fn(|lane| bins[(3 * i + lane) % WIDTH].0[lane]));
+        let groups: [[_; HEIGHT]; WIDTH] =
+            unrolled(|i| from_fn(|lane| bins[(HEIGHT * i + lane) % WIDTH].0[lane]));
         return *groups.as_flattened().first_chunk::<N>().unwrap();
     }
     collect::<_, N, HEIGHT, WIDTH, GROUPS>(unrolled(
