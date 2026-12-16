@@ -33,7 +33,7 @@ fn first<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     let height = const { radix(N) }.unwrap();
     let width = N / height;
     assert!(column < width);
-    let bins = first_pass::<_, N, INVERSE>(|i| Row([input[i * width + column]; 4]));
+    let bins = first_pass::<_, N, INVERSE, 12>(|i| Row([input[i * width + column]; 4]));
     // Store the roots in the same transposed order as the intermediate bins.
     let roots = &const {
         let mut table = T::VALUES;

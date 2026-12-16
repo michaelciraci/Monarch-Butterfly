@@ -62,6 +62,13 @@ selected orientation when more than one factorization fits.
 | 10 | 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 20 | 40, 50, 60, 80, 90, 110, 120, 130, 150, 160, 200 |
 | 11 | 4, 8, 9, 11, 12, 13, 15, 16, 18 | 44, 88, 99, 121, 132, 143, 165, 176, 198 |
 | 12 | 4, 6, 8, 9, 12, 13, 15, 16 | 48, 72, 96, 108, 144, 156, 180, 192 |
+| 13 | 4, 8, 13, 15 | 52, 104, 169, 195 |
+
+The first pass determines the number of four-bin groups at compile time.
+For example, a 13-point pass fills three groups and one lane of a fourth.
+The last group repeats a valid bin in the spare lanes. The second pass
+processes lanes independently and the final stores skip the duplicates.
+Both passes use the same 13-point butterfly at length 169.
 
 The general second pass reads logical columns from four-column tiles.
 When the width is not a multiple of four, the last tile ends at the

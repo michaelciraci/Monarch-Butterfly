@@ -18,7 +18,7 @@ def factors(n):
 # scheduling, so the analysis needs the set of products, not the ranking.
 INTERLEAVED_SIZES = {8, 16, 32, 64, 128} | {
     height * width
-    for height in (3, 5, 6, 7, 9, 10, 11, 12)
+    for height in (3, 5, 6, 7, 9, 10, 11, 12, 13)
     for width in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 18, 20)
     if height * width <= 200
 } | {height * 16 for height in (7, 10, 11, 12)} | {7 * 24}

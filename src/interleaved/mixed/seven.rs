@@ -26,23 +26,14 @@ fn pack<T>(Row([a, b, c, d]): Row<T>, Row([e, f, g, _]): Row<T>) -> [Complex<T>;
     [a, b, c, d, e, f, g]
 }
 
-#[inline(always)]
-pub(super) fn collect<T: Copy, const N: usize, const WIDTH: usize>(
-    lo: [Row<T>; WIDTH],
-    hi: [Row<T>; WIDTH],
-) -> [Complex<T>; N] {
-    let rows: [_; WIDTH] = super::pack_rows(|i| pack(lo[i], hi[i]));
-    *rows.as_flattened().first_chunk::<N>().unwrap()
-}
-
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
-    let [lo0, hi0, _] = columns::<_, N, INVERSE>(input, N / 7, 0);
-    let [lo1, hi1, _] = columns::<_, N, INVERSE>(input, N / 7, 4);
-    let [lo2, hi2, _] = columns::<_, N, INVERSE>(input, N / 7, 8);
-    let [lo3, hi3, _] = columns::<_, N, INVERSE>(input, N / 7, 12);
+    let [lo0, hi0] = columns::<_, N, INVERSE, 7, 2>(input, N / 7, 0);
+    let [lo1, hi1] = columns::<_, N, INVERSE, 7, 2>(input, N / 7, 4);
+    let [lo2, hi2] = columns::<_, N, INVERSE, 7, 2>(input, N / 7, 8);
+    let [lo3, hi3] = columns::<_, N, INVERSE, 7, 2>(input, N / 7, 12);
     if N == 7 * 16 {
         // sixteen returns even and odd bins separately.
         let [lo_even, lo_odd] = sixteen::<_, N, INVERSE>([lo0, lo1, lo2, lo3]);
@@ -55,8 +46,8 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
             .unwrap();
     }
     assert_eq!(N, 7 * 24);
-    let [lo4, hi4, _] = columns::<_, N, INVERSE>(input, N / 7, 16);
-    let [lo5, hi5, _] = columns::<_, N, INVERSE>(input, N / 7, 20);
+    let [lo4, hi4] = columns::<_, N, INVERSE, 7, 2>(input, N / 7, 16);
+    let [lo5, hi5] = columns::<_, N, INVERSE, 7, 2>(input, N / 7, 20);
     let lo = twenty_four::<_, INVERSE>([lo0, lo1, lo2, lo3, lo4, lo5]);
     let hi = twenty_four::<_, INVERSE>([hi0, hi1, hi2, hi3, hi4, hi5]);
     // Fuse the Good-Thomas permutation with dropping the padding lane.
