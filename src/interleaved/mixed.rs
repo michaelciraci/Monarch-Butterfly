@@ -21,7 +21,9 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
         match n / height {
             // Prefer the measured 6 × 11 orientation over 11 × 6.
             6 if height == 11 => continue,
-            4 | 6 | 8 | 9 | 11 | 12 | 13 | 15 | 17 | 18 | 19 | 20 | 23 => return Some(height),
+            4 | 6 | 8 | 9 | 11 | 12 | 13 | 15 | 17 | 18 | 19 | 20 | 23 | 29 | 31 => {
+                return Some(height)
+            }
             // The wide output permutations support specific row counts.
             16 if matches!(height, 7 | 10 | 11 | 12) => return Some(height),
             24 if height == 7 => return Some(height),
@@ -30,7 +32,9 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
             _ => {}
         }
     }
-    if fallback.is_none() && n.is_multiple_of(2) && matches!(n / 2, 5 | 7 | 11 | 13 | 17 | 19 | 23)
+    if fallback.is_none()
+        && n.is_multiple_of(2)
+        && matches!(n / 2, 5 | 7 | 11 | 13 | 17 | 19 | 23 | 29 | 31)
     {
         return Some(2);
     }
@@ -357,6 +361,8 @@ fn plan<
         21 => coprime::finish::<_, N, INVERSE, 21>(at),
         23 => odd::<_, N, INVERSE, 23, 11>(at),
         28 => coprime::finish::<_, N, INVERSE, 28>(at),
+        29 => odd::<_, N, INVERSE, 29, 14>(at),
+        31 => odd::<_, N, INVERSE, 31, 15>(at),
     );
     let left = columns::<_, N, INVERSE, HEIGHT, GROUPS>(input, width, 0);
     let right = columns::<_, N, INVERSE, HEIGHT, GROUPS>(input, width, width - 4);
@@ -455,7 +461,7 @@ fn compose<
     input: &[Complex<T>; N],
     finish: impl Fn(Columns<'_, T, WIDTH, GROUPS>) -> [Row<T>; WIDTH],
 ) -> [Complex<T>; N] {
-    const { assert!(WIDTH >= 4 && WIDTH <= 28) }
+    const { assert!(WIDTH >= 4 && WIDTH <= 31) }
     let tiles: [_; TILES] = unrolled(
         #[inline(always)]
         |i| {
@@ -533,7 +539,7 @@ fn collect<
 // whole tiles to the stack. Keep the indices visible to the optimizer.
 #[inline(always)]
 fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
-    const { assert!(K > 0 && K <= 28) }
+    const { assert!(K > 0 && K <= 31) }
     if cfg!(debug_assertions) {
         return from_fn(f);
     }
@@ -542,6 +548,6 @@ fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
         ($($i:literal),*) => { $(if K > $i { out[$i] = f($i); })* };
     }
     fill!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
-    fill!(20, 21, 22, 23, 24, 25, 26, 27);
+    fill!(20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30);
     out
 }

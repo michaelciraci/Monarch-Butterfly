@@ -63,10 +63,10 @@ selected orientation when more than one factorization fits.
 
 | First pass | Second passes | Lengths in the same order |
 | --- | --- | --- |
-| 2 | 5, 7, 11, 13, 17, 19, 23 | 10, 14, 22, 26, 34, 38, 46 |
-| 3 | 4, 5, 6, 7, 9, 11, 13, 15, 17, 19, 23 | 12, 15, 18, 21, 27, 33, 39, 45, 51, 57, 69 |
-| 5 | 4, 5, 6, 11, 13, 15, 17, 19, 20, 23 | 20, 25, 30, 55, 65, 75, 85, 95, 100, 115 |
-| 6 | 4, 6, 9, 11, 13, 17, 19, 23 | 24, 36, 54, 66, 78, 102, 114, 138 |
+| 2 | 5, 7, 11, 13, 17, 19, 23, 29, 31 | 10, 14, 22, 26, 34, 38, 46, 58, 62 |
+| 3 | 4, 5, 6, 7, 9, 11, 13, 15, 17, 19, 23, 29, 31 | 12, 15, 18, 21, 27, 33, 39, 45, 51, 57, 69, 87, 93 |
+| 5 | 4, 5, 6, 11, 13, 15, 17, 19, 20, 23, 29, 31 | 20, 25, 30, 55, 65, 75, 85, 95, 100, 115, 145, 155 |
+| 6 | 4, 6, 9, 11, 13, 17, 19, 23, 29, 31 | 24, 36, 54, 66, 78, 102, 114, 138, 174, 186 |
 | 7 | 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 28 | 28, 35, 42, 49, 56, 63, 70, 77, 84, 91, 98, 105, 112, 119, 126, 133, 140, 147, 161, 168, 196 |
 | 9 | 9, 13, 15, 17, 18, 19, 21 | 81, 117, 135, 153, 162, 171, 189 |
 | 10 | 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 17, 19, 20 | 40, 50, 60, 80, 90, 110, 120, 130, 150, 160, 170, 190, 200 |
@@ -113,7 +113,7 @@ tiles. The same 9-point butterfly built from two radix-3 stages finishes
 each group of up to four first-pass bins. The 81-point plan uses that
 butterfly on both passes. The standalone 9-point plan is unchanged.
 
-The 7-, 11-, 13-, 17-, 19- and 23-point butterflies share a symmetric DFT. Each
+The 7-, 11-, 13-, 17-, 19-, 23-, 29- and 31-point butterflies share a symmetric DFT. Each
 opposite pair of samples contributes one sum and one difference.
 The two corresponding output bins share the cosine sum and use
 opposite signs for the sine term. At 168 points the second pass uses
