@@ -88,8 +88,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='artifact directory')
     args = parser.parse_args()
     sizes = sizes_from_spec(args.sizes)
-    if args.trials < 2 or (args.twiddled and len(sizes) > 20):
-        parser.error('need at least two trials and at most 20 sizes for the layout comparison')
+    if args.trials < 2:
+        parser.error('need at least two trials')
 
     variants = {'candidate': None}
     if platform.machine() == 'x86_64':
@@ -130,19 +130,20 @@ def main():
                 builds['twiddled_' + name] = new, features + [meta['control_feature']]
             else:
                 builds['previous_' + name] = old, features
-        # Limit peak compiler memory on the macOS runner. Keep paired
-        # revisions in identical batches and layout experiments in one build.
-        batch_size = 10 if args.baseline and sys.platform == 'darwin' else 20
+        # Limit peak compiler memory and use identical batches for each pair.
+        batch_size = 10 if sys.platform == 'darwin' else 20
         meta['batch_size'] = batch_size
         for start in range(0, len(sizes), batch_size):
             batch = sizes[start:start + batch_size]
             print(f'Building lengths {batch}', file=sys.stderr, flush=True)
             run_group(work, builds, batch, args.trials, current, control)
-        if args.twiddled:
-            binaries = args.output / 'bin'
-            binaries.mkdir(exist_ok=True)
-            for name in builds:
-                shutil.copy2(work / name, binaries / name)
+            if args.twiddled:
+                binaries = args.output / 'bin'
+                if len(sizes) > batch_size:
+                    binaries /= f'{batch[0]}-{batch[-1]}'
+                binaries.mkdir(parents=True, exist_ok=True)
+                for name in builds:
+                    shutil.copy2(work / name, binaries / name)
 
     key = 'twiddled_reusable' if args.twiddled else 'previous_reusable'
     document = {'metadata': meta, 'reusable': current, key: control}

@@ -48,6 +48,22 @@ class RegressionReport(unittest.TestCase):
                 self.assertEqual(list(map(len, batches)), lengths)
                 self.assertEqual([n for batch in batches for n in batch], list(range(1, 24)))
 
+    def test_layout_preserves_binaries_from_each_batch(self):
+        def build_batch(work, builds, sizes, *args):
+            for binary in builds:
+                (work / binary).write_text(str(sizes))
+
+        with TemporaryDirectory() as tmp:
+            args = ['sweep.py', '--sizes', '1-22', '--twiddled', '--output', tmp]
+            with patch('sys.argv', args), patch('sys.platform', 'linux'), patch.multiple(
+                    sweep, prepare=lambda src, dst: src, run_group=build_batch,
+                    command=lambda *a, **kw: '', focused_comparison=lambda *a: []), redirect_stdout(io.StringIO()):
+                sweep.main()
+            for binary in ('candidate', 'twiddled_candidate'):
+                for batch in (list(range(1, 21)), [21, 22]):
+                    path = Path(tmp) / 'bin' / f'{batch[0]}-{batch[-1]}' / binary
+                    self.assertEqual(path.read_text(), str(batch))
+
     def test_paired_builds(self):
         for layout in (False, True):
             with self.subTest(layout=layout), TemporaryDirectory() as tmp:
@@ -113,6 +129,17 @@ class RegressionReport(unittest.TestCase):
             self.assertEqual(git.call_args_list[1].args[0][-1], 'old..HEAD')
             self.assertEqual(meta['plan_changes'], [12])
             self.assertEqual(meta['declared_sizes'], [18, 27, 53, 54])
+
+    def test_backend_only_changes_are_targeted(self):
+        with TemporaryDirectory() as tmp:
+            old = Path(tmp)
+            script = old / 'crates/benches/analyze_families.py'
+            script.parent.mkdir(parents=True)
+            script.write_text('from analyze_families import planner')
+            prior = regressions.plans(old)
+            current = regressions.plans(sweep.ROOT)
+            changed = {n for n in current if prior[n] != current[n]}
+            self.assertEqual(changed, {68, 116, 124, 145, 153, 155, 161, 170, 171, 187, 190})
 
     def test_pair_by_trial_then_take_median(self):
         doc = shard()

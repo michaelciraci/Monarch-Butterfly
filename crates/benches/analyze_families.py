@@ -27,9 +27,21 @@ INTERLEAVED_SIZES = {8, 16, 32, 64, 128} | {2 * width for width in (5, 7, 11, 13
 } | {height * 16 for height in (7, 10, 11, 12)} | {7 * 24}
 
 
-def planner(n, precision, interleaved):
+# Backend-specific exceptions to the shared plan. Both AVX variants use
+# the same kernels here, including when SSE2 is the host default.
+PREFER_SPLIT = {
+    ('SSE2', 'f32'): {116, 124, 155},
+    ('SSE2', 'f64'): {145, 153, 161, 170, 171, 187, 190},
+    ('AVX', 'f32'): {68},
+    ('AVX', 'f64'): {68},
+}
+
+
+def planner(n, precision, interleaved, backend=None):
     # Mirrors FftPlan::algorithm with no audit features.
-    if interleaved and n in INTERLEAVED_SIZES:
+    if backend == 'AVX+FMA':
+        backend = 'AVX'
+    if interleaved and n in INTERLEAVED_SIZES and n not in PREFER_SPLIT.get((backend, precision), ()):
         return 'interleaved'
     fs = factors(n)
     prime = len(fs) == 1

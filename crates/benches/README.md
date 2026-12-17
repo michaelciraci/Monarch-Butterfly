@@ -48,7 +48,8 @@ native and x86-64-v3 builds on the same host. If native enables AVX-512,
 the job also runs `native-no-avx512` with native tuning and AVX-512F
 disabled. It checks that AVX2 and FMA remain enabled and no AVX-512
 features remain. Each artifact includes `results.json`, CPU details,
-effective target features and the timed binaries.
+effective target features and the timed binaries. The 22 lengths are measured
+in batches of 20 and 2 on Linux or 10, 10 and 2 on macOS. Each batch has its own directory under `bin/`.
 
 The Python utilities here only orchestrate CI and report results.
 Run their tests with `python3 -B -m unittest discover -s crates/benches`.
@@ -79,6 +80,11 @@ The first pass determines the number of four-bin groups at compile time.
 For example, a 13-point pass fills three groups and one lane of a fourth.
 The last group repeats a valid bin in the spare lanes. The second pass
 processes lanes independently and the final stores skip the duplicates.
+The table shows available interleaved plans. Paired CI timings favor the
+split composite plan for SSE2 f32 at 116, 124 and 155 and SSE2 f64 at
+145, 153, 161, 170, 171, 187 and 190. AVX and AVX+FMA use the split plan
+at 68 in both precisions. NEON keeps the interleaved plans at these lengths.
+
 Both passes use the same 13-point butterfly at length 169.
 
 The general second pass reads logical columns from four-column tiles.
@@ -99,7 +105,7 @@ Wider vectors use contiguous columns and twiddles. At lengths 10, 14, 22 and 26,
 these choices were faster for f64 and f32 respectively on Apple NEON.
 
 When the first pass has three rows and the width is coprime to three,
-the planner normally uses Good-Thomas at 12, 15, 21, 33, 39, 51, 57 and 69.
+the planner normally uses Good-Thomas at 12, 15, 21, 33, 39, 51, 57, 69, 87 and 93.
 The AVX and AVX+FMA backends use contiguous columns and twiddles
 when the compiler target enables AVX-512F. On the Xeon 6975P-C,
 LLVM generated costly masked loads for the strided permutation.

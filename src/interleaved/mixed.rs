@@ -214,7 +214,7 @@ fn first_pass<T: FftRoots<N>, const N: usize, const INVERSE: bool, const HEIGHT:
             pad([a.add(b), a.sub(b)])
         }
         3 => pad(three::<_, INVERSE>(at(0), at(1), at(2))),
-        4 => pad(four::<_, INVERSE>(from_fn(at))),
+        4 => pad(four::<_, INVERSE>(unrolled(at))),
         5 => pad(five::<_, N, INVERSE>([at(0), at(1), at(2), at(3), at(4)])),
         6 => pad(six::<_, INVERSE>([
             at(0),

@@ -146,6 +146,8 @@ type ScalarBackendOf<T> = <T as FftScalar>::Simd;
 pub trait SimdBackend<T: FftScalar> {
     type Vector: Copy;
     const LANES: usize;
+    /// Lengths where paired trials favored the split plan in both directions.
+    const PREFER_SPLIT: &'static [usize] = &[];
 
     #[cfg(feature = "simd-audit-avx")]
     /// A narrower backend for a partial vector. The default leaves the
@@ -352,6 +354,7 @@ mod sse_backend {
     impl SimdBackend<f32> for F32 {
         type Vector = __m128;
         const LANES: usize = 4;
+        const PREFER_SPLIT: &'static [usize] = &[116, 124, 155];
 
         #[inline(always)]
         unsafe fn load(ptr: *const f32) -> Self::Vector {
@@ -408,6 +411,7 @@ mod sse_backend {
     impl SimdBackend<f64> for F64 {
         type Vector = __m128d;
         const LANES: usize = 2;
+        const PREFER_SPLIT: &'static [usize] = &[145, 153, 161, 170, 171, 187, 190];
 
         #[inline(always)]
         unsafe fn load(ptr: *const f64) -> Self::Vector {
@@ -479,6 +483,7 @@ mod simd_backend {
     impl SimdBackend<f32> for F32 {
         type Vector = __m256;
         const LANES: usize = 8;
+        const PREFER_SPLIT: &'static [usize] = &[68];
 
         #[inline(always)]
         fn narrow() -> core::marker::PhantomData<impl SimdBackend<f32>> {
@@ -569,6 +574,7 @@ mod simd_backend {
     impl SimdBackend<f64> for F64 {
         type Vector = __m256d;
         const LANES: usize = 4;
+        const PREFER_SPLIT: &'static [usize] = &[68];
 
         #[inline(always)]
         fn narrow() -> core::marker::PhantomData<impl SimdBackend<f64>> {
@@ -1327,6 +1333,13 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 
     const fn algorithm<T: FftScalar>() -> Algorithm {
         if matches!(T::Simd::LANES, 2 | 4 | 8) && interleaved::supports(N) {
+            let mut exceptions = T::Simd::PREFER_SPLIT;
+            while let [size, rest @ ..] = exceptions {
+                if *size == N {
+                    return Self::ALGORITHM;
+                }
+                exceptions = rest;
+            }
             return Algorithm::Interleaved;
         }
         if Self::measured_rader::<T>() {
@@ -4095,6 +4108,23 @@ mod bluestein_regression {
     round_trip!(f32_round_trip, f32, 1e-4);
     round_trip!(f64_round_trip, f64, 1e-10);
 }
+
+#[cfg(all(test, target_arch = "x86_64"))]
+const _: () = {
+    // Check the active backend even when cross-compiling the test suite.
+    const AVX: bool = cfg!(all(feature = "simd-audit-avx", target_feature = "avx"));
+    macro_rules! check {
+        ($scalar:ty, $split:expr, $($n:literal),+) => {
+            $(assert!(matches!(FftPlan::<$n, false>::algorithm::<$scalar>(), Algorithm::Composite) == $split);)+
+        };
+    }
+    check!(f32, AVX, 68);
+    check!(f64, AVX, 68);
+    check!(f32, !AVX, 116, 124, 155);
+    check!(f64, false, 116, 124, 155);
+    check!(f64, !AVX, 145, 153, 161, 170, 171, 187, 190);
+    check!(f32, false, 145, 153, 161, 170, 171, 187, 190);
+};
 
 #[cfg(test)]
 mod rader_planner_tests {

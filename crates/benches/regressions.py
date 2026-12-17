@@ -30,8 +30,16 @@ def sizes_from_spec(spec):
 
 
 def plans(source):
-    planner = run_path(str(source / 'crates/benches/analyze_families.py'))['planner']
-    return {n: tuple(planner(n, p, interleaved=True) for p in ('f32', 'f64')) for n in range(1, 201)}
+    module = run_path(str(source / 'crates/benches/analyze_families.py'))
+    planner = module['planner']
+    # Older revisions used the same family on all SIMD backends.
+    def family(n, precision, backend):
+        if 'PREFER_SPLIT' in module:
+            return planner(n, precision, interleaved=True, backend=backend)
+        return planner(n, precision, interleaved=True)
+
+    return {n: tuple(family(n, p, backend) for backend in (None, 'SSE2', 'AVX', 'AVX+FMA')
+                     for p in ('f32', 'f64')) for n in range(1, 201)}
 
 
 def comparison_metadata(source, previous):
