@@ -317,7 +317,7 @@ fn public_dispatch() {
             check_size::<{ $height * $width }>();
         )*};
     }
-    check_pairs!(2; 11, 13);
+    check_pairs!(2; 5, 7, 11, 13);
     check_pairs!(3; 4, 5, 6, 7, 9, 11, 13, 15);
     check_pairs!(5; 4, 5, 6, 11, 13, 15, 20);
     check_pairs!(6; 4, 6, 9, 11, 13);

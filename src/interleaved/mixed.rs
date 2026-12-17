@@ -30,7 +30,7 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
             _ => {}
         }
     }
-    if fallback.is_none() && n.is_multiple_of(2) && matches!(n / 2, 11 | 13) {
+    if fallback.is_none() && n.is_multiple_of(2) && matches!(n / 2, 5 | 7 | 11 | 13) {
         return Some(2);
     }
     fallback

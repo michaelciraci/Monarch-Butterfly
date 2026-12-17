@@ -63,7 +63,7 @@ selected orientation when more than one factorization fits.
 
 | First pass | Second passes | Lengths in the same order |
 | --- | --- | --- |
-| 2 | 11, 13 | 22, 26 |
+| 2 | 5, 7, 11, 13 | 10, 14, 22, 26 |
 | 3 | 4, 5, 6, 7, 9, 11, 13, 15 | 12, 15, 18, 21, 27, 33, 39, 45 |
 | 5 | 4, 5, 6, 11, 13, 15, 20 | 20, 25, 30, 55, 65, 75, 100 |
 | 6 | 4, 6, 9, 11, 13 | 24, 36, 54, 66, 78 |
@@ -92,11 +92,11 @@ Widths 15, 18 and 20 use 3×5, 2×9 and 4×5, respectively.
 The permutation handles the ordering between the two factors without
 additional twiddle multiplications.
 
-At lengths 22 and 26, the two-row first pass adds and subtracts pairs
+At lengths 10, 14, 22 and 26, the two-row first pass adds and subtracts pairs
 of samples. With two scalar lanes per vector, the planner uses Good-Thomas.
 Wider vectors use contiguous columns and twiddles. On Apple NEON these
 choices were faster for f64 and f32, respectively. The layout comparison
-includes both lengths to check the same choice on Linux ARM and x86.
+includes all four lengths to check the same choice on Linux ARM and x86.
 
 When the first pass has three rows and the width is coprime to three,
 the planner normally uses Good-Thomas at 12, 15, 21, 33 and 39.
@@ -123,4 +123,4 @@ a 3×8 Good-Thomas decomposition.
 The 10-point pass uses a 2×5 Good-Thomas decomposition. Each 5-point
 transform shares the cosine and sine sums between opposite bins. The
 last transpose contains two padding lanes that are dropped at output.
-The standalone 10-point FFT keeps its existing plan.
+The standalone 10-point FFT uses the two-row plan with a 5-point second pass.

@@ -49,6 +49,10 @@ fn optimized_paths_match_rustfft_in_both_directions() {
     check::<8, _>(1e-5_f32);
     check::<9, _>(1e-5_f32);
     check::<9, _>(1e-11_f64);
+    check::<10, _>(1e-5_f32);
+    check::<10, _>(1e-11_f64);
+    check::<14, _>(1e-5_f32);
+    check::<14, _>(1e-11_f64);
     check::<15, _>(1e-5_f32);
     check::<16, _>(1e-5_f32);
     check::<18, _>(1e-5_f32);
