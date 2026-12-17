@@ -9,7 +9,7 @@ pub(super) mod single;
 // Try first-pass butterflies in order of preference. A second pass can
 // serve every compatible first pass without registering their products.
 pub(super) const fn radix(n: usize) -> Option<usize> {
-    let heights = [7, 11, 12, 10, 6, 3, 9, 5, 13];
+    let heights = [7, 11, 12, 10, 6, 3, 9, 5, 13, 2, 4];
     let mut fallback = None;
     let mut i = 0;
     while i < heights.len() {
@@ -21,9 +21,11 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
         match n / height {
             // Prefer the measured 6 × 11 orientation over 11 × 6.
             6 if height == 11 => continue,
-            4 | 6 | 8 | 9 | 11 | 12 | 13 | 15 | 17 | 18 | 19 | 20 | 23 | 29 | 31 => {
-                return Some(height)
-            }
+            // Reuse the large odd second passes with power-of-two rows.
+            17 | 19 | 23 | 29 | 31 => return Some(height),
+            5 | 7 | 11 | 13 if height == 2 && fallback.is_none() => return Some(height),
+            _ if matches!(height, 2 | 4) => continue,
+            4 | 6 | 8 | 9 | 11 | 12 | 13 | 15 | 18 | 20 => return Some(height),
             // The wide output permutations support specific row counts.
             16 if matches!(height, 7 | 10 | 11 | 12) => return Some(height),
             24 if height == 7 => return Some(height),
@@ -31,12 +33,6 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
             5 | 7 | 10 | 14 | 21 | 28 if fallback.is_none() => fallback = Some(height),
             _ => {}
         }
-    }
-    if fallback.is_none()
-        && n.is_multiple_of(2)
-        && matches!(n / 2, 5 | 7 | 11 | 13 | 17 | 19 | 23 | 29 | 31)
-    {
-        return Some(2);
     }
     fallback
 }
@@ -218,6 +214,7 @@ fn first_pass<T: FftRoots<N>, const N: usize, const INVERSE: bool, const HEIGHT:
             pad([a.add(b), a.sub(b)])
         }
         3 => pad(three::<_, INVERSE>(at(0), at(1), at(2))),
+        4 => pad(four::<_, INVERSE>(from_fn(at))),
         5 => pad(five::<_, N, INVERSE>([at(0), at(1), at(2), at(3), at(4)])),
         6 => pad(six::<_, INVERSE>([
             at(0),
@@ -292,7 +289,7 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
             }
         };
     }
-    dispatch!(2, 3, 5, 6, 7, 9, 10, 11, 12, 13)
+    dispatch!(2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13)
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
