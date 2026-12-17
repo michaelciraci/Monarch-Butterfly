@@ -11,7 +11,6 @@ from statistics import geometric_mean, median
 from scorecard import CASES, PRIMARY, reusable_trials, runner
 
 
-# Compare the active planners. Split controls belong to the RustFFT scorecard.
 IMPLEMENTATIONS = {'candidate': None, 'avx_backend': 'simd-audit-avx', 'avx_fma': 'simd-audit-fma'}
 
 

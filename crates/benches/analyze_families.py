@@ -16,10 +16,10 @@ def factors(n):
 
 # Mirror the combinations in interleaved::mixed. Orientation only affects
 # scheduling, so the analysis needs the set of products, not the ranking.
-INTERLEAVED_SIZES = {8, 16, 32, 64, 128} | {2 * width for width in (5, 7, 11, 13)} | {
+INTERLEAVED_SIZES = {8, 16, 32, 64, 128} | {2 * width for width in (5, 7, 11, 13, 17, 19, 23)} | {
     height * width
     for height in (3, 5, 6, 7, 9, 10, 11, 12, 13)
-    for width in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 20, 21, 28)
+    for width in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 28)
     if height * width <= 200
 } | {height * 16 for height in (7, 10, 11, 12)} | {7 * 24}
 

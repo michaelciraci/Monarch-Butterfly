@@ -68,9 +68,8 @@ def focused_comparison(document, control_key='previous_reusable'):
     """Compare consecutive launches and track drift in the RustFFT reference."""
     meta = document['metadata']
     variants, trials = meta['variants'], meta['trials']
-    paired = {name: v for name, v in variants.items() if name in IMPLEMENTATIONS}
     current = reusable_trials(document['reusable'], variants, trials)
-    previous = reusable_trials(document[control_key], paired, trials)
+    previous = reusable_trials(document[control_key], variants, trials)
     grouped = {}
     for key, (before, old_reference) in previous.items():
         now, reference = current[key]
@@ -95,8 +94,6 @@ def main():
     variants = {'candidate': None}
     if platform.machine() == 'x86_64':
         variants.update(IMPLEMENTATIONS)
-        if args.baseline:
-            variants.update(split_base='planner-audit-split', split_fma='simd-audit-fma,planner-audit-split')
     meta = dict(machine=platform.machine(), platform=platform.platform(),
                 revision=command(['git', 'rev-parse', 'HEAD'], cwd=ROOT),
                 dirty_checkout=bool(command(['git', 'status', '--porcelain'], cwd=ROOT)),
@@ -127,11 +124,11 @@ def main():
             old = prepare(args.baseline.resolve(), work / 'baseline')
         builds = {}
         for name, feature in variants.items():
-            features = feature.split(',') if feature else []
+            features = [feature] if feature else []
             builds[name] = new, features + ([meta['candidate_feature']] if args.twiddled else [])
             if args.twiddled:
                 builds['twiddled_' + name] = new, features + [meta['control_feature']]
-            elif name in IMPLEMENTATIONS:
+            else:
                 builds['previous_' + name] = old, features
         # Limit peak compiler memory on the macOS runner. Keep paired
         # revisions in identical batches and layout experiments in one build.

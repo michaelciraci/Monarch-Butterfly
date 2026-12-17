@@ -13,8 +13,7 @@ exclude = ["assets/", ".*"]
 
 [features]
 std = ["num-traits/std"]
-# Controls for the backend scorecard and the Good–Thomas comparison.
-planner-audit-split = []
+# Controls for the manual Good–Thomas layout comparison.
 planner-audit-twiddled = []
 planner-audit-coprime = []
 # Compile-time-only backend experiment; requires an AVX-enabled target.

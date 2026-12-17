@@ -287,7 +287,7 @@ fn rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 fn public_dispatch() {
     use super::{Algorithm, FftPlan};
     fn check<T: FftScalar, const N: usize, const INVERSE: bool>() {
-        let expected = !cfg!(feature = "planner-audit-split") && T::Simd::LANES > 1;
+        let expected = T::Simd::LANES > 1;
         assert_eq!(
             matches!(
                 FftPlan::<N, INVERSE>::algorithm::<T>(),
@@ -317,14 +317,14 @@ fn public_dispatch() {
             check_size::<{ $height * $width }>();
         )*};
     }
-    check_pairs!(2; 5, 7, 11, 13);
-    check_pairs!(3; 4, 5, 6, 7, 9, 11, 13, 15);
-    check_pairs!(5; 4, 5, 6, 11, 13, 15, 20);
-    check_pairs!(6; 4, 6, 9, 11, 13);
-    check_pairs!(7; 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 21, 24, 28);
-    check_pairs!(9; 9, 13, 15, 18, 21);
-    check_pairs!(10; 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 20);
-    check_pairs!(11; 4, 8, 9, 11, 12, 13, 14, 15, 16, 18);
+    check_pairs!(2; 5, 7, 11, 13, 17, 19, 23);
+    check_pairs!(3; 4, 5, 6, 7, 9, 11, 13, 15, 17, 19, 23);
+    check_pairs!(5; 4, 5, 6, 11, 13, 15, 17, 19, 20, 23);
+    check_pairs!(6; 4, 6, 9, 11, 13, 17, 19, 23);
+    check_pairs!(7; 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 28);
+    check_pairs!(9; 9, 13, 15, 17, 18, 19, 21);
+    check_pairs!(10; 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 17, 19, 20);
+    check_pairs!(11; 4, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18);
     check_pairs!(12; 4, 6, 8, 9, 12, 13, 15, 16);
     check_pairs!(13; 4, 8, 13, 14, 15);
     assert!(matches!(

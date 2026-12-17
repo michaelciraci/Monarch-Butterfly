@@ -21,7 +21,7 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
         match n / height {
             // Prefer the measured 6 × 11 orientation over 11 × 6.
             6 if height == 11 => continue,
-            4 | 6 | 8 | 9 | 11 | 12 | 13 | 15 | 18 | 20 => return Some(height),
+            4 | 6 | 8 | 9 | 11 | 12 | 13 | 15 | 17 | 18 | 19 | 20 | 23 => return Some(height),
             // The wide output permutations support specific row counts.
             16 if matches!(height, 7 | 10 | 11 | 12) => return Some(height),
             24 if height == 7 => return Some(height),
@@ -30,7 +30,8 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
             _ => {}
         }
     }
-    if fallback.is_none() && n.is_multiple_of(2) && matches!(n / 2, 5 | 7 | 11 | 13) {
+    if fallback.is_none() && n.is_multiple_of(2) && matches!(n / 2, 5 | 7 | 11 | 13 | 17 | 19 | 23)
+    {
         return Some(2);
     }
     fallback
@@ -349,9 +350,12 @@ fn plan<
         13 => odd::<_, N, INVERSE, 13, 6>(at),
         14 => coprime::finish::<_, N, INVERSE, 14>(at),
         15 => coprime::finish::<_, N, INVERSE, 15>(at),
+        17 => odd::<_, N, INVERSE, 17, 8>(at),
         18 => coprime::finish::<_, N, INVERSE, 18>(at),
+        19 => odd::<_, N, INVERSE, 19, 9>(at),
         20 => coprime::finish::<_, N, INVERSE, 20>(at),
         21 => coprime::finish::<_, N, INVERSE, 21>(at),
+        23 => odd::<_, N, INVERSE, 23, 11>(at),
         28 => coprime::finish::<_, N, INVERSE, 28>(at),
     );
     let left = columns::<_, N, INVERSE, HEIGHT, GROUPS>(input, width, 0);

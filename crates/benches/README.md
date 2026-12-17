@@ -29,9 +29,8 @@ combines all four jobs and requires all 800 cases per backend.
 | `regressions.csv` | Geometric mean time change against the previous revision |
 | `regression-cases.csv` | Paired ratios and repeated slowdowns by case |
 
-The five primary rows cover the two NEON hosts, SSE2, AVX and AVX+FMA.
-Two x86 controls disable the interleaved planner. The runner compares the
-same backend on both revisions using the current benchmark and lockfile.
+The five rows cover the two NEON hosts, SSE2, AVX and AVX+FMA.
+The runner compares the same backend on both revisions using the current benchmark and lockfile.
 It alternates launch order and pairs each trial before taking the median.
 Compare revisions within a run because runner hardware can change between runs.
 
@@ -40,7 +39,9 @@ The report infers planner family changes. To identify kernel changes too,
 add a commit trailer such as `FFT-Sizes: 18,27,45` or set the manual
 `affected_sizes` input. All sizes remain in the report.
 
-The **Good-Thomas layout comparison** workflow pairs `planner-audit-coprime`
+To run the **Good-Thomas layout comparison** manually on the current branch,
+use `gh workflow run avx-backend-audit.yml --ref "$(git branch --show-current)"`.
+The workflow pairs `planner-audit-coprime`
 with `planner-audit-twiddled` on the same revision. Ratios below 1 favor
 Good-Thomas. Lengths 18, 27 and 45 serve as controls. The x86 job compares
 native and x86-64-v3 builds on the same host. If native enables AVX-512,
@@ -62,14 +63,14 @@ selected orientation when more than one factorization fits.
 
 | First pass | Second passes | Lengths in the same order |
 | --- | --- | --- |
-| 2 | 5, 7, 11, 13 | 10, 14, 22, 26 |
-| 3 | 4, 5, 6, 7, 9, 11, 13, 15 | 12, 15, 18, 21, 27, 33, 39, 45 |
-| 5 | 4, 5, 6, 11, 13, 15, 20 | 20, 25, 30, 55, 65, 75, 100 |
-| 6 | 4, 6, 9, 11, 13 | 24, 36, 54, 66, 78 |
-| 7 | 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 21, 24, 28 | 28, 35, 42, 49, 56, 63, 70, 77, 84, 91, 98, 105, 112, 126, 140, 147, 168, 196 |
-| 9 | 9, 13, 15, 18, 21 | 81, 117, 135, 162, 189 |
-| 10 | 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 20 | 40, 50, 60, 80, 90, 110, 120, 130, 150, 160, 200 |
-| 11 | 4, 8, 9, 11, 12, 13, 14, 15, 16, 18 | 44, 88, 99, 121, 132, 143, 154, 165, 176, 198 |
+| 2 | 5, 7, 11, 13, 17, 19, 23 | 10, 14, 22, 26, 34, 38, 46 |
+| 3 | 4, 5, 6, 7, 9, 11, 13, 15, 17, 19, 23 | 12, 15, 18, 21, 27, 33, 39, 45, 51, 57, 69 |
+| 5 | 4, 5, 6, 11, 13, 15, 17, 19, 20, 23 | 20, 25, 30, 55, 65, 75, 85, 95, 100, 115 |
+| 6 | 4, 6, 9, 11, 13, 17, 19, 23 | 24, 36, 54, 66, 78, 102, 114, 138 |
+| 7 | 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 28 | 28, 35, 42, 49, 56, 63, 70, 77, 84, 91, 98, 105, 112, 119, 126, 133, 140, 147, 161, 168, 196 |
+| 9 | 9, 13, 15, 17, 18, 19, 21 | 81, 117, 135, 153, 162, 171, 189 |
+| 10 | 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 17, 19, 20 | 40, 50, 60, 80, 90, 110, 120, 130, 150, 160, 170, 190, 200 |
+| 11 | 4, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18 | 44, 88, 99, 121, 132, 143, 154, 165, 176, 187, 198 |
 | 12 | 4, 6, 8, 9, 12, 13, 15, 16 | 48, 72, 96, 108, 144, 156, 180, 192 |
 | 13 | 4, 8, 13, 14, 15 | 52, 104, 169, 182, 195 |
 
@@ -91,14 +92,13 @@ Widths 15, 18 and 20 use 3×5, 2×9 and 4×5, respectively.
 The permutation handles the ordering between the two factors without
 additional twiddle multiplications.
 
-At lengths 10, 14, 22 and 26, the two-row first pass adds and subtracts pairs
+The two-row first pass adds and subtracts pairs
 of samples. With two scalar lanes per vector, the planner uses Good-Thomas.
-Wider vectors use contiguous columns and twiddles. On Apple NEON these
-choices were faster for f64 and f32, respectively. The layout comparison
-includes all four lengths to check the same choice on Linux ARM and x86.
+Wider vectors use contiguous columns and twiddles. At lengths 10, 14, 22 and 26,
+these choices were faster for f64 and f32 respectively on Apple NEON.
 
 When the first pass has three rows and the width is coprime to three,
-the planner normally uses Good-Thomas at 12, 15, 21, 33 and 39.
+the planner normally uses Good-Thomas at 12, 15, 21, 33, 39, 51, 57 and 69.
 The AVX and AVX+FMA backends use contiguous columns and twiddles
 when the compiler target enables AVX-512F. On the Xeon 6975P-C,
 LLVM generated costly masked loads for the strided permutation.
@@ -113,7 +113,7 @@ tiles. The same 9-point butterfly built from two radix-3 stages finishes
 each group of up to four first-pass bins. The 81-point plan uses that
 butterfly on both passes. The standalone 9-point plan is unchanged.
 
-The 7-, 11- and 13-point butterflies share a symmetric DFT. Each
+The 7-, 11-, 13-, 17-, 19- and 23-point butterflies share a symmetric DFT. Each
 opposite pair of samples contributes one sum and one difference.
 The two corresponding output bins share the cosine sum and use
 opposite signs for the sine term. At 168 points the second pass uses

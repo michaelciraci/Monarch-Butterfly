@@ -74,7 +74,7 @@ class RegressionReport(unittest.TestCase):
                         redirect_stdout(io.StringIO()):
                     sweep.main()
                 doc = json.loads((path / 'results.json').read_text())
-                self.assertEqual(len(builds), 6 if layout else 8)
+                self.assertEqual(len(builds), 6)
                 for name in ('candidate', 'avx_backend', 'avx_fma'):
                     control = ('twiddled_' if layout else 'previous_') + name
                     source, features = builds[name]

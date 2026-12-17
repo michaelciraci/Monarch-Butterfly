@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Build a seven-backend scorecard from one complete workflow run."""
+"""Build a five-backend scorecard from one complete workflow run."""
 import argparse
 import csv
 import json
 import math
 from pathlib import Path
 from statistics import median
-
 
 
 # Keep the scorecard and the revision comparison on the same backends.
@@ -16,12 +15,8 @@ PRIMARY = {
     'x86': {'candidate': 'SSE2', 'avx_backend': 'AVX', 'avx_fma': 'AVX+FMA'},
 }
 METRICS = {'avx_backend': 'avx', 'avx_fma': 'fma'}
-PRIMARY_ROWS = tuple((label, host, METRICS.get(name, name))
-                     for host, builds in PRIMARY.items() for name, label in builds.items())
-BACKENDS = PRIMARY_ROWS + (
-    ('SSE2 (split control)', 'x86', 'split_base'),
-    ('AVX+FMA (split control)', 'x86', 'split_fma'),
-)
+BACKENDS = tuple((label, host, METRICS.get(name, name))
+                 for host, builds in PRIMARY.items() for name, label in builds.items())
 CASES = {(n, precision, direction) for n in range(1, 201)
          for precision in ('f32', 'f64') for direction in ('forward', 'inverse')}
 
@@ -119,9 +114,6 @@ def report(scores, revision, output):
             print(f'| {label} | {wins} | {losses} | {ties} | {rate:.2%} |')
     print('\nEach row covers 200 lengths × two precisions × two directions. '
           'The median within-trial time ratio determines the winner.')
-    if 'SSE2 (split control)' in scores:
-        print('The first five rows use the current planner. The two split controls disable '
-              'interleaved kernels on the same x86 backends.')
     print('Both libraries reuse the same aligned input and output buffers. '
           'RustFFT uses automatic planning and `process_immutable_with_scratch`.\n')
 

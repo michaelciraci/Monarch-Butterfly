@@ -1326,10 +1326,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     }
 
     const fn algorithm<T: FftScalar>() -> Algorithm {
-        if !cfg!(feature = "planner-audit-split")
-            && matches!(T::Simd::LANES, 2 | 4 | 8)
-            && interleaved::supports(N)
-        {
+        if matches!(T::Simd::LANES, 2 | 4 | 8) && interleaved::supports(N) {
             return Algorithm::Interleaved;
         }
         if Self::measured_rader::<T>() {
@@ -4147,24 +4144,6 @@ mod rader_planner_tests {
 
 #[cfg(test)]
 mod planner_tests {
-    #[cfg(feature = "planner-audit-split")]
-    #[test]
-    fn split_control_preserves_alternative_plans() {
-        use super::{Algorithm, FftPlan};
-        for plan in [
-            FftPlan::<24, false>::algorithm::<f32>(),
-            FftPlan::<48, true>::algorithm::<f64>(),
-        ] {
-            assert!(matches!(plan, Algorithm::Radix3PowerOfTwo));
-        }
-        for plan in [
-            FftPlan::<96, false>::algorithm::<f32>(),
-            FftPlan::<192, true>::algorithm::<f64>(),
-        ] {
-            assert!(matches!(plan, Algorithm::Composite));
-        }
-    }
-
     #[test]
     fn default_factor_order_is_unchanged() {
         let plan = super::CooleyTukey::<192, false>::FACTORIZATION;
