@@ -287,14 +287,16 @@ fn rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 fn public_dispatch() {
     use super::{Algorithm, FftPlan};
     fn check<T: FftScalar, const N: usize, const INVERSE: bool>() {
-        let expected = T::Simd::LANES > 1;
-        assert_eq!(
-            matches!(
-                FftPlan::<N, INVERSE>::algorithm::<T>(),
-                Algorithm::Interleaved
-            ),
-            expected,
-            "size {N}"
+        let plan = FftPlan::<N, INVERSE>::algorithm::<T>();
+        let correct = if T::Simd::PREFER_SPLIT.contains(&N) {
+            matches!(plan, Algorithm::Composite)
+        } else {
+            matches!(plan, Algorithm::Interleaved) == (T::Simd::LANES > 1)
+        };
+        assert!(
+            correct,
+            "unexpected plan for size {N}, {}, inverse={INVERSE}",
+            core::any::type_name::<T>()
         );
     }
     fn check_size<const N: usize>() {
