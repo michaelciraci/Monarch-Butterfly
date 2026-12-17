@@ -17,11 +17,10 @@ The **Full backend scorecard** workflow runs the same benchmark on Apple
 Silicon, Linux ARM and Linux x86. Open the job summary for results or
 download the `backend-scorecard` artifact.
 
-Linux splits the sweep into four jobs per architecture. Apple Silicon
-runs all 200 lengths in one job to reduce macOS runner requests. To limit
-compiler memory, paired builds cover up to 10 lengths on macOS and 20
-on Linux. The report requires all 800 cases
-on every backend, including Apple Silicon.
+Each platform runs four jobs covering 50 lengths each. Every job benchmarks
+both revisions on the same runner. To limit compiler memory, paired builds
+cover 10 lengths at a time on macOS and up to 20 on Linux. The report
+combines all four jobs and requires all 800 cases per backend.
 
 | File | Contents |
 | --- | --- |
