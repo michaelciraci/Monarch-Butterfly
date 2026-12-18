@@ -84,12 +84,23 @@ pub(crate) const fn estimate(h: usize, c: usize, lanes: usize, original: bool) -
     if !original && (repeated > h * c || (w == 2 && columns <= 3 && repeated != 0)) {
         return usize::MAX;
     }
+    // On x86, overlapping tiles can keep first-pass bins live across
+    // transposes. Budget a split tile alongside the bins, charging a
+    // store/reload per excess register per column group. Approximate
+    // repeated complex twiddles by four multiplies and two adds.
+    let overlap_work = if cfg!(target_arch = "x86_64") && repeated != 0 {
+        let excess = (2 * h + 2 * w).saturating_sub(16);
+        2 * excess * columns + 6 * repeated / w
+    } else {
+        0
+    };
     // Each tile shuffles both components through log2(w) stages. Account
     // separately for the two components of redundant intermediate stores.
     columns * work(h)
         + rows * work(c)
         + rows * columns * 2 * w * w.ilog2() as usize
         + 2 * repeated / w
+        + overlap_work
 }
 
 #[inline(always)]

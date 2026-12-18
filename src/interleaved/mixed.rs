@@ -102,8 +102,8 @@ const fn select(n: usize, lanes: usize, original: Option<usize>) -> Option<usize
             w.div_ceil(4) * h * crate::radix_sum(crate::factorize(h))
                 + h.div_ceil(4) * w * crate::radix_sum(crate::factorize(w))
         } else {
-            // Split pass costs are symmetric. Keep the smaller butterfly
-            // first to limit live values during the transpose.
+            // Keep the smaller butterfly first to limit live values
+            // during the transpose.
             if h > w {
                 continue;
             }
@@ -622,4 +622,25 @@ fn native_factors_avoid_excess_overlap() {
         radix(30)
     );
     assert_eq!(scheduled_radix(27, lanes), radix(27));
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    feature = "planner-audit-cost",
+    not(any(feature = "simd-audit-interleaved", feature = "simd-audit-tiles"))
+))]
+#[test]
+fn overlapping_tiles_respect_first_pass_pressure() {
+    let single = <f32 as FftScalar>::Simd::LANES;
+    let double = <f64 as FftScalar>::Simd::LANES;
+    for n in [56, 72, 84] {
+        assert_eq!(scheduled_radix(n, single), Some(4));
+    }
+    assert_eq!(scheduled_radix(96, single), Some(8));
+    if double == 2 {
+        assert_eq!(scheduled_radix(56, double), Some(7));
+    } else {
+        assert_eq!(scheduled_radix(56, double), Some(4));
+        assert_eq!(scheduled_radix(84, double), Some(4));
+    }
 }

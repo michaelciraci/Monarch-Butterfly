@@ -73,14 +73,16 @@ The final column is the median of paired candidate/control times.
 The experiment keeps the regular four-column plan as a fallback. It
 searches the same factor pairs for a split layout accepted by the native
 scheduler. Each pair uses the widest supported vector that fits both
-dimensions, including the existing 128-bit fallback on AVX. For symmetric
-costs, the smaller butterfly runs first. Length 54 can change from 3×18
+dimensions, including the existing 128-bit fallback on AVX. The smaller
+butterfly runs first. Length 54 can change from 3×18
 to 6×9, while 27 has no alternative pair in the catalog.
 
 The score charges both passes for whole vectors, estimates excess live
 inputs against 32 NEON or 16 x86 vector registers, and includes transpose
 and repeated store costs. The register budget approximates pressure even
-on targets with extra registers. A new pair must fill at least half the
+on targets with extra registers. For overlapping x86 tiles, the score also
+charges for repeated twiddle products and estimates how many first-pass
+outputs spill while transposing a tile. A new pair must fill at least half the
 tile area with distinct samples. For two lanes and at most three column
 groups, it must fill the tiles completely. Forced interleaved and full-width
 tile audits retain the regular factorization.
