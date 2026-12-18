@@ -63,7 +63,8 @@ class FocusedBenchmarks(unittest.TestCase):
                     redirect_stdout(io.StringIO()):
                 quick.main()
             self.assertEqual([call.args[-2:] for call in build.call_args_list],
-                             [([109, 181], []), ([109, 181], ['planner-audit-rader'])])
+                             [([109, 181], ['planner-audit-prime-control']),
+                              ([109, 181], ['planner-audit-rader'])])
 
     def test_default_build_has_no_backend_override(self):
         with TemporaryDirectory() as tmp:

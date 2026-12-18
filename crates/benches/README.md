@@ -34,11 +34,14 @@ The harness saves raw measurements in `target/quick.json` unless given
 `--output`. The test checks numerical accuracy for every timed transform.
 Timing changes are informational. This sample does not estimate a full scorecard.
 
-`--rader` pairs the default plans at 109 and 181 with `planner-audit-rader`.
-The default uses direct odd butterflies except at 181 f64, which already
-uses Rader with a generic inner FFT. The experiment uses the interleaved
-108- and 180-point transforms for the cyclic convolutions in both precisions.
-A rader/control ratio below 1 favors the experiment.
+`--rader` pairs `planner-audit-prime-control` with `planner-audit-rader`
+at 109 and 181. The control uses direct odd butterflies except at 181 f64,
+which uses Rader with a generic inner FFT. The candidate reuses the
+interleaved 108- and 180-point transforms for the cyclic convolutions.
+AVX+FMA and Apple Silicon use this candidate by default for both precisions.
+In [the x86 comparison](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50214077391)
+it won 32/32 paired trials and beat RustFFT in all eight cases.
+The geometric mean of the eight median time ratios was 0.374.
 
 `--columns` compares a four-column control with `planner-audit-columns` at
 11 affected lengths plus control 28. Where one vector holds one complex
@@ -60,9 +63,11 @@ it won all 64 trials per reference at those lengths. Lengths 56, 88
 and 96 retain four columns.
 
 On ARM the column test compares NEON against automatic RustFFT.
-Apple Silicon now uses one column by default for f64 at 88, 96, 153, 161,
-170, 171, 187 and 190. Both architectures use `planner-audit-four` for the control so
-the test continues to compare different schedules.
+Apple Silicon and Linux AArch64 use one column by default for f64 at
+88, 96, 153, 161, 170, 171, 187 and 190. In the same run, Linux ARM won
+64/64 paired trials at those lengths and reduced geometric mean time by
+7.3%. Four columns won every trial at 56, 145 and 155. Both architectures
+use `planner-audit-four` for the control.
 
 ## Full CI reports
 

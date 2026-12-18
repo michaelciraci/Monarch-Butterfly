@@ -21,8 +21,10 @@ pub(in crate::interleaved) const fn preferred(n: usize, lanes: usize) -> bool {
         {
             return true;
         }
-        if cfg!(all(target_arch = "aarch64", target_vendor = "apple"))
-            && matches!(n, 88 | 96 | 153 | 161 | 170 | 171 | 187 | 190)
+        if cfg!(all(
+            target_arch = "aarch64",
+            any(target_vendor = "apple", target_os = "linux")
+        )) && matches!(n, 88 | 96 | 153 | 161 | 170 | 171 | 187 | 190)
         {
             return true;
         }
@@ -149,16 +151,19 @@ fn column_schedule_tracks_vector_width() {
     assert!(!preferred(28, 2));
     let audit = cfg!(feature = "planner-audit-columns");
     let defaults = !cfg!(feature = "planner-audit-four");
-    let apple = cfg!(all(target_arch = "aarch64", target_vendor = "apple"));
+    let neon = cfg!(all(
+        target_arch = "aarch64",
+        any(target_vendor = "apple", target_os = "linux")
+    ));
     let x86 = cfg!(target_arch = "x86_64");
     assert_eq!(preferred(56, 2), audit);
     for n in [88, 96] {
-        assert_eq!(preferred(n, 2), audit || defaults && apple);
+        assert_eq!(preferred(n, 2), audit || defaults && neon);
     }
     for n in [145, 155] {
         assert_eq!(preferred(n, 2), audit || defaults && x86);
     }
     for n in [153, 161, 170, 171, 187, 190] {
-        assert_eq!(preferred(n, 2), audit || defaults && (apple || x86));
+        assert_eq!(preferred(n, 2), audit || defaults && (neon || x86));
     }
 }

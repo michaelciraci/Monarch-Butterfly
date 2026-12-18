@@ -21,6 +21,7 @@ simd-audit-sse2 = []
 planner-audit-columns = []
 planner-audit-four = []
 planner-audit-rader = []
+planner-audit-prime-control = []
 simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]
 

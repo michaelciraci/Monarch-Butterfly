@@ -56,8 +56,7 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         interleaved::apply::<T, N, INVERSE>(input, output);
         return;
     }
-    #[cfg(feature = "planner-audit-rader")]
-    if const { matches!(N, 109 | 181) && matches!(T::Simd::LANES, 2 | 4 | 8) }
+    if const { prefer_interleaved_rader(N, T::Simd::LANES) }
         && T::try_interleaved_rader::<INVERSE>(input, output)
     {
         return;
@@ -787,7 +786,6 @@ pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 
     // The concrete scalar impls also have roots for the inner length.
-    #[cfg(feature = "planner-audit-rader")]
     fn try_interleaved_rader<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
@@ -821,7 +819,6 @@ pub trait FftRoots<const N: usize>: FftScalar {
 macro_rules! impl_fft_roots {
     ($scalar:ty) => {
         impl<const N: usize> FftRoots<N> for $scalar {
-            #[cfg(feature = "planner-audit-rader")]
             #[inline(always)]
             fn try_interleaved_rader<const INVERSE: bool>(
                 input: &[Complex<Self>; N],
@@ -1293,6 +1290,20 @@ const fn prefer_direct_odd<const N: usize>() -> bool {
     N * N <= N * radix_sum + 32 * plan.len
 }
 
+// Paired trials covered both precisions and directions on AVX+FMA
+// and Apple NEON. The audit build can exercise other SIMD backends.
+const fn prefer_interleaved_rader(n: usize, lanes: usize) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    let measured = USE_FMA;
+    #[cfg(not(target_arch = "x86_64"))]
+    let measured = cfg!(all(target_arch = "aarch64", target_vendor = "apple"));
+
+    matches!(n, 109 | 181)
+        && matches!(lanes, 2 | 4 | 8)
+        && !cfg!(feature = "planner-audit-prime-control")
+        && (measured || cfg!(feature = "planner-audit-rader"))
+}
+
 // The generic inner FFT handles small-radix factors up to 11.
 const fn supports_rader(n: usize) -> bool {
     if n < 17 || !is_prime(n) {
@@ -1399,8 +1410,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 struct Rader<const N: usize, const INVERSE: bool>;
 
 impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
-    const ACTIVE: bool =
-        (N >= 160 || (cfg!(feature = "planner-audit-rader") && N == 109)) && supports_rader(N);
+    const ACTIVE: bool = N == 109 || (N >= 160 && supports_rader(N));
     const LEN: usize = if N > 1 { N - 1 } else { 1 };
 
     const GENERATOR: usize = {
@@ -1474,7 +1484,6 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
 
     // Both inner lengths have a two-pass SIMD FFT. Fold normalization into
     // the fixed spectrum so the final permutation only adds the DC offset.
-    #[cfg(feature = "planner-audit-rader")]
     fn interleaved<T: FftRoots<M>, const M: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
@@ -4170,6 +4179,29 @@ mod bluestein_regression {
 #[cfg(test)]
 mod rader_planner_tests {
     use super::{supports_rader, Algorithm, FftPlan};
+
+    #[test]
+    fn interleaved_rader_scope() {
+        let enabled = !cfg!(feature = "planner-audit-prime-control")
+            && (cfg!(feature = "planner-audit-rader")
+                || cfg!(all(target_arch = "aarch64", target_vendor = "apple"))
+                || cfg!(all(
+                    target_arch = "x86_64",
+                    target_feature = "avx",
+                    target_feature = "fma",
+                    not(feature = "simd-audit-sse2"),
+                    any(not(feature = "simd-audit-avx"), feature = "simd-audit-fma")
+                )));
+        for n in 1..=200 {
+            assert!(!super::prefer_interleaved_rader(n, 1));
+            for lanes in [2, 4, 8] {
+                assert_eq!(
+                    super::prefer_interleaved_rader(n, lanes),
+                    enabled && matches!(n, 109 | 181)
+                );
+            }
+        }
+    }
 
     #[test]
     fn selects_smooth_prime_lengths_only() {

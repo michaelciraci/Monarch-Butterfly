@@ -49,7 +49,7 @@ def report(rows, variants, trials):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--rader', action='store_true', help='pair interleaved Rader with the default prime plans')
+    mode.add_argument('--rader', action='store_true', help='pair interleaved Rader with the previous prime plans')
     mode.add_argument('--columns', action='store_true', help='pair narrow f64 with four columns on SSE2 or NEON')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
     parser.add_argument('--trials', type=int, default=4)
@@ -63,6 +63,7 @@ def main():
     features = {'default': []}
     references = ['auto']
     if args.rader:
+        features['default'] = ['planner-audit-prime-control']
         features['rader'] = ['planner-audit-rader']
     if args.columns:
         if machine == 'x86_64':
