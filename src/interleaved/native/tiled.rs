@@ -17,12 +17,22 @@ pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
 }
 
 // Keep small squares and the x86 radix-2 square kernels interleaved.
-// With two lanes, bound the input register count on both passes.
+// Each split input uses two registers. On NEON, allow a larger second
+// butterfly when each transposed row fills at least two vectors. This
+// pass loads split data directly and needs no twiddles or transpose.
 const fn prefer_split(h: usize, c: usize, w: usize) -> bool {
     if h == c && (h <= 4 || (h.is_power_of_two() && (cfg!(target_arch = "x86_64") || w == 2))) {
         return false;
     }
-    w > 2 || (2 * h <= 16 && 2 * c <= 16)
+    if w > 2 {
+        return true;
+    }
+    let second_budget = if cfg!(target_arch = "aarch64") && h >= 2 * w {
+        32
+    } else {
+        16
+    };
+    2 * h <= 16 && 2 * c <= second_budget
 }
 
 #[inline(always)]
@@ -124,6 +134,18 @@ pub(crate) fn transform<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_lane_schedule_limits_each_pass() {
+        assert!(prefer_split(5, 7, 2));
+        assert!(!prefer_split(8, 8, 2));
+        assert!(!prefer_split(3, 11, 2));
+        assert!(!prefer_split(9, 11, 2));
+        assert!(!prefer_split(8, 17, 2));
+        for (h, c) in [(4, 9), (5, 11), (8, 16)] {
+            assert_eq!(prefer_split(h, c, 2), cfg!(target_arch = "aarch64"));
+        }
+    }
 
     #[test]
     fn short_rectangles_use_four_lane_tiles() {

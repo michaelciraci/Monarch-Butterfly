@@ -144,8 +144,8 @@ control columns to measure the gap to the intrinsic implementation.
 
 Run `python3 -B crates/benches/quick.py --native-split --output target/native-split.json`
 or inspect `quick-x86-native-split` and `quick-arm-native-split`. Each job
-compares four builds in balanced order over 18 lengths. The sample includes
-nine square plans, seven rectangular plans and two Rader transforms.
+compares four builds in balanced order over 20 lengths. The sample includes
+nine square plans, nine rectangular plans and two Rader transforms.
 The inner transforms for 101 and 181 have lengths 100 and 180.
 
 | Build | Transform |
@@ -163,8 +163,13 @@ shifts the final vector back to fit its row. The twiddle product uses
 the backend multiply-add, fused on NEON and AVX with FMA.
 
 The scheduler keeps interleaved squares for sides up to four and for
-power-of-two sides on x86 or two-lane backends. Two-lane tiles require
-both passes to fit their input components in 16 registers each.
+power-of-two sides on x86 or two-lane backends. Two-lane tiles normally allow
+up to eight inputs per butterfly (16 registers for real and imaginary
+components). On NEON, when the first pass has four to eight inputs,
+the second can have up to sixteen. The transposed rows then contain at
+least two full vectors, and the second pass needs no twiddle product
+or transpose. The sample includes 5×11, 5×13 and 8×15 plans alongside
+8×17 and 7×28 controls.
 
 Compare scheduled/default and tiles/default within a job. The overlap
 build also enables portable rows, so its rectangular cases measure a
