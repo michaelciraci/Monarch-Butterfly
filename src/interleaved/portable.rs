@@ -113,15 +113,66 @@ pub(super) fn square<
         .first_chunk_mut::<SIDE>()
         .unwrap();
     pass(input, output, &butterfly);
-    let mid = from_fn(|i| {
-        from_fn(|k| {
-            let x = output[k][i];
-            if k == 0 {
-                return x;
+    // Store both components in row order so the inner loop can load
+    // adjacent coefficients even when successive root indices stride by k.
+    let twiddle = |k: usize, i: usize| {
+        if cfg!(feature = "simd-audit-twiddle-rows") {
+            let (re, im) = &const {
+                let mut re = [[T::ROOT_RE[0]; SIDE]; SIDE];
+                let mut im = [[T::ROOT_IM[0]; SIDE]; SIDE];
+                let mut row = 0;
+                while row < SIDE {
+                    let mut col = 0;
+                    while col < SIDE {
+                        re[row][col] = T::ROOT_RE[(row * col) % N];
+                        im[row][col] = T::ROOT_IM[(row * col) % N];
+                        col += 1;
+                    }
+                    row += 1;
+                }
+                (re, im)
+            };
+            Complex::new(re[k][i], if INVERSE { im[k][i] } else { -im[k][i] })
+        } else {
+            super::scalar_twiddle::<N, INVERSE, T>(i * k)
+        }
+    };
+    // Avoid software FMA calls in standalone no_std builds.
+    if cfg!(feature = "simd-audit-tiled") {
+        for (k, row) in output.iter_mut().enumerate().skip(1) {
+            for (i, x) in row.iter_mut().enumerate() {
+                *x = *x * twiddle(k, i);
             }
-            // Avoid software FMA calls in standalone no_std builds.
-            x * super::scalar_twiddle::<N, INVERSE, T>(i * k)
-        })
-    });
-    pass(&mid, output, &butterfly);
+        }
+        let mut mid = [[output[0][0]; SIDE]; SIDE];
+        const TILE: usize = 4;
+        let end = SIDE / TILE * TILE;
+        for (i, dst) in mid.as_chunks_mut::<TILE>().0.iter_mut().enumerate() {
+            for (k, src) in output.as_chunks::<TILE>().0.iter().enumerate() {
+                let tile: [_; TILE] = unrolled(|r| src[r].as_chunks::<TILE>().0[i]);
+                for (c, row) in dst.iter_mut().enumerate() {
+                    row.as_chunks_mut::<TILE>().0[k] = unrolled(|r| tile[r][c]);
+                }
+            }
+        }
+        // Finish the right and bottom edges without visiting the corner twice.
+        for i in 0..SIDE {
+            for k in (if i < end { end } else { 0 })..SIDE {
+                mid[i][k] = output[k][i];
+            }
+        }
+        pass(&mid, output, &butterfly);
+    } else {
+        let mid = from_fn(|i| {
+            from_fn(|k| {
+                let x = output[k][i];
+                if k == 0 {
+                    x
+                } else {
+                    x * twiddle(k, i)
+                }
+            })
+        });
+        pass(&mid, output, &butterfly);
+    }
 }

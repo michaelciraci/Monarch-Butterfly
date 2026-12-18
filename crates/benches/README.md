@@ -89,6 +89,16 @@ the fused products in the other variants. The portable rows request
 `Float::mul_add`, which can call software math in standalone `no_std`
 builds. The benchmark enables `num-traits/std` through its dependencies.
 
+### Square layout experiment
+
+Run `python3 -B crates/benches/quick.py --square-layouts --output target/square-layouts.json`
+to compare the nine square plans using the same balanced four trials.
+The control is the original portable column loop. The `roots` build stores
+twiddle components in contiguous compile-time rows. The `tiled` build
+multiplies rows first, then transposes 4×4 blocks and handles leftover
+edges separately. The `both` build enables both changes. Use `--portable`
+for a separate comparison with intrinsics.
+
 ## Full CI reports
 
 The manual **Full backend scorecard** workflow runs the same benchmark on Apple

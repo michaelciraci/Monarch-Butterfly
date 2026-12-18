@@ -110,6 +110,23 @@ class FocusedBenchmarks(unittest.TestCase):
             cases = dict(quick.compare(doc['references']['auto'], doc['variants'], doc['trials']))
             self.assertEqual(cases[64, 'f64', 'inverse'], [0.5, 0.6, 1.2, 0.4, 0.8, 0.35, 0.7])
 
+    def test_square_layouts_pair_each_change_against_the_loop(self):
+        with TemporaryDirectory() as tmp:
+            args = ['quick.py', '--square-layouts', '--output', str(Path(tmp) / 'quick.json')]
+            with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                    patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]) as measure, \
+                    patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
+                quick.main()
+            roots = ['simd-audit-twiddle-rows']
+            tiled = ['simd-audit-tiled']
+            self.assertEqual([call.args[-1] for call in build.call_args_list],
+                             [['simd-audit-portable-loop'], roots, tiled, roots + tiled])
+            self.assertEqual(build.call_args.args[-2], [16, 25, 49, 64, 81, 100, 121, 144, 169])
+            launches = [call.args[1] for call in measure.call_args_list]
+            self.assertEqual(len(launches), 16)
+            for i in range(4):
+                self.assertEqual(set(launches[i::4]), {'default', 'roots', 'tiled', 'both'})
+
     def test_default_build_has_no_backend_override(self):
         with TemporaryDirectory() as tmp:
             args = ['quick.py', '--sizes', '8,17', '--output', str(Path(tmp) / 'quick.json')]
