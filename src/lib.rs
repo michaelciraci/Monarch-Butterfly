@@ -785,9 +785,9 @@ type F64Backend = ScalarBackend<f64>;
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 
-    /// Optional native square kernel. Other scalar types retain their usual plan.
+    /// Optional native tiled kernel. Other scalar types retain their usual plan.
     #[cfg(feature = "simd-audit-scheduled")]
-    fn try_square<const INVERSE: bool, const D: usize>(
+    fn try_tiles<const INVERSE: bool, const H: usize, const C: usize>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
     ) -> bool {
@@ -841,22 +841,42 @@ macro_rules! rader_kernel {
 }
 
 macro_rules! impl_fft_roots {
-    ($scalar:ty) => {
+    ($scalar:ty, $narrow:ident) => {
         impl<const N: usize> FftRoots<N> for $scalar {
             #[cfg(all(
                 feature = "simd-audit-scheduled",
                 any(target_arch = "aarch64", target_arch = "x86_64")
             ))]
             #[inline(always)]
-            fn try_square<const INVERSE: bool, const D: usize>(
+            fn try_tiles<const INVERSE: bool, const H: usize, const C: usize>(
                 input: &[Complex<Self>; N],
                 output: &mut [Complex<Self>; N],
             ) -> bool {
-                interleaved::native::tiled::square::<
+                use interleaved::native::tiled::transform;
+                // Keep the forced full-width build as a control for short rows.
+                #[cfg(all(
+                    target_arch = "x86_64",
+                    target_feature = "avx",
+                    not(any(feature = "simd-audit-sse2", feature = "simd-audit-tiles"))
+                ))]
+                if H.min(C) < <Self::Simd as SimdBackend<Self>>::LANES {
+                    return transform::<
+                        Self,
+                        sse_backend::$narrow,
+                        N,
+                        INVERSE,
+                        H,
+                        C,
+                        { <sse_backend::$narrow as SimdBackend<Self>>::LANES },
+                    >(input, output);
+                }
+                transform::<
                     Self,
+                    Self::Simd,
                     N,
                     INVERSE,
-                    D,
+                    H,
+                    C,
                     { <Self::Simd as SimdBackend<Self>>::LANES },
                 >(input, output)
             }
@@ -890,8 +910,8 @@ macro_rules! impl_fft_roots {
     };
 }
 
-impl_fft_roots!(f32);
-impl_fft_roots!(f64);
+impl_fft_roots!(f32, F32);
+impl_fft_roots!(f64, F64);
 
 #[inline(always)]
 fn from_f64_internal<T: FftScalar>(v: f64) -> T {

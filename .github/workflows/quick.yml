@@ -74,7 +74,9 @@ jobs:
           if [[ "$CHECK" == *-split-blocks ]]; then args+=(--split-blocks); fi
           if [[ "$CHECK" == *-split-arithmetic ]]; then args+=(--split-arithmetic); fi
           if [[ "$CHECK" == *-native-split ]]; then
-            export FFT_SIZES=16,25,49,64,81,100,121,144,169
+            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import quick; print(quick.NATIVE)')
+            export FFT_SIZES
+            cargo test --release --features simd-audit-scheduled --lib --test accuracy
             cargo test --release --features simd-audit-tiles --lib --test accuracy
             if [[ "$CHECK" == x86-* ]]; then
               RUSTFLAGS="-C target-cpu=x86-64" cargo test --release --features simd-audit-tiles --lib --test accuracy

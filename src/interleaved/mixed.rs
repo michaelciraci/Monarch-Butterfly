@@ -333,8 +333,23 @@ fn plan<
     output: &mut [Complex<T>; N],
 ) {
     #[cfg(feature = "simd-audit-scheduled")]
-    if HEIGHT * HEIGHT == N && T::try_square::<INVERSE, HEIGHT>(input, output) {
-        return;
+    {
+        // Resolve both array dimensions before instantiating the tiled passes.
+        macro_rules! select_tiles {
+            ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
+                const {
+                    let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) -> bool = match N / HEIGHT {
+                        $($w => T::try_tiles::<INVERSE, HEIGHT, $w>,)+
+                        _ => unreachable!(),
+                    };
+                    kernel
+                }
+            };
+        }
+        let try_tiles = butterflies!(select_tiles, at);
+        if try_tiles(input, output) {
+            return;
+        }
     }
     #[cfg(feature = "simd-audit-portable-loop")]
     if HEIGHT * HEIGHT == N {

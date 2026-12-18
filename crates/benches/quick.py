@@ -15,6 +15,7 @@ SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
 COLUMNS = '28,55,77,81,88,95,108,120,136,145,153,155,161,170,171,187,190,192'
 # Include every square interleaved plan alongside rectangular and prime controls.
 PORTABLE = '8,16,25,32,49,55,64,68,81,96,100,109,121,136,144,153,169,181'
+NATIVE = '16,25,36,49,55,64,68,81,96,100,101,121,136,144,153,169,181,196'
 SQUARES = '16,25,49,64,81,100,121,144,169'
 PRIMES = '17,29,41,53,59,61,67,71,73,79,97,103,109,137,163,181,193,199'
 
@@ -81,16 +82,16 @@ def main():
     sample = PRIMES if args.rader else COLUMNS if args.columns else SAMPLE
     if args.portable:
         sample = PORTABLE
-    square_mode = args.square_layouts or args.split_blocks or args.split_arithmetic or args.native_split
-    if square_mode:
-        sample = SQUARES
+    layout_mode = args.square_layouts or args.split_blocks or args.split_arithmetic or args.native_split
+    if layout_mode:
+        sample = NATIVE if args.native_split else SQUARES
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
     machine = platform.machine()
     features = {'default': []}
     references = ['auto']
-    if args.portable or square_mode:
+    if args.portable or layout_mode:
         if machine not in ('arm64', 'aarch64', 'x86_64'):
             parser.error('portable comparison requires the interleaved planner on x86_64 or aarch64')
     if args.square_layouts or args.split_blocks:
@@ -134,7 +135,7 @@ def main():
             rows = []
             for trial in range(args.trials):
                 order = list(variants)
-                if args.portable or square_mode:
+                if args.portable or layout_mode:
                     # Williams design. Every build occupies each position once
                     # and follows every other build once per four trials.
                     order = [order[(trial + i) % 4] for i in (0, 1, 3, 2)]

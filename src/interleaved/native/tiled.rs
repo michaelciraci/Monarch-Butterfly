@@ -1,8 +1,8 @@
-//! Two passes over a square. One vector holds W independent columns.
+//! Two passes over an H×C matrix. One vector holds W independent columns.
 //! Transpose complete W×W tiles between passes, including the right and
 //! bottom edges. Overlap is safe because repeated columns are identical
 //! and each pass reads a different buffer from the one it writes.
-use super::{butterfly, Complex, FftRoots, FftScalar, Pack, SimdBackend, Vector};
+use super::{butterfly, Complex, FftRoots, FftScalar, Pack, SimdBackend};
 use core::array::from_fn;
 
 #[cfg(target_arch = "aarch64")]
@@ -10,17 +10,19 @@ mod neon;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
-pub(crate) trait Tile<const W: usize>: FftScalar {
-    fn split(x: &[Complex<Self>; W]) -> (Vector<Self>, Vector<Self>);
-    fn join(re: Vector<Self>, im: Vector<Self>, out: &mut [Complex<Self>; W]);
-    fn transpose(rows: [Vector<Self>; W]) -> [Vector<Self>; W];
+pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
+    fn split(x: &[Complex<T>; W]) -> (Self::Vector, Self::Vector);
+    fn join(re: Self::Vector, im: Self::Vector, out: &mut [Complex<T>; W]);
+    fn transpose(rows: [Self::Vector; W]) -> [Self::Vector; W];
 }
 
-// Small radix-2 kernels already fit interleaved. When a vector holds
-// only one complex number, prefer the existing single-column schedule
-// once the two components of the input alone occupy more than 16 registers.
-const fn prefer_split(d: usize, w: usize) -> bool {
-    d > 4 && (w > 2 || (!d.is_power_of_two() && 2 * d <= 16))
+// Keep small squares and the x86 radix-2 square kernels interleaved.
+// With two lanes, bound the input register count on both passes.
+const fn prefer_split(h: usize, c: usize, w: usize) -> bool {
+    if h == c && (h <= 4 || (h.is_power_of_two() && (cfg!(target_arch = "x86_64") || w == 2))) {
+        return false;
+    }
+    w > 2 || (2 * h <= 16 && 2 * c <= 16)
 }
 
 #[inline(always)]
@@ -29,30 +31,32 @@ fn start<const D: usize, const W: usize>(g: usize) -> usize {
 }
 
 #[inline(always)]
-pub(crate) fn square<
-    T: FftRoots<N> + Tile<W>,
+pub(crate) fn transform<
+    T: FftRoots<N>,
+    B: Tile<T, W>,
     const N: usize,
     const INVERSE: bool,
-    const D: usize,
+    const H: usize,
+    const C: usize,
     const W: usize,
 >(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) -> bool {
-    if const { D < W || (!cfg!(feature = "simd-audit-tiles") && !prefer_split(D, W)) } {
+    if const { H < W || C < W || (!cfg!(feature = "simd-audit-tiles") && !prefer_split(H, C, W)) } {
         return false;
     }
-    assert_eq!(T::Simd::LANES, W);
-    assert_eq!(D * D, N);
-    let mut re = [[T::zero(); D]; D];
-    let mut im = [[T::zero(); D]; D];
+    assert_eq!(B::LANES, W);
+    assert_eq!(H * C, N);
+    let mut re = [[T::zero(); H]; C];
+    let mut im = [[T::zero(); H]; C];
     let (wr, wi) = &const {
-        let mut re = [[T::ROOT_RE[0]; D]; D];
-        let mut im = [[T::ROOT_IM[0]; D]; D];
+        let mut re = [[T::ROOT_RE[0]; C]; H];
+        let mut im = [[T::ROOT_IM[0]; C]; H];
         let mut r = 0;
-        while r < D {
+        while r < H {
             let mut c = 0;
-            while c < D {
+            while c < C {
                 re[r][c] = T::ROOT_RE[(r * c) % N];
                 im[r][c] = T::ROOT_IM[(r * c) % N];
                 c += 1;
@@ -61,19 +65,19 @@ pub(crate) fn square<
         }
         (re, im)
     };
-    let load = |row: &[T; D], c: usize| {
+    let load = |row: &[T], c: usize| {
         let lanes = row[c..].first_chunk::<W>().unwrap();
         // SAFETY: W equals the backend width and the whole chunk is initialized.
-        unsafe { T::Simd::load(lanes.as_ptr()) }
+        unsafe { B::load(lanes.as_ptr()) }
     };
-    for g in 0..D.div_ceil(W) {
-        let c = start::<D, W>(g);
-        let bins = butterfly::<Pack<T>, N, INVERSE, D, _>(|r| {
-            let (re, im) = T::split(input[r * D + c..].first_chunk().unwrap());
+    for g in 0..C.div_ceil(W) {
+        let c = start::<C, W>(g);
+        let bins = butterfly::<Pack<T, B>, N, INVERSE, H, _>(|r| {
+            let (re, im) = B::split(input[r * C + c..].first_chunk().unwrap());
             Pack { re, im }
         });
-        for h in 0..D.div_ceil(W) {
-            let r = start::<D, W>(h);
+        for h in 0..H.div_ceil(W) {
+            let r = start::<H, W>(h);
             // Finish one tile before starting the next. Only its W products
             // must be available together for the register transpose.
             let tile: [_; W] = from_fn(|i| {
@@ -84,34 +88,34 @@ pub(crate) fn square<
                 }
                 let a = load(&wr[k], c);
                 let b = load(&wi[k], c);
-                let neg_b = T::Simd::sub(T::Simd::splat(-T::zero()), b);
+                let neg_b = B::sub(B::splat(-T::zero()), b);
                 let (minus_sin, sin) = if INVERSE { (neg_b, b) } else { (b, neg_b) };
-                Pack::<T> {
-                    re: T::Simd::mul_add(x.re, a, T::Simd::mul(x.im, minus_sin)),
-                    im: T::Simd::mul_add(x.im, a, T::Simd::mul(x.re, sin)),
+                Pack::<T, B> {
+                    re: B::mul_add(x.re, a, B::mul(x.im, minus_sin)),
+                    im: B::mul_add(x.im, a, B::mul(x.re, sin)),
                 }
             });
-            let real = T::transpose(tile.map(|x| x.re));
-            let imag = T::transpose(tile.map(|x| x.im));
+            let real = B::transpose(tile.map(|x| x.re));
+            let imag = B::transpose(tile.map(|x| x.im));
             for j in 0..W {
                 let dst_re = re[c + j][r..].first_chunk_mut::<W>().unwrap();
                 let dst_im = im[c + j][r..].first_chunk_mut::<W>().unwrap();
                 // SAFETY: Each destination is a complete writable vector.
                 unsafe {
-                    T::Simd::store(dst_re.as_mut_ptr(), real[j]);
-                    T::Simd::store(dst_im.as_mut_ptr(), imag[j]);
+                    B::store(dst_re.as_mut_ptr(), real[j]);
+                    B::store(dst_im.as_mut_ptr(), imag[j]);
                 }
             }
         }
     }
-    for g in 0..D.div_ceil(W) {
-        let c = start::<D, W>(g);
-        let bins = butterfly::<Pack<T>, N, INVERSE, D, _>(|r| Pack {
+    for g in 0..H.div_ceil(W) {
+        let c = start::<H, W>(g);
+        let bins = butterfly::<Pack<T, B>, N, INVERSE, C, _>(|r| Pack {
             re: load(&re[r], c),
             im: load(&im[r], c),
         });
         for (r, x) in bins.into_iter().enumerate() {
-            T::join(x.re, x.im, output[r * D + c..].first_chunk_mut().unwrap());
+            B::join(x.re, x.im, output[r * H + c..].first_chunk_mut().unwrap());
         }
     }
     true
@@ -122,24 +126,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn short_rectangles_use_four_lane_tiles() {
+        let mut input = [Complex::new(0.0f32, 0.0); 35];
+        input[0].re = 1.0;
+        let mut output = [Complex::new(0.0, 0.0); 35];
+        let used = f32::try_tiles::<false, 5, 7>(&input, &mut output);
+        let forced_wide = cfg!(feature = "simd-audit-tiles") && <f32 as FftScalar>::Simd::LANES > 5;
+        assert_eq!(used, !forced_wide);
+        if used {
+            assert_eq!(output, [input[0]; 35]);
+        }
+    }
+
+    #[test]
     fn native_lane_order() {
-        fn check<T: Tile<W> + core::fmt::Debug, const W: usize>() {
-            assert_eq!(W, T::Simd::LANES);
+        fn check<T: FftScalar + core::fmt::Debug, B: Tile<T, W>, const W: usize>() {
+            assert_eq!(W, B::LANES);
             let value = |r: usize, c: usize| {
                 let n = T::from_f64((1 + r * W + c) as f64);
                 Complex::new(n, -n)
             };
-            let rows: [_; W] = from_fn(|r| T::split(&from_fn(|c| value(r, c))));
-            let re = T::transpose(rows.map(|x| x.0));
-            let im = T::transpose(rows.map(|x| x.1));
+            let rows: [_; W] = from_fn(|r| B::split(&from_fn(|c| value(r, c))));
+            let re = B::transpose(rows.map(|x| x.0));
+            let im = B::transpose(rows.map(|x| x.1));
             for c in 0..W {
                 let mut out = [Complex::new(T::zero(), T::zero()); W];
-                T::join(re[c], im[c], &mut out);
+                B::join(re[c], im[c], &mut out);
                 assert_eq!(out, from_fn(|r| value(r, c)));
             }
         }
-        check::<f32, { <f32 as FftScalar>::Simd::LANES }>();
-        check::<f64, { <f64 as FftScalar>::Simd::LANES }>();
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_feature = "avx",
+            not(feature = "simd-audit-sse2")
+        ))]
+        check::<f32, crate::sse_backend::F32, 4>();
+        check::<f32, <f32 as FftScalar>::Simd, { <f32 as FftScalar>::Simd::LANES }>();
+        check::<f64, <f64 as FftScalar>::Simd, { <f64 as FftScalar>::Simd::LANES }>();
     }
 
     #[test]

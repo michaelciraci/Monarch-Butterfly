@@ -1,9 +1,9 @@
 use super::{Complex, Tile};
 use core::arch::aarch64::*;
 
-impl Tile<4> for f32 {
+impl Tile<f32, 4> for crate::simd_backend::F32 {
     #[inline(always)]
-    fn split(x: &[Complex<Self>; 4]) -> (float32x4_t, float32x4_t) {
+    fn split(x: &[Complex<f32>; 4]) -> (float32x4_t, float32x4_t) {
         // SAFETY: Four repr(C) complex pairs contain eight adjacent f32s.
         unsafe {
             let v = vld2q_f32(x.as_ptr().cast());
@@ -11,7 +11,7 @@ impl Tile<4> for f32 {
         }
     }
     #[inline(always)]
-    fn join(re: float32x4_t, im: float32x4_t, out: &mut [Complex<Self>; 4]) {
+    fn join(re: float32x4_t, im: float32x4_t, out: &mut [Complex<f32>; 4]) {
         // SAFETY: The four output pairs provide eight writable f32s.
         unsafe { vst2q_f32(out.as_mut_ptr().cast(), float32x4x2_t(re, im)) }
     }
@@ -31,9 +31,9 @@ impl Tile<4> for f32 {
     }
 }
 
-impl Tile<2> for f64 {
+impl Tile<f64, 2> for crate::simd_backend::F64 {
     #[inline(always)]
-    fn split(x: &[Complex<Self>; 2]) -> (float64x2_t, float64x2_t) {
+    fn split(x: &[Complex<f64>; 2]) -> (float64x2_t, float64x2_t) {
         // SAFETY: Two repr(C) complex pairs contain four adjacent f64s.
         unsafe {
             let v = vld2q_f64(x.as_ptr().cast());
@@ -41,7 +41,7 @@ impl Tile<2> for f64 {
         }
     }
     #[inline(always)]
-    fn join(re: float64x2_t, im: float64x2_t, out: &mut [Complex<Self>; 2]) {
+    fn join(re: float64x2_t, im: float64x2_t, out: &mut [Complex<f64>; 2]) {
         // SAFETY: The two output pairs provide four writable f64s.
         unsafe { vst2q_f64(out.as_mut_ptr().cast(), float64x2x2_t(re, im)) }
     }

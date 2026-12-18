@@ -3,10 +3,9 @@
 use super::{Complex, Tile};
 use core::arch::x86_64::*;
 
-#[cfg(any(feature = "simd-audit-sse2", not(target_feature = "avx")))]
-impl Tile<4> for f32 {
+impl Tile<f32, 4> for crate::sse_backend::F32 {
     #[inline(always)]
-    fn split(x: &[Complex<Self>; 4]) -> (__m128, __m128) {
+    fn split(x: &[Complex<f32>; 4]) -> (__m128, __m128) {
         // SAFETY: Two unaligned SSE loads exactly cover four repr(C) pairs.
         unsafe {
             let p = x.as_ptr().cast();
@@ -15,7 +14,7 @@ impl Tile<4> for f32 {
         }
     }
     #[inline(always)]
-    fn join(re: __m128, im: __m128, out: &mut [Complex<Self>; 4]) {
+    fn join(re: __m128, im: __m128, out: &mut [Complex<f32>; 4]) {
         // SAFETY: Two unaligned stores exactly fill the four output pairs.
         unsafe {
             let p = out.as_mut_ptr().cast();
@@ -31,10 +30,9 @@ impl Tile<4> for f32 {
     }
 }
 
-#[cfg(any(feature = "simd-audit-sse2", not(target_feature = "avx")))]
-impl Tile<2> for f64 {
+impl Tile<f64, 2> for crate::sse_backend::F64 {
     #[inline(always)]
-    fn split(x: &[Complex<Self>; 2]) -> (__m128d, __m128d) {
+    fn split(x: &[Complex<f64>; 2]) -> (__m128d, __m128d) {
         // SAFETY: Two unaligned SSE2 loads exactly cover two repr(C) pairs.
         unsafe {
             let p = x.as_ptr().cast();
@@ -43,7 +41,7 @@ impl Tile<2> for f64 {
         }
     }
     #[inline(always)]
-    fn join(re: __m128d, im: __m128d, out: &mut [Complex<Self>; 2]) {
+    fn join(re: __m128d, im: __m128d, out: &mut [Complex<f64>; 2]) {
         // SAFETY: Each store writes one complete complex pair.
         unsafe {
             let p = out.as_mut_ptr().cast();
@@ -60,9 +58,9 @@ impl Tile<2> for f64 {
 }
 
 #[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
-impl Tile<8> for f32 {
+impl Tile<f32, 8> for crate::simd_backend::F32 {
     #[inline(always)]
-    fn split(x: &[Complex<Self>; 8]) -> (__m256, __m256) {
+    fn split(x: &[Complex<f32>; 8]) -> (__m256, __m256) {
         // SAFETY: AVX is enabled. The two loads cover eight repr(C) pairs.
         unsafe {
             let p = x.as_ptr().cast();
@@ -76,7 +74,7 @@ impl Tile<8> for f32 {
         }
     }
     #[inline(always)]
-    fn join(re: __m256, im: __m256, out: &mut [Complex<Self>; 8]) {
+    fn join(re: __m256, im: __m256, out: &mut [Complex<f32>; 8]) {
         // SAFETY: AVX is enabled. The two stores fill eight output pairs.
         unsafe {
             let p = out.as_mut_ptr().cast();
@@ -113,9 +111,9 @@ impl Tile<8> for f32 {
 }
 
 #[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
-impl Tile<4> for f64 {
+impl Tile<f64, 4> for crate::simd_backend::F64 {
     #[inline(always)]
-    fn split(x: &[Complex<Self>; 4]) -> (__m256d, __m256d) {
+    fn split(x: &[Complex<f64>; 4]) -> (__m256d, __m256d) {
         // SAFETY: AVX is enabled. The two loads cover four repr(C) pairs.
         unsafe {
             let p = x.as_ptr().cast();
@@ -126,7 +124,7 @@ impl Tile<4> for f64 {
         }
     }
     #[inline(always)]
-    fn join(re: __m256d, im: __m256d, out: &mut [Complex<Self>; 4]) {
+    fn join(re: __m256d, im: __m256d, out: &mut [Complex<f64>; 4]) {
         // SAFETY: AVX is enabled. The two stores fill four output pairs.
         unsafe {
             let p = out.as_mut_ptr().cast();

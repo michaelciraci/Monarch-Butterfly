@@ -26,8 +26,8 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     output: &mut [Complex<T>; N],
 ) {
     #[cfg(feature = "simd-audit-scheduled")]
-    if (N == 16 && T::try_square::<INVERSE, 4>(input, output))
-        || (N == 64 && T::try_square::<INVERSE, 8>(input, output))
+    if (N == 16 && T::try_tiles::<INVERSE, 4, 4>(input, output))
+        || (N == 64 && T::try_tiles::<INVERSE, 8, 8>(input, output))
     {
         return;
     }

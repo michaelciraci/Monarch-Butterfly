@@ -144,27 +144,33 @@ control columns to measure the gap to the intrinsic implementation.
 
 Run `python3 -B crates/benches/quick.py --native-split --output target/native-split.json`
 or inspect `quick-x86-native-split` and `quick-arm-native-split`. Each job
-compares four builds on the nine square plans in balanced order.
+compares four builds in balanced order over 18 lengths. The sample includes
+nine square plans, seven rectangular plans and two Rader transforms.
+The inner transforms for 101 and 181 have lengths 100 and 180.
 
-| Build | Square transform |
+| Build | Transform |
 | --- | --- |
 | default | Existing interleaved intrinsics |
-| overlap | `simd-audit-native-split` constructs vectors from individual lanes and uses an unfused twiddle product |
-| tiles | `simd-audit-tiles` forces full-width SIMD loads, transposes and stores wherever a row fits at least one vector |
-| scheduled | `simd-audit-scheduled` selects tiles or the default schedule at compile time |
+| overlap | `simd-audit-native-split` constructs square vectors from individual lanes and uses an unfused twiddle product |
+| tiles | `simd-audit-tiles` forces full-width SIMD tiles where both dimensions fit at least one vector |
+| scheduled | `simd-audit-scheduled` selects the tile width or the default schedule at compile time |
 
-NEON and SSE2 use four f32 or two f64 columns. AVX uses eight f32 or
-four f64 columns. The final group shifts back to fit the row. The overlap
-build pads rows shorter than one vector. The tile builds keep the default
-for these rows. Twiddle multiplication uses the backend multiply-add,
-which is fused on NEON and AVX with FMA. Small sides up to four keep
-the default schedule. With two lanes the schedule also keeps the
-interleaved power-of-two path and uses the existing single-column path
-when the two input components would need more than 16 registers.
+The tiled builds use the existing factor pair for mixed plans and also
+cover radix-2 squares. NEON and SSE2 use four f32 or two f64 columns.
+AVX uses eight f32 or four f64 columns. If either dimension is shorter,
+the scheduled AVX build tries 128-bit vectors for both passes. Each pass
+shifts the final vector back to fit its row. The twiddle product uses
+the backend multiply-add, fused on NEON and AVX with FMA.
 
-The last columns show paired median tiles/overlap and scheduled/tiles
-time ratios. Values below 1 favor the numerator. Compare scheduled/control
-to assess the combined change. No audit feature is enabled by default.
+The scheduler keeps interleaved squares for sides up to four and for
+power-of-two sides on x86 or two-lane backends. Two-lane tiles require
+both passes to fit their input components in 16 registers each.
+
+Compare scheduled/default and tiles/default within a job. The overlap
+build also enables portable rows, so its rectangular cases measure a
+different change. The final columns show paired median tiles/overlap and
+scheduled/tiles time ratios. Values below 1 favor the numerator.
+No audit feature is enabled by default.
 
 ## Full CI reports
 
