@@ -431,7 +431,10 @@ const fn use_coprime(height: usize, width: usize, lanes: usize) -> bool {
     // With the AVX backend and AVX-512 enabled, LLVM turns the strided
     // input permutation into expensive masked loads. Keep contiguous
     // columns on that target. The layout audit measures both schedules.
-    let masked_loads = cfg!(all(feature = "simd-audit-avx", target_feature = "avx512f"));
+    let masked_loads = cfg!(all(
+        not(feature = "simd-audit-sse2"),
+        target_feature = "avx512f"
+    ));
     // For two rows, the permutation won on NEON only when a vector
     // holds one complex sample. Wider vectors favor contiguous loads.
     let prefer_permutation = match height {

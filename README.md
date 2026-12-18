@@ -18,6 +18,14 @@ It chooses the two butterflies and their order at compile time. For example,
 55 and 65 use the same 5-point first pass with 11- and 13-point second passes.
 The scalar backend keeps its existing plans.
 
+On x86-64 the compilation target selects SSE2, AVX or AVX with FMA.
+No Cargo feature is needed. This checkout uses `target-cpu=native` for
+local builds. When used as a dependency, Monarch follows the consuming
+project's target flags. A generic x86-64 binary keeps SSE2 even when run
+on a newer CPU. For a local build on the machine that will run the FFT,
+`RUSTFLAGS="-C target-cpu=native" cargo build --release` enables the host's
+features. Such binaries may require those features on other machines.
+
 The library supports `no_std` and uses stack storage without heap allocation.
 It is an example implementation, not a performance-optimized release.
 
@@ -41,7 +49,7 @@ recompiles the selected lengths when that list changes. The default tests
 cover representative lengths. Run `./scripts/all-sizes.sh test` to check
 all 200 lengths in small groups as CI does, or `./scripts/all-sizes.sh bench`
 to benchmark them. See the [benchmark notes](crates/benches/README.md) for the
-full scorecard and paired regression reports.
+focused push benchmarks, optional 128-bit comparison and manual full scorecard.
 
 ## Usage
 

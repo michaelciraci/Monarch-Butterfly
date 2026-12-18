@@ -50,7 +50,16 @@ fn compare<T: FftRoots<N> + FftNum, const N: usize, const INVERSE: bool>(trial: 
     } else {
         FftDirection::Forward
     };
-    let plan = FftPlanner::<T>::new().plan_fft(N, direction);
+    let plan = match std::env::var("FFT_REFERENCE").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("auto") => {
+            FftPlanner::<T>::new().plan_fft(N, direction)
+        }
+        #[cfg(target_arch = "x86_64")]
+        Ok("sse") => rustfft::FftPlannerSse::<T>::new()
+            .expect("RustFFT SSE requires SSE4.1")
+            .plan_fft(N, direction),
+        _ => panic!("expected FFT_REFERENCE=auto or sse (x86_64 with SSE4.1)"),
+    };
     let mut scratch = vec![zero; plan.get_immutable_scratch_len()];
     let mut expected = input.0;
     plan.process(&mut expected);

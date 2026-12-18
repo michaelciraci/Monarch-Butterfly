@@ -14,8 +14,8 @@ import regressions
 def shard(system='macOS', cpu='arm64'):
     features = {'candidate': None}
     if cpu == 'x86_64':
-        features.update(avx_backend='simd-audit-avx', avx_fma='simd-audit-fma')
-    meta = dict(platform=system, machine=cpu, revision='new', dirty_checkout=False,
+        features.update(candidate='simd-audit-sse2', avx_backend='simd-audit-avx', avx_fma='simd-audit-fma')
+    meta = dict(automatic_x86=True, platform=system, machine=cpu, revision='new', dirty_checkout=False,
                 regression=dict(revision='old', dirty_checkout=False, plan_changes=[8], declared_sizes=[]),
                 trials=3, rounds=3, budget_ms=5, harness_lock_sha256='lock', rustflags='native',
                 sizes=[8, 17], reusable_reference='process_immutable_with_scratch',
@@ -82,6 +82,8 @@ class RegressionReport(unittest.TestCase):
                                            implementation=name, monarch_ns=15, rustfft_ns=10)
 
                 path = Path(tmp)
+                (path / 'old').mkdir()
+                (path / 'old/Cargo.toml').write_text('simd-audit-sse2 = []')
                 args = ['sweep.py', '--sizes', '21,27', '--trials', '2', '--output', tmp]
                 args += ['--twiddled'] if layout else ['--baseline', str(path / 'old')]
                 with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
@@ -135,11 +137,18 @@ class RegressionReport(unittest.TestCase):
             old = Path(tmp)
             script = old / 'crates/benches/analyze_families.py'
             script.parent.mkdir(parents=True)
-            script.write_text('from analyze_families import planner')
+            script.write_text(
+                'from analyze_families import planner as shared\n'
+                'PREFER_SPLIT = {("SSE2", "f32"): {116}}\n'
+                'def planner(n, precision, interleaved, backend=None):\n'
+                '    if n in PREFER_SPLIT.get((backend, precision), ()):\n'
+                '        return "composite"\n'
+                '    return shared(n, precision, interleaved)\n'
+            )
             prior = regressions.plans(old)
             current = regressions.plans(sweep.ROOT)
             changed = {n for n in current if prior[n] != current[n]}
-            self.assertEqual(changed, {68, 116, 124, 145, 153, 155, 161, 170, 171, 187, 190})
+            self.assertEqual(changed, {116})
 
     def test_pair_by_trial_then_take_median(self):
         doc = shard()
@@ -177,6 +186,14 @@ class RegressionReport(unittest.TestCase):
                 samples[0]['monarch_ns'] = float('nan')
             with self.assertRaisesRegex(ValueError, error):
                 list(regressions.paired_cases(doc, 'new', 'old'))
+
+    def test_sse_override_is_required_for_new_x86_artifacts(self):
+        doc = shard('Linux', 'x86_64')
+        doc['metadata']['variants']['candidate']['feature'] = None
+        with self.assertRaisesRegex(ValueError, 'unexpected feature'):
+            list(regressions.paired_cases(doc, 'new', 'old'))
+        del doc['metadata']['automatic_x86']
+        self.assertEqual(len(list(regressions.paired_cases(doc, 'new', 'old'))), 24)
 
     def test_report_keeps_other_lengths_visible(self):
         cases = {(n, p, d) for n in (8, 17) for p in ('f32', 'f64') for d in ('forward', 'inverse')}

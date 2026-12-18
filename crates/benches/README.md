@@ -11,9 +11,49 @@ RustFFT uses automatic planning and `process_immutable_with_scratch`.
 Planning, allocation and output checks are outside the timer. A ratio of
 0.80 means Monarch took 20% less time. Local timings are a quick check.
 
-## CI reports
+## Focused checks
 
-The **Full backend scorecard** workflow runs the same benchmark on Apple
+The **Focused FFT benchmarks** workflow runs three jobs on kernel or
+benchmark pushes to the development branch. Two compare automatic
+selection on Linux x86 and ARM against RustFFT's automatic planner. The
+third compares column schedules on x86. Each job publishes its own summary
+and raw trials. Run the same checks locally with Python 3.9 or later.
+
+```sh
+python3 -B crates/benches/quick.py
+python3 -B crates/benches/quick.py --columns
+python3 -B crates/benches/quick.py --columns --sizes 28,88,153 --output target/probe.json
+```
+
+The automatic sample covers 18 lengths including small, prime, power-of-two,
+four-row and large mixed-radix cases. Use `--sizes` or the manual workflow
+input for a particular change. Keep the list stable to reuse compiled binaries.
+The harness saves raw measurements in `target/quick.json` unless given
+`--output`. The test checks numerical accuracy for every timed transform.
+Timing changes are informational. This sample does not estimate a full scorecard.
+
+`--columns` compares a four-column control with `planner-audit-columns` at
+11 affected lengths plus control 28. Where one vector holds one complex
+f64, the experiment runs one column per call for heights 5 through 12 and
+widths 8, 17, 19, 23, 29 and 31. It reuses the same butterflies. The f32
+path is an unchanged control. Four trials alternate binary order and report
+the median of paired ratios. A narrow/control ratio below 1 favors one
+column. Check individual f64 cases before adopting the change.
+
+On x86 the column test forces Monarch's SSE2 backend in both builds, then
+runs both binaries against RustFFT automatic and RustFFT SSE separately.
+The latter uses `FftPlannerSse` and requires SSE4.1. Both libraries are
+compiled for the same host. This compares 128-bit backends and does not
+emulate an SSE2-only processor. To use this reference alone, run
+`FFT_REFERENCE=sse cargo bench --features simd-audit-sse2` on x86-64.
+On ARM the column test compares NEON against automatic RustFFT.
+Apple Silicon now uses one column by default for f64 at 88, 96, 153, 161,
+170, 171, 187 and 190. The control uses `planner-audit-four` there so
+the test continues to compare different schedules.
+
+## Full CI reports
+
+The manual **Full backend scorecard** workflow runs the same benchmark on Apple
 Silicon, Linux ARM and Linux x86. Open the job summary for results or
 download the `backend-scorecard` artifact.
 
@@ -34,7 +74,8 @@ The runner compares the same backend on both revisions using the current benchma
 It alternates launch order and pairs each trial before taking the median.
 Compare revisions within a run because runner hardware can change between runs.
 
-Pushes use the previous branch tip. Manual runs use the first parent.
+The baseline defaults to the first parent. Supply a full lowercase commit SHA in `baseline_sha` to compare
+against an earlier revision.
 The report infers planner family changes. To identify kernel changes too,
 add a commit trailer such as `FFT-Sizes: 18,27,45` or set the manual
 `affected_sizes` input. All sizes remain in the report.
@@ -80,10 +121,7 @@ The first pass determines the number of four-bin groups at compile time.
 For example, a 13-point pass fills three groups and one lane of a fourth.
 The last group repeats a valid bin in the spare lanes. The second pass
 processes lanes independently and the final stores skip the duplicates.
-The table shows available interleaved plans. Paired CI timings favor the
-split composite plan for SSE2 f32 at 116, 124 and 155 and SSE2 f64 at
-145, 153, 161, 170, 171, 187 and 190. AVX and AVX+FMA use the split plan
-at 68 in both precisions. NEON keeps the interleaved plans at these lengths.
+All SIMD backends use the interleaved plans in the table.
 
 Both passes use the same 13-point butterfly at length 169.
 

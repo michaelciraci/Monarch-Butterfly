@@ -11,7 +11,7 @@ from statistics import geometric_mean, median
 from scorecard import CASES, PRIMARY, reusable_trials, runner
 
 
-IMPLEMENTATIONS = {'candidate': None, 'avx_backend': 'simd-audit-avx', 'avx_fma': 'simd-audit-fma'}
+IMPLEMENTATIONS = {'candidate': 'simd-audit-sse2', 'avx_backend': 'simd-audit-avx', 'avx_fma': 'simd-audit-fma'}
 
 
 def command(args, **kwargs):
@@ -32,7 +32,7 @@ def sizes_from_spec(spec):
 def plans(source):
     module = run_path(str(source / 'crates/benches/analyze_families.py'))
     planner = module['planner']
-    # Older revisions used the same family on all SIMD backends.
+    # Read backend-specific preferences when comparing against a split-plan baseline.
     def family(n, precision, backend):
         if 'PREFER_SPLIT' in module:
             return planner(n, precision, interleaved=True, backend=backend)
@@ -69,8 +69,13 @@ def paired_cases(document, revision, baseline):
     trials = meta['trials']
     if trials < 2:
         raise ValueError('repeat trials are required')
-    backends = PRIMARY[runner(meta)]
-    variants = {name: {'feature': IMPLEMENTATIONS[name], 'sizes': meta['sizes']} for name in backends}
+    host = runner(meta)
+    backends = PRIMARY[host]
+    features = IMPLEMENTATIONS.copy()
+    # Older x86 artifacts predate automatic AVX and have no SSE2 override.
+    if host != 'x86' or not meta.get('automatic_x86'):
+        features['candidate'] = None
+    variants = {name: {'feature': features[name], 'sizes': meta['sizes']} for name in backends}
     for name, expected in variants.items():
         if meta['variants'].get(name) != expected:
             raise ValueError(f'unexpected feature or lengths for {name}')

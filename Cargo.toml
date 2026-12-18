@@ -16,7 +16,10 @@ std = ["num-traits/std"]
 # Controls for the manual Good–Thomas layout comparison.
 planner-audit-twiddled = []
 planner-audit-coprime = []
-# Compile-time-only backend experiment; requires an AVX-enabled target.
+# Benchmark overrides. Normal builds follow the target CPU.
+simd-audit-sse2 = []
+planner-audit-columns = []
+planner-audit-four = []
 simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]
 

@@ -146,10 +146,12 @@ type ScalarBackendOf<T> = <T as FftScalar>::Simd;
 pub trait SimdBackend<T: FftScalar> {
     type Vector: Copy;
     const LANES: usize;
-    /// Lengths where paired trials favored the split plan in both directions.
-    const PREFER_SPLIT: &'static [usize] = &[];
 
-    #[cfg(feature = "simd-audit-avx")]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx",
+        not(feature = "simd-audit-sse2")
+    ))]
     /// A narrower backend for a partial vector. The default leaves the
     /// remainder to the scalar loop. The marker carries only a type.
     #[inline(always)]
@@ -337,9 +339,19 @@ mod simd_backend {
     }
 }
 
+// The AVX-only benchmark separates vector width from fused arithmetic.
+// SSE2 overrides both features when all audit switches are enabled.
+#[cfg(target_arch = "x86_64")]
+const USE_FMA: bool = cfg!(all(
+    target_feature = "avx",
+    target_feature = "fma",
+    not(feature = "simd-audit-sse2"),
+    any(not(feature = "simd-audit-avx"), feature = "simd-audit-fma")
+));
+
 #[cfg(all(
     target_arch = "x86_64",
-    not(all(feature = "simd-audit-avx", target_feature = "avx"))
+    any(feature = "simd-audit-sse2", not(target_feature = "avx"))
 ))]
 use sse_backend as simd_backend;
 
@@ -354,7 +366,6 @@ mod sse_backend {
     impl SimdBackend<f32> for F32 {
         type Vector = __m128;
         const LANES: usize = 4;
-        const PREFER_SPLIT: &'static [usize] = &[116, 124, 155];
 
         #[inline(always)]
         unsafe fn load(ptr: *const f32) -> Self::Vector {
@@ -390,15 +401,14 @@ mod sse_backend {
         }
         #[inline(always)]
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
-            #[cfg(all(feature = "simd-audit-fma", target_feature = "fma"))]
-            // SAFETY: The AVX backend uses these lanes only with FMA enabled.
+            // SAFETY: USE_FMA requires target FMA support. The backend
+            // selection guarantees the other vector operations.
             unsafe {
-                _mm_fmadd_ps(a, b, c)
-            }
-            #[cfg(not(all(feature = "simd-audit-fma", target_feature = "fma")))]
-            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
-            unsafe {
-                _mm_add_ps(_mm_mul_ps(a, b), c)
+                if super::USE_FMA {
+                    _mm_fmadd_ps(a, b, c)
+                } else {
+                    _mm_add_ps(_mm_mul_ps(a, b), c)
+                }
             }
         }
         #[inline(always)]
@@ -411,7 +421,6 @@ mod sse_backend {
     impl SimdBackend<f64> for F64 {
         type Vector = __m128d;
         const LANES: usize = 2;
-        const PREFER_SPLIT: &'static [usize] = &[145, 153, 161, 170, 171, 187, 190];
 
         #[inline(always)]
         unsafe fn load(ptr: *const f64) -> Self::Vector {
@@ -447,15 +456,14 @@ mod sse_backend {
         }
         #[inline(always)]
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
-            #[cfg(all(feature = "simd-audit-fma", target_feature = "fma"))]
-            // SAFETY: The AVX backend uses these lanes only with FMA enabled.
+            // SAFETY: USE_FMA requires target FMA support. The backend
+            // selection guarantees the other vector operations.
             unsafe {
-                _mm_fmadd_pd(a, b, c)
-            }
-            #[cfg(not(all(feature = "simd-audit-fma", target_feature = "fma")))]
-            // SAFETY: SSE and SSE2 are guaranteed on x86_64.
-            unsafe {
-                _mm_add_pd(_mm_mul_pd(a, b), c)
+                if super::USE_FMA {
+                    _mm_fmadd_pd(a, b, c)
+                } else {
+                    _mm_add_pd(_mm_mul_pd(a, b), c)
+                }
             }
         }
         #[inline(always)]
@@ -466,11 +474,10 @@ mod sse_backend {
     }
 }
 
-// Compile-time experiment only: the AVX target feature must be enabled for the
-// entire binary. This is not runtime dispatch and is not selected by default.
+// Select wide vectors only when the compilation target guarantees AVX.
 #[cfg(all(
     target_arch = "x86_64",
-    feature = "simd-audit-avx",
+    not(feature = "simd-audit-sse2"),
     target_feature = "avx"
 ))]
 mod simd_backend {
@@ -483,7 +490,6 @@ mod simd_backend {
     impl SimdBackend<f32> for F32 {
         type Vector = __m256;
         const LANES: usize = 8;
-        const PREFER_SPLIT: &'static [usize] = &[68];
 
         #[inline(always)]
         fn narrow() -> core::marker::PhantomData<impl SimdBackend<f32>> {
@@ -552,14 +558,14 @@ mod simd_backend {
         }
         #[inline(always)]
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
-            #[cfg(all(feature = "simd-audit-fma", target_feature = "fma"))]
-            // SAFETY: FMA is enabled for the entire target binary.
+            // SAFETY: USE_FMA requires target FMA support. The backend
+            // selection guarantees the other vector operations.
             unsafe {
-                _mm256_fmadd_ps(a, b, c)
-            }
-            #[cfg(not(all(feature = "simd-audit-fma", target_feature = "fma")))]
-            unsafe {
-                _mm256_add_ps(_mm256_mul_ps(a, b), c)
+                if super::USE_FMA {
+                    _mm256_fmadd_ps(a, b, c)
+                } else {
+                    _mm256_add_ps(_mm256_mul_ps(a, b), c)
+                }
             }
         }
         #[inline(always)]
@@ -574,7 +580,6 @@ mod simd_backend {
     impl SimdBackend<f64> for F64 {
         type Vector = __m256d;
         const LANES: usize = 4;
-        const PREFER_SPLIT: &'static [usize] = &[68];
 
         #[inline(always)]
         fn narrow() -> core::marker::PhantomData<impl SimdBackend<f64>> {
@@ -622,14 +627,14 @@ mod simd_backend {
         }
         #[inline(always)]
         fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
-            #[cfg(all(feature = "simd-audit-fma", target_feature = "fma"))]
-            // SAFETY: FMA is enabled for the entire target binary.
+            // SAFETY: USE_FMA requires target FMA support. The backend
+            // selection guarantees the other vector operations.
             unsafe {
-                _mm256_fmadd_pd(a, b, c)
-            }
-            #[cfg(not(all(feature = "simd-audit-fma", target_feature = "fma")))]
-            unsafe {
-                _mm256_add_pd(_mm256_mul_pd(a, b), c)
+                if super::USE_FMA {
+                    _mm256_fmadd_pd(a, b, c)
+                } else {
+                    _mm256_add_pd(_mm256_mul_pd(a, b), c)
+                }
             }
         }
         #[inline(always)]
@@ -645,7 +650,7 @@ mod simd_backend {
 #[cfg(all(
     test,
     target_arch = "x86_64",
-    feature = "simd-audit-avx",
+    not(feature = "simd-audit-sse2"),
     target_feature = "avx"
 ))]
 mod avx_audit_tests {
@@ -666,7 +671,7 @@ mod avx_audit_tests {
             simd_backend::F32::narrow(),
         );
         assert_eq!(end, 12);
-        for row in data.re[12..].chunks_exact(12) {
+        for row in data.re[12..].as_chunks::<12>().0 {
             assert_eq!(&row[..8], &[0.0; 8]);
             assert_eq!(&row[8..], &[1.0; 4]);
         }
@@ -682,16 +687,15 @@ mod avx_audit_tests {
         );
     }
 
-    #[cfg(all(feature = "simd-audit-fma", target_feature = "fma"))]
     #[test]
-    fn multiply_add_is_fused() {
+    fn multiply_add_respects_target_and_override() {
         let a32 = 1.0_f32 + f32::EPSILON;
         let b32 = 1.0_f32 - f32::EPSILON;
         let a64 = 1.0_f64 + f64::EPSILON;
         let b64 = 1.0_f64 - f64::EPSILON;
         let mut out32 = [0.0_f32; 8];
         let mut out64 = [0.0_f64; 4];
-        // SAFETY: the arrays have the full lane counts and AVX/FMA are enabled.
+        // SAFETY: the arrays have the full lane counts and AVX is enabled.
         unsafe {
             let value = simd_backend::F32::mul_add(
                 simd_backend::F32::splat(a32),
@@ -708,26 +712,15 @@ mod avx_audit_tests {
         }
         assert_ne!(a32.mul_add(b32, -1.0), 0.0);
         assert_ne!(a64.mul_add(b64, -1.0), 0.0);
-        assert_eq!(out32, [a32.mul_add(b32, -1.0); 8]);
-        assert_eq!(out64, [a64.mul_add(b64, -1.0); 4]);
-    }
-
-    #[cfg(all(feature = "simd-audit-fma", not(target_feature = "fma")))]
-    #[test]
-    fn multiply_add_falls_back_when_fma_is_disabled() {
-        let a = 1.0_f32 + f32::EPSILON;
-        let b = 1.0_f32 - f32::EPSILON;
-        let mut output = [0.0_f32; 8];
-        // SAFETY: the array has the full lane count and AVX is enabled.
-        unsafe {
-            let value = simd_backend::F32::mul_add(
-                simd_backend::F32::splat(a),
-                simd_backend::F32::splat(b),
-                simd_backend::F32::splat(-1.0),
-            );
-            simd_backend::F32::store(output.as_mut_ptr(), value);
+        if cfg!(target_feature = "fma")
+            && (!cfg!(feature = "simd-audit-avx") || cfg!(feature = "simd-audit-fma"))
+        {
+            assert_eq!(out32, [a32.mul_add(b32, -1.0); 8]);
+            assert_eq!(out64, [a64.mul_add(b64, -1.0); 4]);
+        } else {
+            assert_eq!(out32, [0.0; 8]);
+            assert_eq!(out64, [0.0; 4]);
         }
-        assert_eq!(output, [0.0; 8]);
     }
 
     #[test]
@@ -757,8 +750,7 @@ mod avx_audit_tests {
 #[cfg(all(
     test,
     target_arch = "x86_64",
-    feature = "simd-audit-avx",
-    not(target_feature = "avx")
+    any(feature = "simd-audit-sse2", not(target_feature = "avx"))
 ))]
 mod avx_audit_fallback_tests {
     use super::{simd_backend, SimdBackend};
@@ -1333,13 +1325,6 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 
     const fn algorithm<T: FftScalar>() -> Algorithm {
         if matches!(T::Simd::LANES, 2 | 4 | 8) && interleaved::supports(N) {
-            let mut exceptions = T::Simd::PREFER_SPLIT;
-            while let [size, rest @ ..] = exceptions {
-                if *size == N {
-                    return Self::ALGORITHM;
-                }
-                exceptions = rest;
-            }
             return Algorithm::Interleaved;
         }
         if Self::measured_rader::<T>() {
@@ -1927,7 +1912,11 @@ macro_rules! radix4_stage {
                     Self::stage4::<T, T::Simd, $len>(&mut $output, base, q);
                     q += lanes;
                 }
-                #[cfg(feature = "simd-audit-avx")]
+                #[cfg(all(
+                    target_arch = "x86_64",
+                    target_feature = "avx",
+                    not(feature = "simd-audit-sse2")
+                ))]
                 if q < $len / 4 {
                     q = Self::stage4_tail::<T, _, $len>(&mut $output, base, q, T::Simd::narrow());
                 }
@@ -1997,7 +1986,11 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
 
     // Use full vectors first, then a narrower vector if one fits. For
     // example, a 16-point radix-4 stage has just four independent lanes.
-    #[cfg(feature = "simd-audit-avx")]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx",
+        not(feature = "simd-audit-sse2")
+    ))]
     #[inline(always)]
     fn stage4_tail<T: FftRoots<N>, B: SimdBackend<T>, const LEN: usize>(
         output: &mut Split<T, N>,
@@ -4108,23 +4101,6 @@ mod bluestein_regression {
     round_trip!(f32_round_trip, f32, 1e-4);
     round_trip!(f64_round_trip, f64, 1e-10);
 }
-
-#[cfg(all(test, target_arch = "x86_64"))]
-const _: () = {
-    // Check the active backend even when cross-compiling the test suite.
-    const AVX: bool = cfg!(all(feature = "simd-audit-avx", target_feature = "avx"));
-    macro_rules! check {
-        ($scalar:ty, $split:expr, $($n:literal),+) => {
-            $(assert!(matches!(FftPlan::<$n, false>::algorithm::<$scalar>(), Algorithm::Composite) == $split);)+
-        };
-    }
-    check!(f32, AVX, 68);
-    check!(f64, AVX, 68);
-    check!(f32, !AVX, 116, 124, 155);
-    check!(f64, false, 116, 124, 155);
-    check!(f64, !AVX, 145, 153, 161, 170, 171, 187, 190);
-    check!(f32, false, 145, 153, 161, 170, 171, 187, 190);
-};
 
 #[cfg(test)]
 mod rader_planner_tests {

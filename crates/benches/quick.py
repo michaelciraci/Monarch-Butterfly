@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Small performance checks using cached Cargo builds and paired trials."""
+import argparse
+import json
+import platform
+from pathlib import Path
+from statistics import geometric_mean, median
+from tempfile import TemporaryDirectory
+
+from sweep import HARNESS, ROOT, build, measure, reusable_trials, sizes_from_spec
+
+# Small, prime, power of two, four-row, and pressure-sensitive transforms.
+SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
+COLUMNS = '28,56,88,96,145,153,155,161,170,171,187,190'
+
+
+def compare(rows, variants, trials):
+    times = reusable_trials(rows, variants, trials)
+    for n in variants['default']['sizes']:
+        for precision in ('f32', 'f64'):
+            for direction in ('forward', 'inverse'):
+                def samples(name):
+                    return [times[name, n, precision, direction, i] for i in range(1, trials + 1)]
+                base = samples('default')
+                ratios = [median(m / r for m, r in base)]
+                if 'narrow' in variants:
+                    narrow = samples('narrow')
+                    ratios += [median(m / r for m, r in narrow),
+                               median(b[0] / a[0] for a, b in zip(base, narrow))]
+                yield (n, precision, direction), ratios
+
+
+def report(rows, variants, trials):
+    cases = list(compare(rows, variants, trials))
+    print('length type direction  ' + ('control/ref  narrow/ref  narrow/control'
+                                        if 'narrow' in variants else 'default/ref'))
+    for (n, precision, direction), ratios in cases:
+        print(f'{n:6} {precision}  {direction:9}', *(f'{x:11.3f}' for x in ratios))
+    for precision in ('f32', 'f64'):
+        groups = [r for (_, p, _), r in cases if p == precision]
+        print(f'{precision} geometric mean  ', *(f'{geometric_mean(c):11.3f}' for c in zip(*groups)))
+        print(f'{precision} wins / {len(groups):2}       ', *(f'{sum(x < 1 for x in c):11}' for c in zip(*groups)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--columns', action='store_true', help='pair narrow f64 with four columns on SSE2 or NEON')
+    parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
+    parser.add_argument('--trials', type=int, default=4)
+    parser.add_argument('--output', type=Path, default=ROOT / 'target/quick.json')
+    args = parser.parse_args()
+    sizes = sizes_from_spec(args.sizes or (COLUMNS if args.columns else SAMPLE))
+    if len(sizes) > 20 or args.trials < 2:
+        parser.error('use at most 20 lengths and at least two trials')
+    machine = platform.machine()
+    features = {'default': []}
+    references = ['auto']
+    if args.columns:
+        if machine == 'x86_64':
+            features['default'] = ['simd-audit-sse2']
+            references.append('sse')
+        elif machine not in ('arm64', 'aarch64'):
+            parser.error('column comparison requires x86_64 or aarch64')
+        features['narrow'] = features['default'] + ['planner-audit-columns']
+        if platform.system() == 'Darwin' and machine == 'arm64':
+            features['default'] = ['planner-audit-four']
+    variants = {k: dict(sizes=sizes, features=v) for k, v in features.items()}
+    result = dict(machine=machine, trials=args.trials, variants=variants, references={})
+    with TemporaryDirectory() as tmp:
+        for name, flags in features.items():
+            build(HARNESS, ROOT / 'target/quick', Path(tmp) / name, sizes, flags)
+        for reference in references:
+            rows = []
+            for trial in range(args.trials):
+                order = list(variants)
+                if trial % 2:
+                    order.reverse()
+                for name in order:
+                    rows.extend(measure(Path(tmp) / name, name, trial, reference))
+            print(f'{machine}  Monarch {features["default"] or "auto"} vs RustFFT {reference}')
+            report(rows, variants, args.trials)
+            result['references'][reference] = rows
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(result, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    main()

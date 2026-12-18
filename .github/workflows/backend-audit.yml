@@ -3,34 +3,27 @@ name: Full backend scorecard
 on:
   workflow_dispatch:
     inputs:
+      baseline_sha:
+        description: 'Optional full commit SHA to benchmark instead of the first parent'
+        type: string
+        required: false
       affected_sizes:
         description: 'Additional lengths targeted by kernel changes, e.g. 27,54,80-82'
         type: string
         required: false
-  push:
-    branches: [convert-proc-macro-to-const-generics]
-    paths:
-      - '.github/workflows/backend-audit.yml'
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'crates/benches/Cargo.toml'
-      - 'crates/benches/Cargo.lock'
-      - 'benches/**'
-      - 'crates/benches/*.py'
 
 permissions:
   contents: read
 
-# A multi-commit push should measure the entire change. Manual runs and
-# branch creation have no previous tip, so keep the first-parent comparison.
 env:
-  BENCHMARK_BASELINE: ${{ !github.event.created && github.event.before || 'HEAD^1' }}
+  BENCHMARK_BASELINE: ${{ inputs.baseline_sha || 'HEAD^1' }}
 
 jobs:
   audit:
     name: ${{ matrix.host.name }} sizes ${{ matrix.sizes }}
     runs-on: ${{ matrix.host.runner }}
-    timeout-minutes: ${{ matrix.host.name == 'apple' && 150 || 90 }}
+    # Five paired builds on macOS can take over 150 minutes.
+    timeout-minutes: ${{ matrix.host.name == 'apple' && 240 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +44,10 @@ jobs:
       - name: Check out the baseline for same-run comparisons
         shell: bash
         run: |
+          if [[ "$BENCHMARK_BASELINE" != 'HEAD^1' && ! "$BENCHMARK_BASELINE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected a full lowercase baseline commit SHA"
+            exit 1
+          fi
           # A force push can remove the previous tip from all branches.
           git cat-file -e "$BENCHMARK_BASELINE^{commit}" || git fetch --no-tags origin "$BENCHMARK_BASELINE"
           git worktree add --detach "$RUNNER_TEMP/previous" "$BENCHMARK_BASELINE"

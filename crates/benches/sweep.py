@@ -43,8 +43,8 @@ def build(harness, target, output, sizes, features):
     shutil.copy2(target / 'release/fft', output)
 
 
-def measure(binary, name, trial):
-    text = command([str(binary)], env=dict(os.environ, FFT_TRIAL=str(trial)))
+def measure(binary, name, trial, reference="auto"):
+    text = command([str(binary)], env=dict(os.environ, FFT_TRIAL=str(trial), FFT_REFERENCE=reference))
     for n, precision, direction, monarch, rustfft in csv.reader(text.splitlines()):
         yield dict(size=int(n), precision=precision, direction=direction, trial=trial + 1,
                    implementation=name, monarch_ns=float(monarch), rustfft_ns=float(rustfft))
@@ -94,7 +94,7 @@ def main():
     variants = {'candidate': None}
     if platform.machine() == 'x86_64':
         variants.update(IMPLEMENTATIONS)
-    meta = dict(machine=platform.machine(), platform=platform.platform(),
+    meta = dict(automatic_x86=True, machine=platform.machine(), platform=platform.platform(),
                 revision=command(['git', 'rev-parse', 'HEAD'], cwd=ROOT),
                 dirty_checkout=bool(command(['git', 'status', '--porcelain'], cwd=ROOT)),
                 rustc=command(['rustc', '--version', '--verbose']),
@@ -129,7 +129,11 @@ def main():
             if args.twiddled:
                 builds['twiddled_' + name] = new, features + [meta['control_feature']]
             else:
-                builds['previous_' + name] = old, features
+                # Before automatic AVX selection, SSE2 was the x86 default.
+                baseline_features = features
+                if feature == 'simd-audit-sse2' and feature not in (args.baseline / 'Cargo.toml').read_text():
+                    baseline_features = []
+                builds['previous_' + name] = old, baseline_features
         # Limit peak compiler memory and use identical batches for each pair.
         batch_size = 10 if sys.platform == 'darwin' else 20
         meta['batch_size'] = batch_size

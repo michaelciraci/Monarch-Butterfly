@@ -1,12 +1,37 @@
 //! Process one column per call when a vector holds one complex value.
 //! Row operations are lane independent. Splatting the input and using only
 //! lane zero lets LLVM discard the other lanes of the shared butterflies.
-use super::{coprime, first_pass, from_fn, radix, sixteen, unrolled, Complex, FftRoots, Row};
+use super::{
+    coprime, eight, first_pass, from_fn, odd, radix, sixteen, unrolled, Complex, FftRoots, Row,
+};
 
 // On these large compositions, unrolling four columns spills too many
 // intermediates when each complex number needs a whole vector register.
 pub(in crate::interleaved) const fn preferred(n: usize, lanes: usize) -> bool {
-    lanes == 2 && matches!(n, 162 | 165 | 176 | 180 | 198 | 200)
+    if lanes != 2 {
+        return false;
+    }
+    if matches!(n, 162 | 165 | 176 | 180 | 198 | 200) {
+        return true;
+    }
+    // Both directions won every paired trial on Apple NEON. Keep the
+    // four-column control available for repeatable comparisons.
+    if cfg!(all(
+        target_arch = "aarch64",
+        target_vendor = "apple",
+        not(feature = "planner-audit-four")
+    )) && matches!(n, 88 | 96 | 153 | 161 | 170 | 171 | 187 | 190)
+    {
+        return true;
+    }
+    // Test narrower tiles only when one vector holds a single complex
+    // sample. The first pass has space for at most twelve rows.
+    if cfg!(feature = "planner-audit-columns") {
+        if let Some(height @ 5..=12) = radix(n) {
+            return matches!(n / height, 8 | 17 | 19 | 23 | 29 | 31);
+        }
+    }
+    false
 }
 
 #[inline(always)]
@@ -74,6 +99,12 @@ fn second<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     assert!(bin < height);
     let at = |i: usize| Row([output[i * height + bin]; 4]);
     match N / height {
+        8 => store(output, bin, eight::<_, INVERSE>(unrolled(at))),
+        17 => store(output, bin, odd::<_, N, INVERSE, 17, 8>(at)),
+        19 => store(output, bin, odd::<_, N, INVERSE, 19, 9>(at)),
+        23 => store(output, bin, odd::<_, N, INVERSE, 23, 11>(at)),
+        29 => store(output, bin, odd::<_, N, INVERSE, 29, 14>(at)),
+        31 => store(output, bin, odd::<_, N, INVERSE, 31, 15>(at)),
         15 => store(output, bin, coprime::finish::<_, N, INVERSE, 15>(at)),
         16 => {
             let tiles = from_fn(|i| from_fn(|j| at(4 * i + j)));
@@ -96,4 +127,35 @@ fn store<T: Copy, const N: usize, const WIDTH: usize>(
     bins: [Row<T>; WIDTH],
 ) {
     let _: [(); WIDTH] = unrolled(|i| output[i * (N / WIDTH) + bin] = bins[i].0[0]);
+}
+
+#[test]
+fn column_schedule_tracks_vector_width() {
+    for n in 1..=200 {
+        assert!(!preferred(n, 4) && !preferred(n, 8));
+        if preferred(n, 2) {
+            let height = radix(n).unwrap();
+            assert!(height <= 12);
+            assert!(matches!(
+                n / height,
+                8 | 15 | 16 | 17 | 18 | 19 | 20 | 23 | 29 | 31
+            ));
+        }
+    }
+    assert!(preferred(176, 2));
+    assert!(!preferred(28, 2));
+    for n in [88, 96, 153, 161, 170, 171, 187, 190] {
+        assert_eq!(
+            preferred(n, 2),
+            cfg!(feature = "planner-audit-columns")
+                || cfg!(all(
+                    target_arch = "aarch64",
+                    target_vendor = "apple",
+                    not(feature = "planner-audit-four")
+                ))
+        );
+    }
+    for n in [56, 145, 155] {
+        assert_eq!(preferred(n, 2), cfg!(feature = "planner-audit-columns"));
+    }
 }

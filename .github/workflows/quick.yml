@@ -1,0 +1,75 @@
+name: Focused FFT benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      sizes:
+        description: 'Optional lengths or ranges (up to 20)'
+        type: string
+        required: false
+  push:
+    branches: [convert-proc-macro-to-const-generics]
+    paths:
+      - '.github/workflows/quick.yml'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'crates/benches/Cargo.toml'
+      - 'crates/benches/Cargo.lock'
+      - 'benches/**'
+      - 'crates/benches/*.py'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: ${{ matrix.check }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {check: x86-auto, runner: ubuntu-24.04}
+          - {check: x86-columns, runner: ubuntu-24.04}
+          - {check: arm-auto, runner: ubuntu-24.04-arm}
+    env:
+      RUSTFLAGS: '-C target-cpu=native'
+      CARGO_BUILD_JOBS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check harness
+        run: python3 -B -m unittest discover -s crates/benches
+      - name: Compare with RustFFT
+        env:
+          SIZES: ${{ inputs.sizes }}
+          CHECK: ${{ matrix.check }}
+        shell: bash
+        run: |
+          set -eo pipefail
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc -C target-cpu=native --print cfg > target-cfg.txt
+          if [[ "$CHECK" == x86-* ]]; then
+            grep -Fx 'target_feature="avx"' target-cfg.txt
+            grep -Fx 'target_feature="fma"' target-cfg.txt
+          fi
+          args=()
+          if [[ "$CHECK" == x86-columns ]]; then args+=(--columns); fi
+          if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
+          python3 -B crates/benches/quick.py "${args[@]}" --output quick.json | tee results.txt
+          {
+            echo "### $CHECK"
+            echo 'Ratios below 1 favor the numerator. Timing is informational.'
+            echo '```'
+            cat results.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quick-${{ matrix.check }}
+          path: |
+            quick.json
+            results.txt
+            target-cfg.txt
+          if-no-files-found: error
