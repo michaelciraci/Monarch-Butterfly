@@ -68,11 +68,18 @@ def runner(meta):
     return platform
 
 
-def collect(directory, revision):
+def check_schedule(meta, scheduled):
+    expected = 'simd-audit-scheduled' if scheduled else None
+    if meta.get('candidate_feature') != expected:
+        raise ValueError('unexpected candidate feature for this scorecard')
+
+
+def collect(directory, revision, scheduled=False):
     scores = {}
     for path in sorted(directory.glob('*/results.json')):
         document = json.loads(path.read_text())
         meta = document['metadata']
+        check_schedule(meta, scheduled)
         if meta['revision'] != revision or meta['dirty_checkout']:
             raise ValueError(f'{path}: expected a clean build of {revision}')
         platform = runner(meta)
@@ -98,8 +105,9 @@ def collect(directory, revision):
     return scores
 
 
-def report(scores, revision, output):
-    print(f'## Reusable buffers — Monarch vs RustFFT at `{revision[:7]}`\n')
+def report(scores, revision, output, scheduled=False):
+    planner = 'scheduled Monarch' if scheduled else 'Monarch'
+    print(f'## Reusable buffers — {planner} vs RustFFT at `{revision[:7]}`\n')
     print('| Backend | Monarch wins | RustFFT wins | Ties | Monarch win rate |')
     print('|---|---:|---:|---:|---:|')
     with output.open('w', newline='') as file:
@@ -122,11 +130,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path, help='downloaded artifacts with one directory per shard')
     parser.add_argument('--revision', required=True, help='full commit SHA expected in every shard')
+    parser.add_argument('--scheduled', action='store_true')
     parser.add_argument('--csv', type=Path, required=True)
     parser.add_argument('--cases-csv', type=Path, help='also save per-case median time ratios')
     args = parser.parse_args()
-    scores = collect(args.directory, args.revision)
-    report(scores, args.revision, args.csv)
+    scores = collect(args.directory, args.revision, args.scheduled)
+    report(scores, args.revision, args.csv, args.scheduled)
     if args.cases_csv:
         with args.cases_csv.open('w', newline='') as file:
             writer = csv.writer(file)

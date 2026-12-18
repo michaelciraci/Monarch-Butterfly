@@ -82,6 +82,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--baseline', type=Path, help='previous checkout for the full scorecard')
+    mode.add_argument('--scheduled', action='store_true', help='compare scheduled and default on this revision')
     mode.add_argument('--twiddled', action='store_true', help='compare two- and three-row layouts')
     parser.add_argument('--sizes', required=True)
     parser.add_argument('--trials', type=int, default=3)
@@ -111,6 +112,10 @@ def main():
             meta['cpu_brand'] = 'unavailable'
     if args.baseline:
         meta['regression'] = comparison_metadata(ROOT, args.baseline.resolve())
+    elif args.scheduled:
+        meta['regression'] = dict(revision=meta['revision'], dirty_checkout=meta['dirty_checkout'],
+                                  plan_changes=[], declared_sizes=[])
+        meta['candidate_feature'] = 'simd-audit-scheduled'
     else:
         meta['candidate_feature'] = 'planner-audit-coprime'
         meta['control_feature'] = 'planner-audit-twiddled'
@@ -125,9 +130,11 @@ def main():
         builds = {}
         for name, feature in variants.items():
             features = [feature] if feature else []
-            builds[name] = new, features + ([meta['candidate_feature']] if args.twiddled else [])
+            builds[name] = new, features + ([meta['candidate_feature']] if args.twiddled or args.scheduled else [])
             if args.twiddled:
                 builds['twiddled_' + name] = new, features + [meta['control_feature']]
+            elif args.scheduled:
+                builds['previous_' + name] = new, features
             else:
                 # Before automatic AVX selection, SSE2 was the x86 default.
                 baseline_features = features
@@ -154,6 +161,8 @@ def main():
     rows = list(focused_comparison(document, key))
     (args.output / 'results.json').write_text(json.dumps(document, indent=2) + '\n')
     label = 'coprime/twiddled' if args.twiddled else 'current/previous'
+    if args.scheduled:
+        label = 'scheduled/default'
     print(f'backend size precision direction {label} RustFFT_drift Monarch/RustFFT trials>5%slower')
     for (name, n, precision, direction), ratios, slower in rows:
         print(f'{name} {n:4d} {precision:9s} {direction:9s}', *(f'{x:15.3f}' for x in ratios),

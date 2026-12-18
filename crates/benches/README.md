@@ -183,8 +183,22 @@ The manual **Full backend scorecard** workflow runs the same benchmark on Apple
 Silicon, Linux ARM and Linux x86. Open the job summary for results or
 download the `backend-scorecard` artifact.
 
+To compare the generic SIMD scheduler with the default planner, check
+`scheduled` in **Run workflow** or run this from the pushed branch.
+
+```sh
+gh workflow run backend-audit.yml --ref "$(git branch --show-current)" -f scheduled=true
+```
+
+This mode ignores `baseline_sha` and builds both planners from the selected
+commit. Only the candidate enables `simd-audit-scheduled`. The reusable
+scorecard compares scheduled Monarch with RustFFT. In the regression files,
+`current_ns` is scheduled and `previous_ns` is default. Ratios below 1 favor
+the scheduler. Use `affected_sizes` to label a subset of interest.
+
+Leave `scheduled` unchecked for the usual comparison between revisions.
 Each platform runs four jobs covering 50 lengths each. Every job benchmarks
-both revisions on the same runner. To limit compiler memory, paired builds
+both builds on the same runner. To limit compiler memory, paired builds
 cover 10 lengths at a time on macOS and up to 20 on Linux. The report
 combines all four jobs and requires all 800 cases per backend.
 

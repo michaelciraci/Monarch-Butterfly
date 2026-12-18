@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import scorecard
 import sweep
 import regressions
 
@@ -67,8 +68,9 @@ class RegressionReport(unittest.TestCase):
                     self.assertEqual(path.read_text(), str(batch))
 
     def test_paired_builds(self):
-        for layout in (False, True):
-            with self.subTest(layout=layout), TemporaryDirectory() as tmp:
+        for mode in ('baseline', 'twiddled', 'scheduled'):
+            layout = mode == 'twiddled'
+            with self.subTest(mode=mode), TemporaryDirectory() as tmp:
                 builds, order = {}, []
 
                 def build(harness, target, output, sizes, features):
@@ -87,7 +89,9 @@ class RegressionReport(unittest.TestCase):
                 (path / 'old').mkdir()
                 (path / 'old/Cargo.toml').write_text('simd-audit-sse2 = []')
                 args = ['sweep.py', '--sizes', '21,27', '--trials', '2', '--output', tmp]
-                args += ['--twiddled'] if layout else ['--baseline', str(path / 'old')]
+                args.append('--' + mode)
+                if mode == 'baseline':
+                    args.append(str(path / 'old'))
                 with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
                         patch.multiple(sweep, prepare=lambda src, dst: src, build=build, measure=measure,
                                        comparison_metadata=lambda *a: {}, command=lambda *a, **kw: ''), \
@@ -103,6 +107,11 @@ class RegressionReport(unittest.TestCase):
                         self.assertEqual(features[-1], 'planner-audit-coprime')
                         self.assertEqual(builds[control], (source, features[:-1] + ['planner-audit-twiddled']))
                         self.assertTrue((path / 'bin' / control).exists())
+                    elif mode == 'scheduled':
+                        backend = [regressions.IMPLEMENTATIONS[name]]
+                        self.assertEqual(features, backend + ['simd-audit-scheduled'])
+                        self.assertEqual(builds[control], (source, backend))
+                        scorecard.check_schedule(doc['metadata'], True)
                     else:
                         self.assertEqual(builds[control], ((path / 'old').resolve(), features))
                     self.assertEqual(order.index((0, control)), order.index((0, name)) + 1)
@@ -196,6 +205,30 @@ class RegressionReport(unittest.TestCase):
             list(regressions.paired_cases(doc, 'new', 'old'))
         del doc['metadata']['automatic_x86']
         self.assertEqual(len(list(regressions.paired_cases(doc, 'new', 'old'))), 24)
+
+    def test_scheduled_scorecard_requires_matching_shards(self):
+        cases = {(n, p, d) for n in (8, 17) for p in ('f32', 'f64') for d in ('forward', 'inverse')}
+        with TemporaryDirectory() as tmp, patch.object(regressions, 'CASES', cases), patch.object(scorecard, 'CASES', cases):
+            root = Path(tmp)
+            for system, cpu in [('macOS', 'arm64'), ('Linux', 'aarch64'), ('Linux', 'x86_64')]:
+                path = root / cpu
+                path.mkdir()
+                doc = shard(system, cpu)
+                doc['metadata']['regression']['revision'] = 'new'
+                doc['metadata']['candidate_feature'] = 'simd-audit-scheduled'
+                (path / 'results.json').write_text(json.dumps(doc))
+            self.assertEqual(len(scorecard.collect(root, 'new', scheduled=True)), 5)
+            self.assertEqual(len(regressions.collect(root, 'new', 'new', scheduled=True)[0]), 5)
+            with self.assertRaisesRegex(ValueError, 'different commits'):
+                regressions.collect(root, 'new', 'new')
+            with self.assertRaisesRegex(ValueError, 'same commit'):
+                regressions.collect(root, 'new', 'old', scheduled=True)
+            del doc['metadata']['candidate_feature']
+            (path / 'results.json').write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError, 'candidate feature'):
+                scorecard.collect(root, 'new', scheduled=True)
+            with self.assertRaisesRegex(ValueError, 'candidate feature'):
+                regressions.collect(root, 'new', 'new', scheduled=True)
 
     def test_report_keeps_other_lengths_visible(self):
         cases = {(n, p, d) for n in (8, 17) for p in ('f32', 'f64') for d in ('forward', 'inverse')}
