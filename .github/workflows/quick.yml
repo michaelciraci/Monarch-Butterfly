@@ -30,6 +30,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {check: x86-cost, runner: ubuntu-24.04}
+          - {check: x86-sse2-cost, runner: ubuntu-24.04}
+          - {check: arm-cost, runner: ubuntu-24.04-arm}
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-portable, runner: ubuntu-24.04}
           - {check: arm-portable, runner: ubuntu-24.04-arm}
@@ -73,15 +76,30 @@ jobs:
           if [[ "$CHECK" == *-square-layouts ]]; then args+=(--square-layouts); fi
           if [[ "$CHECK" == *-split-blocks ]]; then args+=(--split-blocks); fi
           if [[ "$CHECK" == *-split-arithmetic ]]; then args+=(--split-arithmetic); fi
+          if [[ "$CHECK" == *-cost ]]; then
+            backend=native
+            features=planner-audit-cost
+            if [[ "$CHECK" == x86-sse2-cost ]]; then
+              backend=sse2
+              features+=,simd-audit-sse2
+            fi
+            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B - "$backend" <<'PYTHON'
+          import os, platform, quick, sys
+          spec = os.environ.get("SIZES") or quick.cost_sizes(platform.machine(), sys.argv[1])
+          print(*quick.sizes_from_spec(spec), sep=",")
+          PYTHON
+            )
+            export FFT_SIZES
+            cargo test --release --features "$features" --lib --test accuracy
+            args+=(--cost "$backend")
+          fi
           if [[ "$CHECK" == *-native-split ]]; then
             FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import quick; print(quick.NATIVE)')
             export FFT_SIZES
+            cargo test --release --lib --test accuracy
             if [[ "$CHECK" == x86-* ]]; then
-              cargo test --release --features simd-audit-scheduled --lib --test accuracy
-              RUSTFLAGS="-C target-cpu=x86-64" cargo test --release --features simd-audit-scheduled --lib --test accuracy
+              RUSTFLAGS="-C target-cpu=x86-64" cargo test --release --lib --test accuracy
               RUSTFLAGS="-C target-cpu=x86-64" cargo test --release --features simd-audit-tiles --lib --test accuracy
-            else
-              cargo test --release --lib --test accuracy
             fi
             cargo test --release --features simd-audit-tiles --lib --test accuracy
             args+=(--native-split)

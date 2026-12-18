@@ -52,6 +52,46 @@ const fn prefer_split(h: usize, c: usize, w: usize, narrow: bool) -> bool {
     2 * h <= 16 && 2 * c <= second_budget
 }
 
+// Work in vector operations. Charge each partial group as a whole
+// butterfly, and a store/load pair for each input register over budget.
+// These are relative costs, not predictions of cycles or actual spills.
+const fn work(n: usize) -> usize {
+    let registers = if cfg!(target_arch = "aarch64") {
+        32
+    } else {
+        16
+    };
+    n * crate::radix_sum(crate::factorize(n)) + 2 * (2 * n).saturating_sub(registers)
+}
+
+// Score the width that try_tiles will use for this orientation. AVX
+// falls back to 128 bits when a full tile cannot fit both dimensions.
+pub(crate) const fn estimate(h: usize, c: usize, lanes: usize, original: bool) -> usize {
+    let narrow = cfg!(all(
+        target_arch = "x86_64",
+        target_feature = "avx",
+        not(feature = "simd-audit-sse2")
+    )) && (h < lanes || c < lanes);
+    let w = if narrow { lanes / 2 } else { lanes };
+    if h < w || c < w || !prefer_split(h, c, w, narrow) {
+        return usize::MAX;
+    }
+    let rows = h.div_ceil(w);
+    let columns = c.div_ceil(w);
+    let repeated = rows * columns * w * w - h * c;
+    // Avoid a new layout if most lanes repeat work, or a small two-lane
+    // rectangle would need an overlapping tile just to finish its edge.
+    if !original && (repeated > h * c || (w == 2 && columns <= 3 && repeated != 0)) {
+        return usize::MAX;
+    }
+    // Each tile shuffles both components through log2(w) stages. Account
+    // separately for the two components of redundant intermediate stores.
+    columns * work(h)
+        + rows * work(c)
+        + rows * columns * 2 * w * w.ilog2() as usize
+        + 2 * repeated / w
+}
+
 #[inline(always)]
 fn start<const D: usize, const W: usize>(g: usize) -> usize {
     (g * W).min(D.saturating_sub(W))

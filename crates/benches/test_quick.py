@@ -188,6 +188,22 @@ class FocusedBenchmarks(unittest.TestCase):
             cases = dict(quick.compare(doc['references']['auto'], doc['variants'], 4))
             self.assertEqual(cases[64, 'f32', 'forward'][-2:], [0.5, 2.0])
 
+    def test_cost_changes_only_the_factor_planner(self):
+        for machine, backend in [('arm64', 'native'), ('x86_64', 'native'), ('x86_64', 'sse2')]:
+            with self.subTest(machine=machine, backend=backend), TemporaryDirectory() as tmp:
+                args = ['quick.py', '--cost', backend, '--output', str(Path(tmp) / 'quick.json')]
+                with patch('sys.argv', args), patch('platform.machine', return_value=machine), \
+                        patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]), \
+                        patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
+                    quick.main()
+                base = ['simd-audit-sse2'] if backend == 'sse2' else []
+                control, candidate = build.call_args_list
+                self.assertEqual(control.args[-1], base)
+                self.assertEqual(candidate.args[-1], base + ['planner-audit-cost'])
+                self.assertEqual(control.args[-2], candidate.args[-2])
+                self.assertIn(54, control.args[-2])
+                self.assertLessEqual(len(control.args[-2]), 20)
+
     def test_default_build_has_no_backend_override(self):
         with TemporaryDirectory() as tmp:
             args = ['quick.py', '--sizes', '8,17', '--output', str(Path(tmp) / 'quick.json')]

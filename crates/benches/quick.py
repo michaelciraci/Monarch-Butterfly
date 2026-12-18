@@ -15,9 +15,18 @@ SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
 COLUMNS = '28,55,77,81,88,95,108,120,136,145,153,155,161,170,171,187,190,192'
 # Include every square interleaved plan alongside rectangular and prime controls.
 PORTABLE = '8,16,25,32,49,55,64,68,81,96,100,109,121,136,144,153,169,181'
-NATIVE = '10,12,14,15,18,21,55,64,92,114,115,116,124,138,139,145,155,161,174,186'
+NATIVE = '10,12,14,15,18,21,55,64,92,114,116,124,138,139,145,155,161,186,190,191'
 SQUARES = '16,25,49,64,81,100,121,144,169'
 PRIMES = '17,29,41,53,59,61,67,71,73,79,97,103,109,137,163,181,193,199'
+
+
+def cost_sizes(machine, backend):
+    # Include changed inner transforms alongside their Rader callers.
+    if backend == 'sse2':
+        return '27,30,36,40,45,48,54,56,84,96,97'
+    if machine == 'x86_64':
+        return '27,30,45,54,56,72,73,80,84,90,96,97,108,112,113,126,140,144,196,197'
+    return '27,30,36,45,54,60,61,72,73,80,84,96,97,112,113,168,192,193,196'
 
 
 def paired_columns(variants):
@@ -68,6 +77,7 @@ def report(rows, variants, trials):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--cost', choices=['native', 'sse2'], help='compare SIMD factor costs with the standard scheduler')
     mode.add_argument('--portable', action='store_true', help='compare intrinsic and portable interleaved rows')
     mode.add_argument('--square-layouts', action='store_true', help='test twiddle rows and tiled transpose against the column loop')
     mode.add_argument('--split-blocks', action='store_true', help='compare split rows with full and four-column loops')
@@ -79,18 +89,27 @@ def main():
     parser.add_argument('--trials', type=int, default=4, help='default 4')
     parser.add_argument('--output', type=Path, default=ROOT / 'target/quick.json')
     args = parser.parse_args()
+    machine = platform.machine()
     sample = PRIMES if args.rader else COLUMNS if args.columns else SAMPLE
     if args.portable:
         sample = PORTABLE
     layout_mode = args.square_layouts or args.split_blocks or args.split_arithmetic or args.native_split
     if layout_mode:
         sample = NATIVE if args.native_split else SQUARES
+    if args.cost:
+        if machine not in ('arm64', 'aarch64', 'x86_64') or (args.cost == 'sse2' and machine != 'x86_64'):
+            parser.error('cost comparison requires native ARM or x86_64, or SSE2 on x86_64')
+        sample = cost_sizes(machine, args.cost)
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
-    machine = platform.machine()
     features = {'default': []}
     references = ['auto']
+    if args.cost:
+        if args.cost == 'sse2':
+            features['default'] = ['simd-audit-sse2']
+            references.append('sse')
+        features['cost'] = features['default'] + ['planner-audit-cost']
     if args.portable or layout_mode:
         if machine not in ('arm64', 'aarch64', 'x86_64'):
             parser.error('portable comparison requires the interleaved planner on x86_64 or aarch64')

@@ -61,6 +61,30 @@ emulate an SSE2-only processor. To use this reference alone, run
 `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2` on x86-64.
 On ARM the column test compares NEON against automatic RustFFT.
 
+### SIMD factor selection experiment
+
+Run `python3 -B crates/benches/quick.py --cost native` to compare the
+standard scheduler with `planner-audit-cost`. The focused workflow records
+`quick-arm-cost` and `quick-x86-cost`. On x86-64, `--cost sse2` forces SSE2
+in both builds and runs the automatic and SSE RustFFT references separately
+(`quick-x86-sse2-cost`). Each sample includes unchanged controls.
+The final column is the median of paired candidate/control times.
+
+The experiment keeps the regular four-column plan as a fallback. It
+searches the same factor pairs for a split layout accepted by the native
+scheduler. Each pair uses the widest supported vector that fits both
+dimensions, including the existing 128-bit fallback on AVX. For symmetric
+costs, the smaller butterfly runs first. Length 54 can change from 3×18
+to 6×9, while 27 has no alternative pair in the catalog.
+
+The score charges both passes for whole vectors, estimates excess live
+inputs against 32 NEON or 16 x86 vector registers, and includes transpose
+and repeated store costs. The register budget approximates pressure even
+on targets with extra registers. A new pair must fill at least half the
+tile area with distinct samples. For two lanes and at most three column
+groups, it must fill the tiles completely. Forced interleaved and full-width
+tile audits retain the regular factorization.
+
 ### Portable row experiment
 
 Run `python3 -B crates/benches/quick.py --portable --sizes 16,25,49,64,81,100,121,144,169`
@@ -146,7 +170,8 @@ Run `python3 -B crates/benches/quick.py --native-split --output target/native-sp
 or inspect `quick-x86-native-split` and `quick-arm-native-split`. Each job
 compares four builds in balanced order over 20 lengths. The sample includes
 short two-lane butterflies, narrow AVX prime butterflies and controls.
-Length 139 exercises Rader with an inner transform of length 138.
+Lengths 139 and 191 exercise Rader alongside their inner transforms at
+138 and 190, respectively.
 
 | Build | Transform |
 | --- | --- |
@@ -162,7 +187,7 @@ the scheduled AVX build tries 128-bit vectors for both passes. Each pass
 shifts the final vector back to fit its row. The twiddle product uses
 the backend multiply-add, fused on NEON and AVX with FMA.
 
-AArch64 uses the scheduler by default. On x86 it remains opt-in.
+AArch64 and x86-64 use the scheduler by default.
 For narrow four-lane AVX tiles, a prime second pass can use up to 24
 inputs, or 16 if the last tile repeats at least half its lanes.
 Full-width tiles and composite second passes skip this limit.

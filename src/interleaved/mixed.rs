@@ -54,7 +54,30 @@ const RADICES: &[usize] = butterflies!(sizes, at);
 // stage, and a partial tile costs as much as a full tile. Break ties by
 // keeping the smaller first pass, reducing the number of live input rows.
 pub(super) const fn radix(n: usize) -> Option<usize> {
-    let mut best = None;
+    select(n, 0, None)
+}
+
+const fn scheduled_radix(n: usize, lanes: usize) -> Option<usize> {
+    let original = radix(n);
+    if cfg!(all(
+        feature = "planner-audit-cost",
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(any(
+            feature = "simd-audit-interleaved",
+            feature = "simd-audit-tiles"
+        ))
+    )) {
+        select(n, lanes, original)
+    } else {
+        original
+    }
+}
+
+// A zero lane count selects the original four-column model used for
+// determining support. A second search ranks eligible native tiles and
+// keeps the original plan if none qualify.
+const fn select(n: usize, lanes: usize, original: Option<usize>) -> Option<usize> {
+    let mut best = original;
     let mut cost = usize::MAX;
     let mut i = 0;
     while i < RADICES.len() {
@@ -75,8 +98,24 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
         if j == RADICES.len() {
             continue;
         }
-        let score = w.div_ceil(4) * h * crate::radix_sum(crate::factorize(h))
-            + h.div_ceil(4) * w * crate::radix_sum(crate::factorize(w));
+        let score = if lanes == 0 {
+            w.div_ceil(4) * h * crate::radix_sum(crate::factorize(h))
+                + h.div_ceil(4) * w * crate::radix_sum(crate::factorize(w))
+        } else {
+            // Split pass costs are symmetric. Keep the smaller butterfly
+            // first to limit live values during the transpose.
+            if h > w {
+                continue;
+            }
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+            {
+                super::native::tiled::estimate(h, w, lanes, matches!(original, Some(r) if r == h))
+            }
+            #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+            {
+                unreachable!()
+            }
+        };
         if score < cost {
             best = Some(h);
             cost = score;
@@ -309,7 +348,7 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     macro_rules! select_height {
         ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
             const {
-                let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match radix(N) {
+                let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match scheduled_radix(N, T::Simd::LANES) {
                     $(Some($h) => plan::<T, N, INVERSE, $h, { ($h as usize).div_ceil(4) }>,)+
                     _ => |_, _| unreachable!(),
                 };
@@ -332,7 +371,7 @@ fn plan<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    #[cfg(any(target_arch = "aarch64", feature = "simd-audit-scheduled"))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
         // Resolve both array dimensions before instantiating the tiled passes.
         macro_rules! select_tiles {
@@ -540,4 +579,47 @@ fn every_compatible_pair_has_a_plan() {
             assert!(n.is_multiple_of(selected) && n / selected >= 4);
         }
     }
+}
+
+#[test]
+fn scheduled_factors_preserve_support() {
+    for n in 1..=crate::MAX_LEN {
+        for lanes in [
+            <f32 as FftScalar>::Simd::LANES,
+            <f64 as FftScalar>::Simd::LANES,
+        ] {
+            let chosen = scheduled_radix(n, lanes);
+            assert_eq!(chosen.is_some(), supports(n));
+            if let Some(h) = chosen {
+                assert!(n.is_multiple_of(h) && n / h >= 4);
+                assert!(RADICES.contains(&h) && RADICES.contains(&(n / h)));
+            }
+            if !cfg!(feature = "planner-audit-cost")
+                || cfg!(any(
+                    feature = "simd-audit-interleaved",
+                    feature = "simd-audit-tiles"
+                ))
+            {
+                assert_eq!(chosen, radix(n));
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "planner-audit-cost",
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    not(any(feature = "simd-audit-interleaved", feature = "simd-audit-tiles"))
+))]
+#[test]
+fn native_factors_avoid_excess_overlap() {
+    let lanes = <f32 as FftScalar>::Simd::LANES;
+    assert_eq!(radix(54), Some(3));
+    assert_eq!(scheduled_radix(54, lanes), Some(6));
+    assert_eq!(scheduled_radix(30, lanes), radix(30));
+    assert_eq!(
+        scheduled_radix(30, <f64 as FftScalar>::Simd::LANES),
+        radix(30)
+    );
+    assert_eq!(scheduled_radix(27, lanes), radix(27));
 }

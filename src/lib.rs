@@ -786,7 +786,7 @@ pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 
     /// Optional native tiled kernel. Other scalar types retain their usual plan.
-    #[cfg(any(target_arch = "aarch64", feature = "simd-audit-scheduled"))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     fn try_tiles<const INVERSE: bool, const H: usize, const C: usize>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
@@ -843,10 +843,7 @@ macro_rules! rader_kernel {
 macro_rules! impl_fft_roots {
     ($scalar:ty, $narrow:ident) => {
         impl<const N: usize> FftRoots<N> for $scalar {
-            #[cfg(any(
-                target_arch = "aarch64",
-                all(feature = "simd-audit-scheduled", target_arch = "x86_64")
-            ))]
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             #[inline(always)]
             fn try_tiles<const INVERSE: bool, const H: usize, const C: usize>(
                 input: &[Complex<Self>; N],

@@ -20,8 +20,8 @@ interleaved FFT of length `N - 1` is available. It compares the estimated
 cost of two such transforms and a spectral product with a direct odd
 butterfly. The convolution kernel is precomputed at compile time.
 
-On AArch64, the planner chooses between interleaved NEON kernels and
-tiled kernels at compile time. The tiled kernels keep real and imaginary
+On AArch64 and x86-64, the planner chooses between interleaved and
+tiled SIMD kernels at compile time. The tiled kernels keep real and imaginary
 components in separate vectors and transpose between passes.
 
 On x86-64 the compilation target selects SSE2, AVX or AVX with FMA.

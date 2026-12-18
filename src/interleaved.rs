@@ -8,7 +8,7 @@ mod mixed;
 #[cfg(any(
     feature = "simd-audit-native-split",
     target_arch = "aarch64",
-    all(feature = "simd-audit-scheduled", target_arch = "x86_64")
+    target_arch = "x86_64"
 ))]
 pub(crate) mod native;
 #[cfg(feature = "simd-audit-portable")]
@@ -23,7 +23,7 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    #[cfg(any(target_arch = "aarch64", feature = "simd-audit-scheduled"))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     if (N == 16 && T::try_tiles::<INVERSE, 4, 4>(input, output))
         || (N == 64 && T::try_tiles::<INVERSE, 8, 8>(input, output))
     {
