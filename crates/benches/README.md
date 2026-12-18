@@ -13,10 +13,10 @@ Planning, allocation and output checks are outside the timer. A ratio of
 
 ## Focused checks
 
-The **Focused FFT benchmarks** workflow runs four jobs per architecture
+The **Focused FFT benchmarks** workflow runs five jobs per architecture
 on Linux x86 and ARM for kernel or benchmark pushes to the development
 branch. The jobs compare automatic selection against RustFFT, column
-schedules, prime plans and portable kernels. Each publishes its summary, raw trials,
+schedules, prime plans, portable kernels and square layouts. Each publishes its summary, raw trials,
 CPU details (`cpu.txt`) and Rust target features (`target-cfg.txt`).
 Check the CPU model before comparing jobs or runs.
 Run the same checks locally with Python 3.9 or later.
@@ -90,6 +90,10 @@ the fused products in the other variants. The portable rows request
 builds. The benchmark enables `num-traits/std` through its dependencies.
 
 ### Square layout experiment
+
+The focused workflow publishes `quick-x86-square-layouts` and
+`quick-arm-square-layouts`. Leave the workflow's optional sizes blank
+for the nine square plans.
 
 Run `python3 -B crates/benches/quick.py --square-layouts --output target/square-layouts.json`
 to compare the nine square plans using the same balanced four trials.

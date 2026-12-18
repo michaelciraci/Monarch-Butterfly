@@ -33,6 +33,8 @@ jobs:
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-portable, runner: ubuntu-24.04}
           - {check: arm-portable, runner: ubuntu-24.04-arm}
+          - {check: x86-square-layouts, runner: ubuntu-24.04}
+          - {check: arm-square-layouts, runner: ubuntu-24.04-arm}
           - {check: x86-rader, runner: ubuntu-24.04}
           - {check: x86-columns, runner: ubuntu-24.04}
           - {check: arm-rader, runner: ubuntu-24.04-arm}
@@ -62,6 +64,7 @@ jobs:
           fi
           args=()
           if [[ "$CHECK" == *-portable ]]; then args+=(--portable); fi
+          if [[ "$CHECK" == *-square-layouts ]]; then args+=(--square-layouts); fi
           if [[ "$CHECK" == *-columns ]]; then args+=(--columns); fi
           if [[ "$CHECK" == *-rader ]]; then args+=(--rader); fi
           if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
