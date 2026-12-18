@@ -13,14 +13,16 @@ Planning, allocation and output checks are outside the timer. A ratio of
 
 ## Focused checks
 
-The **Focused FFT benchmarks** workflow runs three jobs on kernel or
+The **Focused FFT benchmarks** workflow runs five jobs on kernel or
 benchmark pushes to the development branch. Two compare automatic
-selection on Linux x86 and ARM against RustFFT's automatic planner. The
-third compares column schedules on x86. Each job publishes its own summary
+selection on Linux x86 and ARM against RustFFT's automatic planner. Two
+compare column schedules on the same architectures. The fifth tests Rader
+on x86. Each job publishes its own summary
 and raw trials. Run the same checks locally with Python 3.9 or later.
 
 ```sh
 python3 -B crates/benches/quick.py
+python3 -B crates/benches/quick.py --rader
 python3 -B crates/benches/quick.py --columns
 python3 -B crates/benches/quick.py --columns --sizes 28,88,153 --output target/probe.json
 ```
@@ -31,6 +33,12 @@ input for a particular change. Keep the list stable to reuse compiled binaries.
 The harness saves raw measurements in `target/quick.json` unless given
 `--output`. The test checks numerical accuracy for every timed transform.
 Timing changes are informational. This sample does not estimate a full scorecard.
+
+`--rader` pairs the default plans at 109 and 181 with `planner-audit-rader`.
+The default uses direct odd butterflies except at 181 f64, which already
+uses Rader with a generic inner FFT. The experiment uses the interleaved
+108- and 180-point transforms for the cyclic convolutions in both precisions.
+A rader/control ratio below 1 favors the experiment.
 
 `--columns` compares a four-column control with `planner-audit-columns` at
 11 affected lengths plus control 28. Where one vector holds one complex
@@ -46,9 +54,14 @@ The latter uses `FftPlannerSse` and requires SSE4.1. Both libraries are
 compiled for the same host. This compares 128-bit backends and does not
 emulate an SSE2-only processor. To use this reference alone, run
 `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2` on x86-64.
+SSE2 f64 uses one column at 145, 153, 155, 161, 170, 171, 187 and 190.
+In [the paired run](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50211245419)
+it won all 64 trials per reference at those lengths. Lengths 56, 88
+and 96 retain four columns.
+
 On ARM the column test compares NEON against automatic RustFFT.
 Apple Silicon now uses one column by default for f64 at 88, 96, 153, 161,
-170, 171, 187 and 190. The control uses `planner-audit-four` there so
+170, 171, 187 and 190. Both architectures use `planner-audit-four` for the control so
 the test continues to compare different schedules.
 
 ## Full CI reports
@@ -57,7 +70,7 @@ The manual **Full backend scorecard** workflow runs the same benchmark on Apple
 Silicon, Linux ARM and Linux x86. Open the job summary for results or
 download the `backend-scorecard` artifact.
 
-Each platform runs four jobs covering 50 lengths each. Every job benchmarks
+Each platform runs five jobs covering 50 lengths each. Every job benchmarks
 both revisions on the same runner. To limit compiler memory, paired builds
 cover 10 lengths at a time on macOS and up to 20 on Linux. The report
 combines all four jobs and requires all 800 cases per backend.

@@ -14,15 +14,18 @@ pub(in crate::interleaved) const fn preferred(n: usize, lanes: usize) -> bool {
     if matches!(n, 162 | 165 | 176 | 180 | 198 | 200) {
         return true;
     }
-    // Both directions won every paired trial on Apple NEON. Keep the
-    // four-column control available for repeatable comparisons.
-    if cfg!(all(
-        target_arch = "aarch64",
-        target_vendor = "apple",
-        not(feature = "planner-audit-four")
-    )) && matches!(n, 88 | 96 | 153 | 161 | 170 | 171 | 187 | 190)
-    {
-        return true;
+    // Both directions won every paired trial on the respective backend.
+    if !cfg!(feature = "planner-audit-four") {
+        if cfg!(target_arch = "x86_64")
+            && matches!(n, 145 | 153 | 155 | 161 | 170 | 171 | 187 | 190)
+        {
+            return true;
+        }
+        if cfg!(all(target_arch = "aarch64", target_vendor = "apple"))
+            && matches!(n, 88 | 96 | 153 | 161 | 170 | 171 | 187 | 190)
+        {
+            return true;
+        }
     }
     // Test narrower tiles only when one vector holds a single complex
     // sample. The first pass has space for at most twelve rows.
@@ -144,18 +147,18 @@ fn column_schedule_tracks_vector_width() {
     }
     assert!(preferred(176, 2));
     assert!(!preferred(28, 2));
-    for n in [88, 96, 153, 161, 170, 171, 187, 190] {
-        assert_eq!(
-            preferred(n, 2),
-            cfg!(feature = "planner-audit-columns")
-                || cfg!(all(
-                    target_arch = "aarch64",
-                    target_vendor = "apple",
-                    not(feature = "planner-audit-four")
-                ))
-        );
+    let audit = cfg!(feature = "planner-audit-columns");
+    let defaults = !cfg!(feature = "planner-audit-four");
+    let apple = cfg!(all(target_arch = "aarch64", target_vendor = "apple"));
+    let x86 = cfg!(target_arch = "x86_64");
+    assert_eq!(preferred(56, 2), audit);
+    for n in [88, 96] {
+        assert_eq!(preferred(n, 2), audit || defaults && apple);
     }
-    for n in [56, 145, 155] {
-        assert_eq!(preferred(n, 2), cfg!(feature = "planner-audit-columns"));
+    for n in [145, 155] {
+        assert_eq!(preferred(n, 2), audit || defaults && x86);
+    }
+    for n in [153, 161, 170, 171, 187, 190] {
+        assert_eq!(preferred(n, 2), audit || defaults && (apple || x86));
     }
 }

@@ -20,6 +20,7 @@ planner-audit-coprime = []
 simd-audit-sse2 = []
 planner-audit-columns = []
 planner-audit-four = []
+planner-audit-rader = []
 simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]
 

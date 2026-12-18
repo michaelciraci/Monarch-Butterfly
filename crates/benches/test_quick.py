@@ -31,7 +31,7 @@ class FocusedBenchmarks(unittest.TestCase):
                 quick.main()
             self.assertEqual(build.call_count, 2)
             doc = json.loads(out.read_text())
-            self.assertEqual(doc['variants']['default']['features'], ['simd-audit-sse2'])
+            self.assertEqual(doc['variants']['default']['features'], ['simd-audit-sse2', 'planner-audit-four'])
             self.assertEqual(doc['variants']['narrow']['features'], ['simd-audit-sse2', 'planner-audit-columns'])
             self.assertEqual(launches[2:4], [('auto', 1, 'narrow'), ('auto', 1, 'default')])
             self.assertEqual(set(doc['references']), {'sse', 'auto'})
@@ -43,16 +43,27 @@ class FocusedBenchmarks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'missing'):
                     list(quick.compare(rows[:-1], doc['variants'], 3))
 
-    def test_apple_column_control_overrides_measured_defaults(self):
+    def test_arm_column_controls(self):
+        for machine in ('arm64', 'aarch64'):
+            with self.subTest(machine=machine), TemporaryDirectory() as tmp:
+                args = ['quick.py', '--columns', '--output', str(Path(tmp) / 'quick.json')]
+                with patch('sys.argv', args), patch('platform.machine', return_value=machine), \
+                        patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]), \
+                        patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
+                    quick.main()
+                self.assertEqual([call.args[-1] for call in build.call_args_list],
+                                 [['planner-audit-four'], ['planner-audit-columns']])
+                self.assertTrue({153, 161, 187}.issubset(build.call_args.args[-2]))
+
+    def test_rader_pairs_only_the_two_prime_lengths_by_default(self):
         with TemporaryDirectory() as tmp:
-            args = ['quick.py', '--columns', '--sizes', '88', '--output', str(Path(tmp) / 'quick.json')]
-            with patch('sys.argv', args), patch('platform.machine', return_value='arm64'), \
-                    patch('platform.system', return_value='Darwin'), patch.object(quick, 'build') as build, \
+            args = ['quick.py', '--rader', '--output', str(Path(tmp) / 'quick.json')]
+            with patch('sys.argv', args), patch.object(quick, 'build') as build, \
                     patch.object(quick, 'measure', return_value=[]), patch.object(quick, 'report'), \
                     redirect_stdout(io.StringIO()):
                 quick.main()
-            self.assertEqual([call.args[-1] for call in build.call_args_list],
-                             [['planner-audit-four'], ['planner-audit-columns']])
+            self.assertEqual([call.args[-2:] for call in build.call_args_list],
+                             [([109, 181], []), ([109, 181], ['planner-audit-rader'])])
 
     def test_default_build_has_no_backend_override(self):
         with TemporaryDirectory() as tmp:

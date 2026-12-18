@@ -16,6 +16,7 @@ COLUMNS = '28,56,88,96,145,153,155,161,170,171,187,190'
 
 def compare(rows, variants, trials):
     times = reusable_trials(rows, variants, trials)
+    alternatives = [name for name in variants if name != 'default']
     for n in variants['default']['sizes']:
         for precision in ('f32', 'f64'):
             for direction in ('forward', 'inverse'):
@@ -23,17 +24,20 @@ def compare(rows, variants, trials):
                     return [times[name, n, precision, direction, i] for i in range(1, trials + 1)]
                 base = samples('default')
                 ratios = [median(m / r for m, r in base)]
-                if 'narrow' in variants:
-                    narrow = samples('narrow')
-                    ratios += [median(m / r for m, r in narrow),
-                               median(b[0] / a[0] for a, b in zip(base, narrow))]
+                for name in alternatives:
+                    candidate = samples(name)
+                    ratios += [median(m / r for m, r in candidate),
+                               median(b[0] / a[0] for a, b in zip(base, candidate))]
                 yield (n, precision, direction), ratios
 
 
 def report(rows, variants, trials):
     cases = list(compare(rows, variants, trials))
-    print('length type direction  ' + ('control/ref  narrow/ref  narrow/control'
-                                        if 'narrow' in variants else 'default/ref'))
+    header = 'control/ref' if len(variants) > 1 else 'default/ref'
+    for label in variants:
+        if label != 'default':
+            header += f'  {label}/ref  {label}/control'
+    print('length type direction  ' + header)
     for (n, precision, direction), ratios in cases:
         print(f'{n:6} {precision}  {direction:9}', *(f'{x:11.3f}' for x in ratios))
     for precision in ('f32', 'f64'):
@@ -44,17 +48,22 @@ def report(rows, variants, trials):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--columns', action='store_true', help='pair narrow f64 with four columns on SSE2 or NEON')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--rader', action='store_true', help='pair interleaved Rader with the default prime plans')
+    mode.add_argument('--columns', action='store_true', help='pair narrow f64 with four columns on SSE2 or NEON')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
     parser.add_argument('--trials', type=int, default=4)
     parser.add_argument('--output', type=Path, default=ROOT / 'target/quick.json')
     args = parser.parse_args()
-    sizes = sizes_from_spec(args.sizes or (COLUMNS if args.columns else SAMPLE))
+    sample = '109,181' if args.rader else COLUMNS if args.columns else SAMPLE
+    sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
     machine = platform.machine()
     features = {'default': []}
     references = ['auto']
+    if args.rader:
+        features['rader'] = ['planner-audit-rader']
     if args.columns:
         if machine == 'x86_64':
             features['default'] = ['simd-audit-sse2']
@@ -62,8 +71,7 @@ def main():
         elif machine not in ('arm64', 'aarch64'):
             parser.error('column comparison requires x86_64 or aarch64')
         features['narrow'] = features['default'] + ['planner-audit-columns']
-        if platform.system() == 'Darwin' and machine == 'arm64':
-            features['default'] = ['planner-audit-four']
+        features['default'].append('planner-audit-four')
     variants = {k: dict(sizes=sizes, features=v) for k, v in features.items()}
     result = dict(machine=machine, trials=args.trials, variants=variants, references={})
     with TemporaryDirectory() as tmp:

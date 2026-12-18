@@ -56,6 +56,12 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         interleaved::apply::<T, N, INVERSE>(input, output);
         return;
     }
+    #[cfg(feature = "planner-audit-rader")]
+    if const { matches!(N, 109 | 181) && matches!(T::Simd::LANES, 2 | 4 | 8) }
+        && T::try_interleaved_rader::<INVERSE>(input, output)
+    {
+        return;
+    }
     FftPlan::<N, INVERSE>::apply_complex(input, output)
 }
 
@@ -780,6 +786,15 @@ type F64Backend = ScalarBackend<f64>;
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 
+    // The concrete scalar impls also have roots for the inner length.
+    #[cfg(feature = "planner-audit-rader")]
+    fn try_interleaved_rader<const INVERSE: bool>(
+        _input: &[Complex<Self>; N],
+        _output: &mut [Complex<Self>; N],
+    ) -> bool {
+        false
+    }
+
     /// Real parts stored contiguously for vector twiddle loads.
     const ROOT_RE: [Self; N] = {
         let mut values = [Self::VALUES[0].re; N];
@@ -806,6 +821,20 @@ pub trait FftRoots<const N: usize>: FftScalar {
 macro_rules! impl_fft_roots {
     ($scalar:ty) => {
         impl<const N: usize> FftRoots<N> for $scalar {
+            #[cfg(feature = "planner-audit-rader")]
+            #[inline(always)]
+            fn try_interleaved_rader<const INVERSE: bool>(
+                input: &[Complex<Self>; N],
+                output: &mut [Complex<Self>; N],
+            ) -> bool {
+                match N {
+                    109 => Rader::<N, INVERSE>::interleaved::<Self, 108>(input, output),
+                    181 => Rader::<N, INVERSE>::interleaved::<Self, 180>(input, output),
+                    _ => return false,
+                }
+                true
+            }
+
             const VALUES: [Complex<$scalar>; N] = {
                 let mut values = [Complex::new(0.0 as $scalar, 0.0 as $scalar); N];
                 let mut i = 0;
@@ -1370,7 +1399,8 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 struct Rader<const N: usize, const INVERSE: bool>;
 
 impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
-    const ACTIVE: bool = N >= 160 && supports_rader(N);
+    const ACTIVE: bool =
+        (N >= 160 || (cfg!(feature = "planner-audit-rader") && N == 109)) && supports_rader(N);
     const LEN: usize = if N > 1 { N - 1 } else { 1 };
 
     const GENERATOR: usize = {
@@ -1441,6 +1471,41 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         }
         spectrum
     };
+
+    // Both inner lengths have a two-pass SIMD FFT. Fold normalization into
+    // the fixed spectrum so the final permutation only adds the DC offset.
+    #[cfg(feature = "planner-audit-rader")]
+    fn interleaved<T: FftRoots<M>, const M: usize>(
+        input: &[Complex<T>; N],
+        output: &mut [Complex<T>; N],
+    ) {
+        assert_eq!(M + 1, N);
+        let mut values = core::array::from_fn(|i| input[Self::POWERS[i]]);
+        let mut spectrum = [Complex::new(T::zero(), T::zero()); M];
+        interleaved::apply::<T, M, false>(&values, &mut spectrum);
+        // The inner DC bin already sums every sample except input[0].
+        output[0] = input[0] + spectrum[0];
+        let kernel = const {
+            let mut k = Self::KERNEL_FFT;
+            let mut i = 0;
+            while i < Self::LEN {
+                k[i].re /= Self::LEN as f64;
+                k[i].im /= Self::LEN as f64;
+                i += 1;
+            }
+            k
+        };
+        for (x, k) in spectrum.iter_mut().zip(kernel.iter()) {
+            let re = T::from_f64(k.re);
+            let im = T::from_f64(k.im);
+            *x = Complex::new(x.re.mul_add(re, -x.im * im), x.im.mul_add(re, x.re * im));
+        }
+        interleaved::apply::<T, M, true>(&spectrum, &mut values);
+        output[1] = input[0] + values[0];
+        for i in 1..M {
+            output[Self::POWERS[M - i]] = input[0] + values[i];
+        }
+    }
 
     #[inline]
     fn split<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
