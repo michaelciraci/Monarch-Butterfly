@@ -15,7 +15,7 @@ SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
 COLUMNS = '28,55,77,81,88,95,108,120,136,145,153,155,161,170,171,187,190,192'
 # Include every square interleaved plan alongside rectangular and prime controls.
 PORTABLE = '8,16,25,32,49,55,64,68,81,96,100,109,121,136,144,153,169,181'
-NATIVE = '16,25,36,49,55,64,65,68,81,96,100,101,120,121,136,144,153,169,181,196'
+NATIVE = '10,12,14,15,18,21,55,64,92,114,115,116,124,138,139,145,155,161,174,186'
 SQUARES = '16,25,49,64,81,100,121,144,169'
 PRIMES = '17,29,41,53,59,61,67,71,73,79,97,103,109,137,163,181,193,199'
 
@@ -94,6 +94,7 @@ def main():
     if args.portable or layout_mode:
         if machine not in ('arm64', 'aarch64', 'x86_64'):
             parser.error('portable comparison requires the interleaved planner on x86_64 or aarch64')
+        features['default'] = ['simd-audit-interleaved']
     if args.square_layouts or args.split_blocks:
         features['default'] = ['simd-audit-portable-loop']
         features['roots'] = ['simd-audit-twiddle-rows']

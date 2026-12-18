@@ -99,7 +99,7 @@ class FocusedBenchmarks(unittest.TestCase):
                     redirect_stdout(io.StringIO()):
                 quick.main()
             self.assertEqual([call.args[-1] for call in build.call_args_list],
-                             [[], ['simd-audit-portable'], ['simd-audit-portable-from-fn'],
+                             [['simd-audit-interleaved'], ['simd-audit-portable'], ['simd-audit-portable-from-fn'],
                               ['simd-audit-portable-loop']])
             self.assertEqual(len(launches), 16)
             orders = [launches[i:i+4] for i in range(0, 16, 4)]
@@ -150,7 +150,7 @@ class FocusedBenchmarks(unittest.TestCase):
                     redirect_stdout(io.StringIO()) as summary:
                 quick.main()
             self.assertEqual([call.args[-1] for call in build.call_args_list],
-                             [[], ['simd-audit-portable-loop'], ['simd-audit-split-4'],
+                             [['simd-audit-interleaved'], ['simd-audit-portable-loop'], ['simd-audit-split-4'],
                               ['simd-audit-split-arithmetic']])
             doc = json.loads(out.read_text())
             for i in range(4):
@@ -179,7 +179,7 @@ class FocusedBenchmarks(unittest.TestCase):
                     redirect_stdout(io.StringIO()) as summary:
                 quick.main()
             self.assertEqual([call.args[-1] for call in build.call_args_list],
-                             [[], ['simd-audit-native-split'], ['simd-audit-tiles'],
+                             [['simd-audit-interleaved'], ['simd-audit-native-split'], ['simd-audit-tiles'],
                               ['simd-audit-scheduled']])
             doc = json.loads(out.read_text())
             for i in range(4):

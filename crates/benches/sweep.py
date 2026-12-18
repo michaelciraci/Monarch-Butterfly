@@ -116,6 +116,7 @@ def main():
         meta['regression'] = dict(revision=meta['revision'], dirty_checkout=meta['dirty_checkout'],
                                   plan_changes=[], declared_sizes=[])
         meta['candidate_feature'] = 'simd-audit-scheduled'
+        meta['control_feature'] = 'simd-audit-interleaved'
     else:
         meta['candidate_feature'] = 'planner-audit-coprime'
         meta['control_feature'] = 'planner-audit-twiddled'
@@ -134,7 +135,7 @@ def main():
             if args.twiddled:
                 builds['twiddled_' + name] = new, features + [meta['control_feature']]
             elif args.scheduled:
-                builds['previous_' + name] = new, features
+                builds['previous_' + name] = new, features + [meta['control_feature']]
             else:
                 # Before automatic AVX selection, SSE2 was the x86 default.
                 baseline_features = features
@@ -162,7 +163,7 @@ def main():
     (args.output / 'results.json').write_text(json.dumps(document, indent=2) + '\n')
     label = 'coprime/twiddled' if args.twiddled else 'current/previous'
     if args.scheduled:
-        label = 'scheduled/default'
+        label = 'scheduled/interleaved'
     print(f'backend size precision direction {label} RustFFT_drift Monarch/RustFFT trials>5%slower')
     for (name, n, precision, direction), ratios, slower in rows:
         print(f'{name} {n:4d} {precision:9s} {direction:9s}', *(f'{x:15.3f}' for x in ratios),

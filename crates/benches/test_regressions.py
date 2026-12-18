@@ -110,7 +110,7 @@ class RegressionReport(unittest.TestCase):
                     elif mode == 'scheduled':
                         backend = [regressions.IMPLEMENTATIONS[name]]
                         self.assertEqual(features, backend + ['simd-audit-scheduled'])
-                        self.assertEqual(builds[control], (source, backend))
+                        self.assertEqual(builds[control], (source, backend + ['simd-audit-interleaved']))
                         scorecard.check_schedule(doc['metadata'], True)
                     else:
                         self.assertEqual(builds[control], ((path / 'old').resolve(), features))

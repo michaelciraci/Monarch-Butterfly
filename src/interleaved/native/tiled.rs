@@ -20,14 +20,31 @@ pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
 // Each split input uses two registers. On NEON, allow a larger second
 // butterfly when each transposed row fills at least two vectors. This
 // pass loads split data directly and needs no twiddles or transpose.
-const fn prefer_split(h: usize, c: usize, w: usize) -> bool {
+const fn prefer_split(h: usize, c: usize, w: usize, narrow: bool) -> bool {
     if h == c && (h <= 4 || (h.is_power_of_two() && (cfg!(target_arch = "x86_64") || w == 2))) {
         return false;
+    }
+    // Narrow AVX tiles give up half the vector width. Large prime
+    // butterflies also spill heavily, especially when the last tile
+    // repeats at least half its lanes. Composite radices factor further.
+    if narrow && w == 4 && crate::is_prime(c) {
+        let overlap = h.next_multiple_of(w) - h;
+        let budget = if overlap >= w / 2 { 4 * w } else { 6 * w };
+        return c <= budget;
     }
     if w > 2 {
         return true;
     }
-    let second_budget = if cfg!(target_arch = "aarch64") && h >= 2 * w {
+    if h < 2 * w {
+        // With a short transposed row, only split when the first pass
+        // has enough work to amortize the transpose. Limit the second
+        // pass to three vectors. NEON needs complete first-pass tiles.
+        return h > w
+            && c > 2 * w
+            && c <= 3 * w
+            && (narrow || (cfg!(target_arch = "aarch64") && c.is_multiple_of(w)));
+    }
+    let second_budget = if cfg!(target_arch = "aarch64") {
         32
     } else {
         16
@@ -53,7 +70,14 @@ pub(crate) fn transform<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) -> bool {
-    if const { H < W || C < W || (!cfg!(feature = "simd-audit-tiles") && !prefer_split(H, C, W)) } {
+    if const {
+        cfg!(all(
+            feature = "simd-audit-interleaved",
+            not(feature = "simd-audit-scheduled")
+        )) || H < W
+            || C < W
+            || (!cfg!(feature = "simd-audit-tiles") && !prefer_split(H, C, W, W < T::Simd::LANES))
+    } {
         return false;
     }
     assert_eq!(B::LANES, W);
@@ -137,14 +161,34 @@ mod tests {
 
     #[test]
     fn two_lane_schedule_limits_each_pass() {
-        assert!(prefer_split(5, 7, 2));
-        assert!(!prefer_split(8, 8, 2));
-        assert!(!prefer_split(3, 11, 2));
-        assert!(!prefer_split(9, 11, 2));
-        assert!(!prefer_split(8, 17, 2));
-        for (h, c) in [(4, 9), (5, 11), (8, 16)] {
-            assert_eq!(prefer_split(h, c, 2), cfg!(target_arch = "aarch64"));
+        for narrow in [false, true] {
+            assert!(!prefer_split(2, 5, 2, narrow));
+            assert!(!prefer_split(3, 4, 2, narrow));
+            assert!(!prefer_split(3, 7, 2, narrow));
+            assert_eq!(prefer_split(3, 5, 2, narrow), narrow);
+            assert_eq!(
+                prefer_split(3, 6, 2, narrow),
+                narrow || cfg!(target_arch = "aarch64")
+            );
         }
+        assert!(prefer_split(5, 7, 2, false));
+        assert!(!prefer_split(8, 8, 2, false));
+        assert!(!prefer_split(3, 11, 2, false));
+        assert!(!prefer_split(9, 11, 2, false));
+        assert!(!prefer_split(8, 17, 2, false));
+        for (h, c) in [(4, 9), (5, 11), (8, 16)] {
+            assert_eq!(prefer_split(h, c, 2, false), cfg!(target_arch = "aarch64"));
+        }
+    }
+
+    #[test]
+    fn narrow_prime_budget_accounts_for_overlap() {
+        assert!(prefer_split(4, 23, 4, true));
+        assert!(!prefer_split(4, 29, 4, true));
+        assert!(!prefer_split(6, 23, 4, true));
+        assert!(prefer_split(7, 23, 4, true));
+        assert!(prefer_split(6, 23, 4, false));
+        assert!(prefer_split(7, 28, 4, true));
     }
 
     #[test]
@@ -154,7 +198,11 @@ mod tests {
         let mut output = [Complex::new(0.0, 0.0); 35];
         let used = f32::try_tiles::<false, 5, 7>(&input, &mut output);
         let forced_wide = cfg!(feature = "simd-audit-tiles") && <f32 as FftScalar>::Simd::LANES > 5;
-        assert_eq!(used, !forced_wide);
+        let interleaved = cfg!(all(
+            feature = "simd-audit-interleaved",
+            not(feature = "simd-audit-scheduled")
+        ));
+        assert_eq!(used, !forced_wide && !interleaved);
         if used {
             assert_eq!(output, [input[0]; 35]);
         }

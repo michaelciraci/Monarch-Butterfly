@@ -8,9 +8,9 @@ use super::{Complex, FftScalar};
 
 #[cfg(feature = "simd-audit-native-split")]
 pub(super) mod overlap;
-#[cfg(all(
-    feature = "simd-audit-scheduled",
-    any(target_arch = "aarch64", target_arch = "x86_64")
+#[cfg(any(
+    target_arch = "aarch64",
+    all(feature = "simd-audit-scheduled", target_arch = "x86_64")
 ))]
 pub(crate) mod tiled;
 

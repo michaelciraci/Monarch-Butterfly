@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       scheduled:
-        description: 'Compare the SIMD scheduler with default on the same commit (ignores baseline_sha)'
+        description: 'Compare the SIMD scheduler with interleaved kernels on the same commit (ignores baseline_sha)'
         type: boolean
         default: false
       baseline_sha:

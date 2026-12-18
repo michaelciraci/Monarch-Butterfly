@@ -332,7 +332,7 @@ fn plan<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    #[cfg(feature = "simd-audit-scheduled")]
+    #[cfg(any(target_arch = "aarch64", feature = "simd-audit-scheduled"))]
     {
         // Resolve both array dimensions before instantiating the tiled passes.
         macro_rules! select_tiles {

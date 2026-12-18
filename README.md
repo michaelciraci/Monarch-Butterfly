@@ -20,6 +20,10 @@ interleaved FFT of length `N - 1` is available. It compares the estimated
 cost of two such transforms and a spectral product with a direct odd
 butterfly. The convolution kernel is precomputed at compile time.
 
+On AArch64, the planner chooses between interleaved NEON kernels and
+tiled kernels at compile time. The tiled kernels keep real and imaginary
+components in separate vectors and transpose between passes.
+
 On x86-64 the compilation target selects SSE2, AVX or AVX with FMA.
 No Cargo feature is needed. This checkout uses `target-cpu=native` for
 local builds. When used as a dependency, Monarch follows the consuming

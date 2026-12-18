@@ -154,8 +154,8 @@ def write_csv(path, rows):
 
 def report(directory, revision, baseline, rows, affected, trials):
     if revision == baseline:
-        print(f'## Scheduled vs default Monarch at `{revision[:7]}`\n')
-        print('Current is scheduled. Previous is the default planner.\n')
+        print(f'## Scheduled vs interleaved Monarch at `{revision[:7]}`\n')
+        print('Current is scheduled. Previous uses interleaved kernels.\n')
     else:
         print(f'## Monarch reusable buffers — `{revision[:7]}` vs `{baseline[:7]}`\n')
     print('Negative time changes are faster. Each case uses the median of paired trial ratios. '

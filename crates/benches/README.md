@@ -13,11 +13,11 @@ Planning, allocation and output checks are outside the timer. A ratio of
 
 ## Focused checks
 
-The **Focused FFT benchmarks** workflow runs seven jobs per architecture
+The **Focused FFT benchmarks** workflow runs eight jobs per architecture
 on Linux x86 and ARM for kernel or benchmark pushes to the development
 branch. The jobs compare automatic selection against RustFFT, column
-schedules, prime plans, portable kernels, square layouts, split blocks
-and split butterfly arithmetic.
+schedules, prime plans, portable kernels, square layouts, split blocks,
+split butterfly arithmetic and native SIMD tiles.
 Each publishes its summary, raw trials,
 CPU details (`cpu.txt`) and Rust target features (`target-cfg.txt`).
 Check the CPU model before comparing jobs or runs.
@@ -145,15 +145,15 @@ control columns to measure the gap to the intrinsic implementation.
 Run `python3 -B crates/benches/quick.py --native-split --output target/native-split.json`
 or inspect `quick-x86-native-split` and `quick-arm-native-split`. Each job
 compares four builds in balanced order over 20 lengths. The sample includes
-nine square plans, nine rectangular plans and two Rader transforms.
-The inner transforms for 101 and 181 have lengths 100 and 180.
+short two-lane butterflies, narrow AVX prime butterflies and controls.
+Length 139 exercises Rader with an inner transform of length 138.
 
 | Build | Transform |
 | --- | --- |
-| default | Existing interleaved intrinsics |
+| default | `simd-audit-interleaved` keeps the original kernels as the control on every host |
 | overlap | `simd-audit-native-split` constructs square vectors from individual lanes and uses an unfused twiddle product |
 | tiles | `simd-audit-tiles` forces full-width SIMD tiles where both dimensions fit at least one vector |
-| scheduled | `simd-audit-scheduled` selects the tile width or the default schedule at compile time |
+| scheduled | `simd-audit-scheduled` selects the tile width or interleaved kernels at compile time |
 
 The tiled builds use the existing factor pair for mixed plans and also
 cover radix-2 squares. NEON and SSE2 use four f32 or two f64 columns.
@@ -162,16 +162,23 @@ the scheduled AVX build tries 128-bit vectors for both passes. Each pass
 shifts the final vector back to fit its row. The twiddle product uses
 the backend multiply-add, fused on NEON and AVX with FMA.
 
+AArch64 uses the scheduler by default. On x86 it remains opt-in.
+For narrow four-lane AVX tiles, a prime second pass can use up to 24
+inputs, or 16 if the last tile repeats at least half its lanes.
+Full-width tiles and composite second passes skip this limit.
+
 The scheduler keeps interleaved squares for sides up to four and for
 power-of-two sides on x86 or two-lane backends. Two-lane tiles normally allow
 up to eight inputs per butterfly (16 registers for real and imaginary
-components). On NEON, when the first pass has four to eight inputs,
-the second can have up to sixteen. The transposed rows then contain at
-least two full vectors, and the second pass needs no twiddle product
-or transpose. The sample includes 5×11, 5×13 and 8×15 plans alongside
-8×17 and 7×28 controls.
+components). Below four rows, splitting requires more than one row
+vector of work and three first-pass column groups. NEON requires all
+three groups to be full. Narrow AVX allows a partial last group, and
+SSE2 stays interleaved for these short shapes. On NEON, when the first
+pass has four to eight inputs, the second can have up to sixteen.
+The transposed rows then contain at least two full vectors, and the
+second pass needs no twiddle product or transpose.
 
-Compare scheduled/default and tiles/default within a job. The overlap
+Compare scheduled/control and tiles/control within a job. The overlap
 build also enables portable rows, so its rectangular cases measure a
 different change. The final columns show paired median tiles/overlap and
 scheduled/tiles time ratios. Values below 1 favor the numerator.
@@ -183,7 +190,7 @@ The manual **Full backend scorecard** workflow runs the same benchmark on Apple
 Silicon, Linux ARM and Linux x86. Open the job summary for results or
 download the `backend-scorecard` artifact.
 
-To compare the generic SIMD scheduler with the default planner, check
+To compare the generic SIMD scheduler with interleaved kernels, check
 `scheduled` in **Run workflow** or run this from the pushed branch.
 
 ```sh
@@ -191,9 +198,10 @@ gh workflow run backend-audit.yml --ref "$(git branch --show-current)" -f schedu
 ```
 
 This mode ignores `baseline_sha` and builds both planners from the selected
-commit. Only the candidate enables `simd-audit-scheduled`. The reusable
+commit. The candidate enables `simd-audit-scheduled` and the control enables
+`simd-audit-interleaved` even on AArch64. The reusable
 scorecard compares scheduled Monarch with RustFFT. In the regression files,
-`current_ns` is scheduled and `previous_ns` is default. Ratios below 1 favor
+`current_ns` is scheduled and `previous_ns` is interleaved. Ratios below 1 favor
 the scheduler. Use `affected_sizes` to label a subset of interest.
 
 Leave `scheduled` unchecked for the usual comparison between revisions.
