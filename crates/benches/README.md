@@ -13,10 +13,10 @@ Planning, allocation and output checks are outside the timer. A ratio of
 
 ## Focused checks
 
-The **Focused FFT benchmarks** workflow runs three jobs per architecture
+The **Focused FFT benchmarks** workflow runs four jobs per architecture
 on Linux x86 and ARM for kernel or benchmark pushes to the development
 branch. The jobs compare automatic selection against RustFFT, column
-schedules, and prime plans. Each publishes its summary, raw trials,
+schedules, prime plans and portable kernels. Each publishes its summary, raw trials,
 CPU details (`cpu.txt`) and Rust target features (`target-cfg.txt`).
 Check the CPU model before comparing jobs or runs.
 Run the same checks locally with Python 3.9 or later.
@@ -61,29 +61,33 @@ On ARM the column test compares NEON against automatic RustFFT.
 
 ### Portable row experiment
 
-Run `--portable` locally on AArch64 or x86-64. It builds three variants
-before measuring them. The six default trials cover every launch order.
-The 11 default lengths exercise power-of-two, mixed-radix and Rader
-transforms in both directions and precisions. Each candidate/control
-column reports the median of paired time ratios. Below 1 is faster.
+Run `python3 -B crates/benches/quick.py --portable --sizes 16,25,49,64,81,100,121,144,169`
+to isolate square interleaved plans on AArch64 or x86-64. Omit `--sizes`
+for the 18 lengths used in the focused CI jobs. Each block of four trials puts each
+build in every launch position once and immediately after every other
+build once. Each candidate/control column reports the median of paired
+time ratios. Below 1 is faster.
 
-| Variant | Cargo features | Row operations | Array construction |
-| --- | --- | --- | --- |
-| Control | Default | Target SIMD | Explicit unrolling |
-| Unrolled | `simd-audit-portable` | Safe Rust | Explicit unrolling |
-| from_fn | `simd-audit-portable-from-fn` | Safe Rust | `core::array::from_fn` |
+| Variant | Cargo feature | Implementation |
+| --- | --- | --- |
+| Control | Default | Target SIMD |
+| Unrolled | `simd-audit-portable` | Safe Rust with explicit row unrolling |
+| from_fn | `simd-audit-portable-from-fn` | Safe Rust with `core::array::from_fn` |
+| Loop | `simd-audit-portable-loop` | Independent columns for square plans, unrolled portable rows elsewhere |
 
-The first comparison isolates the row implementation. The third build
-also disables the shared mixed-radix unrolling helper. Explicit unrolling
-only applies to release builds with debug assertions off. All three
-builds keep the same four-complex layout, planner, target vector width
-and column schedules. The portable code changes only interleaved kernels.
-Custom lengths that use the split fallback still use its usual backend.
+All builds keep the same planner and input layout. The from_fn build also
+disables the shared mixed-radix unrolling helper. Explicit unrolling only
+applies to release builds with debug assertions off. The split fallback
+keeps its usual backend throughout.
 
-The portable rows request fused products through `Float::mul_add`.
-The benchmark enables `num-traits/std` through its dependencies. Standalone
-`no_std` builds can call software math routines for these products, so
-the benchmark does not establish their throughput.
+Compare each square plan separately. The planner can choose a rectangle
+even for a perfect square, such as 4×9 for length 36 and 7×28 for 196.
+The loop reuses the same butterfly in both passes and leaves vector
+width to LLVM. It uses ordinary complex
+multiplication during the transpose, which can round differently from
+the fused products in the other variants. The portable rows request
+`Float::mul_add`, which can call software math in standalone `no_std`
+builds. The benchmark enables `num-traits/std` through its dependencies.
 
 ## Full CI reports
 

@@ -19,6 +19,7 @@ planner-audit-coprime = []
 # Benchmark overrides. Normal builds follow the target CPU.
 simd-audit-sse2 = []
 simd-audit-portable = []
+simd-audit-portable-loop = ["simd-audit-portable"]
 simd-audit-portable-from-fn = ["simd-audit-portable"]
 planner-audit-columns = []
 planner-audit-four = []

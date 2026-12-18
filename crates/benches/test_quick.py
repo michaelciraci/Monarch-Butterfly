@@ -88,7 +88,7 @@ class FocusedBenchmarks(unittest.TestCase):
             for precision in ('f32', 'f64'):
                 for direction in ('forward', 'inverse'):
                     yield dict(implementation=name, size=64, precision=precision, direction=direction,
-                               trial=trial + 1, monarch_ns={'default': 10, 'unrolled': 12, 'from_fn': 8}[name],
+                               trial=trial + 1, monarch_ns={'default': 10, 'unrolled': 12, 'from_fn': 8, 'loop': 7}[name],
                                rustfft_ns=20)
 
         with TemporaryDirectory() as tmp:
@@ -99,11 +99,16 @@ class FocusedBenchmarks(unittest.TestCase):
                     redirect_stdout(io.StringIO()):
                 quick.main()
             self.assertEqual([call.args[-1] for call in build.call_args_list],
-                             [[], ['simd-audit-portable'], ['simd-audit-portable-from-fn']])
-            self.assertEqual(len({tuple(launches[i:i+3]) for i in range(0, 18, 3)}), 6)
+                             [[], ['simd-audit-portable'], ['simd-audit-portable-from-fn'],
+                              ['simd-audit-portable-loop']])
+            self.assertEqual(len(launches), 16)
+            orders = [launches[i:i+4] for i in range(0, 16, 4)]
+            for group in [*orders, *zip(*orders)]:
+                self.assertEqual(set(group), {'default', 'unrolled', 'from_fn', 'loop'})
+            self.assertEqual(len({pair for order in orders for pair in zip(order, order[1:])}), 12)
             doc = json.loads(out.read_text())
             cases = dict(quick.compare(doc['references']['auto'], doc['variants'], doc['trials']))
-            self.assertEqual(cases[64, 'f64', 'inverse'], [0.5, 0.6, 1.2, 0.4, 0.8])
+            self.assertEqual(cases[64, 'f64', 'inverse'], [0.5, 0.6, 1.2, 0.4, 0.8, 0.35, 0.7])
 
     def test_default_build_has_no_backend_override(self):
         with TemporaryDirectory() as tmp:

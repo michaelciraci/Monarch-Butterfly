@@ -54,3 +54,74 @@ impl<T: FftScalar> Row<T> {
         }))
     }
 }
+
+#[cfg(feature = "simd-audit-portable-loop")]
+impl<T: FftScalar> super::ButterflyValue for Complex<T> {
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        self + rhs
+    }
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        self - rhs
+    }
+    #[inline(always)]
+    fn turn<const INVERSE: bool>(self) -> Self {
+        crate::rotate_odd::<INVERSE, _>(self)
+    }
+    #[inline(always)]
+    fn scale(self) -> Self {
+        self * T::FRAC_1_SQRT_2()
+    }
+}
+
+#[cfg(feature = "simd-audit-portable-loop")]
+#[inline(always)]
+pub(super) fn square<
+    T: super::FftRoots<N>,
+    const N: usize,
+    const INVERSE: bool,
+    const SIDE: usize,
+>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+    butterfly: impl Fn([Complex<T>; SIDE]) -> [Complex<T>; SIDE],
+) {
+    use core::array::from_fn;
+    assert_eq!(N, SIDE * SIDE);
+    type Matrix<T, const D: usize> = [[Complex<T>; D]; D];
+
+    // Keep the columns independent. Only expand the rows within a butterfly.
+    #[inline(always)]
+    fn pass<T: FftScalar, const D: usize>(
+        rows: &Matrix<T, D>,
+        out: &mut Matrix<T, D>,
+        butterfly: &impl Fn([Complex<T>; D]) -> [Complex<T>; D],
+    ) {
+        for col in 0..D {
+            let y = butterfly(unrolled(|i| rows[i][col]));
+            for i in 0..D {
+                out[i][col] = y[i];
+            }
+        }
+    }
+
+    let input = input.as_chunks::<SIDE>().0.first_chunk::<SIDE>().unwrap();
+    let output = output
+        .as_chunks_mut::<SIDE>()
+        .0
+        .first_chunk_mut::<SIDE>()
+        .unwrap();
+    pass(input, output, &butterfly);
+    let mid = from_fn(|i| {
+        from_fn(|k| {
+            let x = output[k][i];
+            if k == 0 {
+                return x;
+            }
+            // Avoid software FMA calls in standalone no_std builds.
+            x * super::scalar_twiddle::<N, INVERSE, T>(i * k)
+        })
+    });
+    pass(&mid, output, &butterfly);
+}

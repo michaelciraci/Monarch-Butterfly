@@ -307,6 +307,14 @@ fn plan<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
+    #[cfg(feature = "simd-audit-portable-loop")]
+    if HEIGHT * HEIGHT == N {
+        // As in single::apply, each lane is independent. Only keep lane zero.
+        return super::portable::square::<_, N, INVERSE, HEIGHT>(input, output, |x| {
+            let bins = butterfly::<_, N, INVERSE, HEIGHT, _>(|i| Row([x[i]; 4]));
+            unrolled(|i| bins[i].0[0])
+        });
+    }
     macro_rules! select_width {
         ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
             const {

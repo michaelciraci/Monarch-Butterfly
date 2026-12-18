@@ -18,6 +18,11 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     output: &mut [Complex<T>; N],
 ) {
     *output = match N {
+        #[cfg(feature = "simd-audit-portable-loop")]
+        16 => return portable::square::<_, N, INVERSE, 4>(input, output, four::<_, INVERSE>),
+        #[cfg(feature = "simd-audit-portable-loop")]
+        64 => return portable::square::<_, N, INVERSE, 8>(input, output, eight::<_, INVERSE>),
+        #[cfg(not(feature = "simd-audit-portable-loop"))]
         16 | 64 => square::<_, N, INVERSE>(input),
         32 | 128 => rectangle::<_, N, INVERSE>(input),
         8 => two_by_four::<_, N, INVERSE>(input),
@@ -155,8 +160,35 @@ fn two_by_four<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         .unwrap()
 }
 
+// Share the same butterfly between groups of lanes and individual columns.
+trait ButterflyValue: Copy {
+    fn add(self, rhs: Self) -> Self;
+    fn sub(self, rhs: Self) -> Self;
+    fn turn<const INVERSE: bool>(self) -> Self;
+    fn scale(self) -> Self;
+}
+
+impl<T: FftScalar> ButterflyValue for Row<T> {
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        self.add(rhs)
+    }
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        self.sub(rhs)
+    }
+    #[inline(always)]
+    fn turn<const INVERSE: bool>(self) -> Self {
+        self.turn::<INVERSE>()
+    }
+    #[inline(always)]
+    fn scale(self) -> Self {
+        self.scale()
+    }
+}
+
 #[inline(always)]
-fn four<T: FftScalar, const INVERSE: bool>([a, b, c, d]: [Row<T>; 4]) -> [Row<T>; 4] {
+fn four<V: ButterflyValue, const INVERSE: bool>([a, b, c, d]: [V; 4]) -> [V; 4] {
     let even = a.add(c);
     let odd = b.add(d);
     let diff = a.sub(c);
@@ -170,7 +202,7 @@ fn four<T: FftScalar, const INVERSE: bool>([a, b, c, d]: [Row<T>; 4]) -> [Row<T>
 }
 
 #[inline(always)]
-fn eight<T: FftScalar, const INVERSE: bool>([a, b, c, d, e, f, g, h]: [Row<T>; 8]) -> [Row<T>; 8] {
+fn eight<V: ButterflyValue, const INVERSE: bool>([a, b, c, d, e, f, g, h]: [V; 8]) -> [V; 8] {
     let even = four::<_, INVERSE>([a, c, e, g]);
     let [e, f, g, h] = four::<_, INVERSE>([b, d, f, h]);
     let [a, b, c, d] = even;
@@ -215,6 +247,7 @@ fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     ]
 }
 
+#[cfg(not(feature = "simd-audit-portable-loop"))]
 #[inline(always)]
 fn square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
