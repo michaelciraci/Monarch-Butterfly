@@ -35,10 +35,12 @@ def shard(system='macOS', cpu='arm64'):
 
 class RegressionReport(unittest.TestCase):
     def test_scorecard_batches_cover_all_requested_sizes(self):
-        for system, lengths in [('darwin', [10, 10, 3]), ('linux', [20, 3])]:
+        for system, machine, lengths in [('darwin', 'arm64', [10, 10, 3]), ('linux', 'x86_64', [20, 3])]:
             with self.subTest(system=system), TemporaryDirectory() as tmp:
+                (Path(tmp) / 'Cargo.toml').write_text('[features]\nsimd-audit-sse2 = []\n')
                 args = ['sweep.py', '--sizes', '1-23', '--baseline', tmp, '--output', tmp]
                 with patch('sys.argv', args), patch('sys.platform', system), \
+                        patch('platform.machine', return_value=machine), \
                         patch.object(sweep, 'run_group') as run, \
                         patch.multiple(sweep, prepare=lambda src, dst: src,
                                        comparison_metadata=lambda *a: {}, command=lambda *a, **kw: '',
