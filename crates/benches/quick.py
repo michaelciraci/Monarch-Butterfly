@@ -19,6 +19,14 @@ SQUARES = '16,25,49,64,81,100,121,144,169'
 PRIMES = '17,29,41,53,59,61,67,71,73,79,97,103,109,137,163,181,193,199'
 
 
+def paired_columns(variants):
+    if 'arithmetic' in variants:
+        yield 'arithmetic', 'split4'
+    if 'tiles' in variants:
+        yield 'tiles', 'overlap'
+        yield 'scheduled', 'tiles'
+
+
 def compare(rows, variants, trials):
     times = reusable_trials(rows, variants, trials)
     alternatives = [name for name in variants if name != 'default']
@@ -33,8 +41,8 @@ def compare(rows, variants, trials):
                     candidate = samples(name)
                     ratios += [median(m / r for m, r in candidate),
                                median(b[0] / a[0] for a, b in zip(base, candidate))]
-                if 'arithmetic' in variants:
-                    paired = zip(samples('arithmetic'), samples('split4'))
+                for a, b in paired_columns(variants):
+                    paired = zip(samples(a), samples(b))
                     ratios.append(median(a[0] / b[0] for a, b in paired))
                 yield (n, precision, direction), ratios
 
@@ -45,8 +53,8 @@ def report(rows, variants, trials):
     for label in variants:
         if label != 'default':
             header += f'  {label}/ref  {label}/control'
-    if 'arithmetic' in variants:
-        header += '  arithmetic/split4'
+    for a, b in paired_columns(variants):
+        header += f'  {a}/{b}'
     print('length type direction  ' + header)
     for (n, precision, direction), ratios in cases:
         print(f'{n:6} {precision}  {direction:9}', *(f'{x:11.3f}' for x in ratios))
@@ -62,6 +70,7 @@ def main():
     mode.add_argument('--portable', action='store_true', help='compare intrinsic and portable interleaved rows')
     mode.add_argument('--square-layouts', action='store_true', help='test twiddle rows and tiled transpose against the column loop')
     mode.add_argument('--split-blocks', action='store_true', help='compare split rows with full and four-column loops')
+    mode.add_argument('--native-split', action='store_true', help='compare intrinsics, overlapping columns, native tiles and scheduled tiles')
     mode.add_argument('--split-arithmetic', action='store_true', help='compare split butterfly arithmetic with intrinsics, loop and Split4')
     mode.add_argument('--rader', action='store_true', help='pair interleaved Rader with the previous prime plans')
     mode.add_argument('--columns', action='store_true', help='pair narrow f64 with four columns on SSE2 or NEON')
@@ -72,7 +81,7 @@ def main():
     sample = PRIMES if args.rader else COLUMNS if args.columns else SAMPLE
     if args.portable:
         sample = PORTABLE
-    square_mode = args.square_layouts or args.split_blocks or args.split_arithmetic
+    square_mode = args.square_layouts or args.split_blocks or args.split_arithmetic or args.native_split
     if square_mode:
         sample = SQUARES
     sizes = sizes_from_spec(args.sizes or sample)
@@ -87,6 +96,10 @@ def main():
     if args.square_layouts or args.split_blocks:
         features['default'] = ['simd-audit-portable-loop']
         features['roots'] = ['simd-audit-twiddle-rows']
+    if args.native_split:
+        features['overlap'] = ['simd-audit-native-split']
+        features['tiles'] = ['simd-audit-tiles']
+        features['scheduled'] = ['simd-audit-scheduled']
     if args.split_arithmetic:
         features['loop'] = ['simd-audit-portable-loop']
         features['split4'] = ['simd-audit-split-4']

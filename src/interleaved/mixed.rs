@@ -332,6 +332,10 @@ fn plan<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
+    #[cfg(feature = "simd-audit-scheduled")]
+    if HEIGHT * HEIGHT == N && T::try_square::<INVERSE, HEIGHT>(input, output) {
+        return;
+    }
     #[cfg(feature = "simd-audit-portable-loop")]
     if HEIGHT * HEIGHT == N {
         // As in single::apply, each lane is independent. Only keep lane zero.

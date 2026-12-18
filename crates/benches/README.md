@@ -140,6 +140,32 @@ The last column reports the median of the paired arithmetic/Split4
 time ratios. Below 1 favors split butterfly arithmetic. Use the
 control columns to measure the gap to the intrinsic implementation.
 
+### Native split SIMD
+
+Run `python3 -B crates/benches/quick.py --native-split --output target/native-split.json`
+or inspect `quick-x86-native-split` and `quick-arm-native-split`. Each job
+compares four builds on the nine square plans in balanced order.
+
+| Build | Square transform |
+| --- | --- |
+| default | Existing interleaved intrinsics |
+| overlap | `simd-audit-native-split` constructs vectors from individual lanes and uses an unfused twiddle product |
+| tiles | `simd-audit-tiles` forces full-width SIMD loads, transposes and stores wherever a row fits at least one vector |
+| scheduled | `simd-audit-scheduled` selects tiles or the default schedule at compile time |
+
+NEON and SSE2 use four f32 or two f64 columns. AVX uses eight f32 or
+four f64 columns. The final group shifts back to fit the row. The overlap
+build pads rows shorter than one vector. The tile builds keep the default
+for these rows. Twiddle multiplication uses the backend multiply-add,
+which is fused on NEON and AVX with FMA. Small sides up to four keep
+the default schedule. With two lanes the schedule also keeps the
+interleaved power-of-two path and uses the existing single-column path
+when the two input components would need more than 16 registers.
+
+The last columns show paired median tiles/overlap and scheduled/tiles
+time ratios. Values below 1 favor the numerator. Compare scheduled/control
+to assess the combined change. No audit feature is enabled by default.
+
 ## Full CI reports
 
 The manual **Full backend scorecard** workflow runs the same benchmark on Apple

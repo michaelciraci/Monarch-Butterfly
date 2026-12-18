@@ -785,6 +785,15 @@ type F64Backend = ScalarBackend<f64>;
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 
+    /// Optional native square kernel. Other scalar types retain their usual plan.
+    #[cfg(feature = "simd-audit-scheduled")]
+    fn try_square<const INVERSE: bool, const D: usize>(
+        _input: &[Complex<Self>; N],
+        _output: &mut [Complex<Self>; N],
+    ) -> bool {
+        false
+    }
+
     // The concrete scalar impls also have roots for the inner length.
     fn try_interleaved_rader<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
@@ -834,6 +843,24 @@ macro_rules! rader_kernel {
 macro_rules! impl_fft_roots {
     ($scalar:ty) => {
         impl<const N: usize> FftRoots<N> for $scalar {
+            #[cfg(all(
+                feature = "simd-audit-scheduled",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            #[inline(always)]
+            fn try_square<const INVERSE: bool, const D: usize>(
+                input: &[Complex<Self>; N],
+                output: &mut [Complex<Self>; N],
+            ) -> bool {
+                interleaved::native::tiled::square::<
+                    Self,
+                    N,
+                    INVERSE,
+                    D,
+                    { <Self::Simd as SimdBackend<Self>>::LANES },
+                >(input, output)
+            }
+
             #[inline(always)]
             fn try_interleaved_rader<const INVERSE: bool>(
                 input: &[Complex<Self>; N],

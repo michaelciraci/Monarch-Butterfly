@@ -4,6 +4,8 @@ use super::{mixed::unrolled, Complex, FftScalar, Row};
 
 #[cfg(feature = "simd-audit-split-arithmetic")]
 mod arithmetic;
+#[cfg(feature = "simd-audit-native-split")]
+use super::SimdBackend;
 
 impl<T: FftScalar> Row<T> {
     #[inline(always)]
@@ -139,6 +141,10 @@ pub(super) fn square<
             super::scalar_twiddle::<N, INVERSE, T>(i * k)
         }
     };
+    #[cfg(feature = "simd-audit-native-split")]
+    if matches!(T::Simd::LANES, 2 | 4 | 8) {
+        return super::native::overlap::square::<_, N, INVERSE, SIDE>(input, output, twiddle);
+    }
     if cfg!(feature = "simd-audit-split") {
         #[cfg(feature = "simd-audit-split-arithmetic")]
         return arithmetic::square::<_, N, INVERSE, SIDE>(input, output, twiddle);
@@ -188,9 +194,9 @@ pub(super) fn square<
 
 #[cfg(feature = "simd-audit-portable-loop")]
 #[derive(Clone, Copy)]
-struct Block<T, const W: usize> {
-    re: [T; W],
-    im: [T; W],
+pub(super) struct Block<T, const W: usize> {
+    pub(super) re: [T; W],
+    pub(super) im: [T; W],
 }
 
 // Keep one loop over independent lanes. Inline the same scalar butterfly

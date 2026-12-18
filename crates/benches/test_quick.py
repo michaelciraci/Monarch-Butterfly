@@ -159,6 +159,35 @@ class FocusedBenchmarks(unittest.TestCase):
             cases = dict(quick.compare(doc['references']['auto'], doc['variants'], 4))
             self.assertEqual(cases[64, 'f32', 'forward'][-1], 0.5)
 
+    def test_native_split_compares_tiles_and_schedule_in_balanced_order(self):
+        launches = []
+
+        def measure(binary, name, trial, reference):
+            launches.append(name)
+            times = {'default': 10, 'overlap': [10, 20, 40, 80][trial],
+                     'tiles': [5, 30, 20, 40][trial], 'scheduled': [10, 60, 40, 80][trial]}
+            for precision in ('f32', 'f64'):
+                for direction in ('forward', 'inverse'):
+                    yield dict(implementation=name, size=64, precision=precision, direction=direction,
+                               trial=trial + 1, monarch_ns=times[name], rustfft_ns=20)
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'quick.json'
+            args = ['quick.py', '--native-split', '--sizes', '64', '--output', str(out)]
+            with patch('sys.argv', args), patch('platform.machine', return_value='arm64'), \
+                    patch.object(quick, 'build') as build, patch.object(quick, 'measure', measure), \
+                    redirect_stdout(io.StringIO()) as summary:
+                quick.main()
+            self.assertEqual([call.args[-1] for call in build.call_args_list],
+                             [[], ['simd-audit-native-split'], ['simd-audit-tiles'],
+                              ['simd-audit-scheduled']])
+            doc = json.loads(out.read_text())
+            for i in range(4):
+                self.assertEqual(set(launches[i::4]), set(doc['variants']))
+            self.assertIn('tiles/overlap  scheduled/tiles', summary.getvalue())
+            cases = dict(quick.compare(doc['references']['auto'], doc['variants'], 4))
+            self.assertEqual(cases[64, 'f32', 'forward'][-2:], [0.5, 2.0])
+
     def test_default_build_has_no_backend_override(self):
         with TemporaryDirectory() as tmp:
             args = ['quick.py', '--sizes', '8,17', '--output', str(Path(tmp) / 'quick.json')]

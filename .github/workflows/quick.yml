@@ -39,6 +39,8 @@ jobs:
           - {check: arm-split-blocks, runner: ubuntu-24.04-arm}
           - {check: x86-split-arithmetic, runner: ubuntu-24.04}
           - {check: arm-split-arithmetic, runner: ubuntu-24.04-arm}
+          - {check: x86-native-split, runner: ubuntu-24.04}
+          - {check: arm-native-split, runner: ubuntu-24.04-arm}
           - {check: x86-rader, runner: ubuntu-24.04}
           - {check: x86-columns, runner: ubuntu-24.04}
           - {check: arm-rader, runner: ubuntu-24.04-arm}
@@ -71,6 +73,14 @@ jobs:
           if [[ "$CHECK" == *-square-layouts ]]; then args+=(--square-layouts); fi
           if [[ "$CHECK" == *-split-blocks ]]; then args+=(--split-blocks); fi
           if [[ "$CHECK" == *-split-arithmetic ]]; then args+=(--split-arithmetic); fi
+          if [[ "$CHECK" == *-native-split ]]; then
+            export FFT_SIZES=16,25,49,64,81,100,121,144,169
+            cargo test --release --features simd-audit-tiles --lib --test accuracy
+            if [[ "$CHECK" == x86-* ]]; then
+              RUSTFLAGS="-C target-cpu=x86-64" cargo test --release --features simd-audit-tiles --lib --test accuracy
+            fi
+            args+=(--native-split)
+          fi
           if [[ "$CHECK" == *-columns ]]; then args+=(--columns); fi
           if [[ "$CHECK" == *-rader ]]; then args+=(--rader); fi
           if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
