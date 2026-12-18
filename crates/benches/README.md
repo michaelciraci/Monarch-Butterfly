@@ -13,10 +13,11 @@ Planning, allocation and output checks are outside the timer. A ratio of
 
 ## Focused checks
 
-The **Focused FFT benchmarks** workflow runs five jobs per architecture
+The **Focused FFT benchmarks** workflow runs six jobs per architecture
 on Linux x86 and ARM for kernel or benchmark pushes to the development
 branch. The jobs compare automatic selection against RustFFT, column
-schedules, prime plans, portable kernels and square layouts. Each publishes its summary, raw trials,
+schedules, prime plans, portable kernels, square layouts and split blocks.
+Each publishes its summary, raw trials,
 CPU details (`cpu.txt`) and Rust target features (`target-cfg.txt`).
 Check the CPU model before comparing jobs or runs.
 Run the same checks locally with Python 3.9 or later.
@@ -102,6 +103,26 @@ twiddle components in contiguous compile-time rows. The `tiled` build
 multiplies rows first, then transposes 4×4 blocks and handles leftover
 edges separately. The `both` build enables both changes. Use `--portable`
 for a separate comparison with intrinsics.
+
+### Split block experiment
+
+Run `python3 -B crates/benches/quick.py --split-blocks --output target/split-blocks.json`
+or inspect the focused workflow artifacts `quick-x86-split-blocks` and
+`quick-arm-split-blocks`. Each job tests the same nine squares in four
+balanced trials. All candidate/control ratios use the original column loop.
+
+| Variant | Cargo feature | Schedule |
+| --- | --- | --- |
+| Control | `simd-audit-portable-loop` | Original column loop |
+| roots | `simd-audit-twiddle-rows` | Contiguous twiddle rows |
+| split | `simd-audit-split` | Contiguous twiddles and split intermediate rows, full column loop |
+| split4 | `simd-audit-split-4` | Same split rows, groups of four columns plus a tail |
+
+The split kernels multiply by twiddles and transpose while storing the
+first pass. The second pass reads real and imaginary values from separate
+arrays. Compare split with roots to assess the layout and scheduling
+changes, then split4 with split to isolate blocking. The group size
+leaves LLVM free to choose the actual SIMD width.
 
 ## Full CI reports
 

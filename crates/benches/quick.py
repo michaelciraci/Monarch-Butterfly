@@ -56,6 +56,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--portable', action='store_true', help='compare intrinsic and portable interleaved rows')
     mode.add_argument('--square-layouts', action='store_true', help='test twiddle rows and tiled transpose against the column loop')
+    mode.add_argument('--split-blocks', action='store_true', help='compare split rows with full and four-column loops')
     mode.add_argument('--rader', action='store_true', help='pair interleaved Rader with the previous prime plans')
     mode.add_argument('--columns', action='store_true', help='pair narrow f64 with four columns on SSE2 or NEON')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
@@ -65,7 +66,7 @@ def main():
     sample = PRIMES if args.rader else COLUMNS if args.columns else SAMPLE
     if args.portable:
         sample = PORTABLE
-    if args.square_layouts:
+    if args.square_layouts or args.split_blocks:
         sample = SQUARES
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
@@ -73,12 +74,16 @@ def main():
     machine = platform.machine()
     features = {'default': []}
     references = ['auto']
-    if args.portable or args.square_layouts:
+    if args.portable or args.square_layouts or args.split_blocks:
         if machine not in ('arm64', 'aarch64', 'x86_64'):
             parser.error('portable comparison requires the interleaved planner on x86_64 or aarch64')
-    if args.square_layouts:
+    if args.square_layouts or args.split_blocks:
         features['default'] = ['simd-audit-portable-loop']
         features['roots'] = ['simd-audit-twiddle-rows']
+    if args.split_blocks:
+        features['split'] = ['simd-audit-split']
+        features['split4'] = ['simd-audit-split-4']
+    if args.square_layouts:
         features['tiled'] = ['simd-audit-tiled']
         features['both'] = features['roots'] + features['tiled']
     if args.portable:
@@ -105,7 +110,7 @@ def main():
             rows = []
             for trial in range(args.trials):
                 order = list(variants)
-                if args.portable or args.square_layouts:
+                if args.portable or args.square_layouts or args.split_blocks:
                     # Williams design. Every build occupies each position once
                     # and follows every other build once per four trials.
                     order = [order[(trial + i) % 4] for i in (0, 1, 3, 2)]

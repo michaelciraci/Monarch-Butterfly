@@ -112,7 +112,6 @@ pub(super) fn square<
         .0
         .first_chunk_mut::<SIDE>()
         .unwrap();
-    pass(input, output, &butterfly);
     // Store both components in row order so the inner loop can load
     // adjacent coefficients even when successive root indices stride by k.
     let twiddle = |k: usize, i: usize| {
@@ -137,6 +136,10 @@ pub(super) fn square<
             super::scalar_twiddle::<N, INVERSE, T>(i * k)
         }
     };
+    if cfg!(feature = "simd-audit-split") {
+        return split_square::<_, SIDE>(input, output, butterfly, twiddle);
+    }
+    pass(input, output, &butterfly);
     // Avoid software FMA calls in standalone no_std builds.
     if cfg!(feature = "simd-audit-tiled") {
         for (k, row) in output.iter_mut().enumerate().skip(1) {
@@ -175,4 +178,65 @@ pub(super) fn square<
         });
         pass(&mid, output, &butterfly);
     }
+}
+
+#[cfg(feature = "simd-audit-portable-loop")]
+#[derive(Clone, Copy)]
+struct Block<T, const W: usize> {
+    re: [T; W],
+    im: [T; W],
+}
+
+// Keep one loop over independent lanes. Inline the same scalar butterfly
+// into each pass and let LLVM choose the machine vector width.
+#[cfg(feature = "simd-audit-portable-loop")]
+#[inline(always)]
+fn split_square<T: FftScalar, const D: usize>(
+    input: &[[Complex<T>; D]; D],
+    output: &mut [[Complex<T>; D]; D],
+    butterfly: impl Fn([Complex<T>; D]) -> [Complex<T>; D],
+    twiddle: impl Fn(usize, usize) -> Complex<T>,
+) {
+    #[inline(always)]
+    fn lanes<const D: usize>(mut f: impl FnMut(usize)) {
+        let width = if cfg!(feature = "simd-audit-split-4") {
+            4
+        } else {
+            D
+        };
+        let end = D / width * width;
+        for group in 0..D / width {
+            for lane in 0..width {
+                f(group * width + lane);
+            }
+        }
+        for lane in end..D {
+            f(lane);
+        }
+    }
+
+    // Apply twiddles while writing the first pass in transposed order.
+    // The next pass reads contiguous lanes from both components of each row.
+    let mut rows = [Block {
+        re: [T::zero(); D],
+        im: [T::zero(); D],
+    }; D];
+    lanes::<D>(|col| {
+        let bins = butterfly(unrolled(|r| input[r][col]));
+        for r in 0..D {
+            let x = if r == 0 {
+                bins[r]
+            } else {
+                bins[r] * twiddle(r, col)
+            };
+            rows[col].re[r] = x.re;
+            rows[col].im[r] = x.im;
+        }
+    });
+    lanes::<D>(|col| {
+        let bins = butterfly(unrolled(|i| Complex::new(rows[i].re[col], rows[i].im[col])));
+        for r in 0..D {
+            output[r][col] = bins[r];
+        }
+    });
 }
