@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import quick
+from analyze_families import factors, INTERLEAVED_SIZES, planner
 
 
 class FocusedBenchmarks(unittest.TestCase):
@@ -55,16 +56,30 @@ class FocusedBenchmarks(unittest.TestCase):
                                  [['planner-audit-four'], ['planner-audit-columns']])
                 self.assertTrue({153, 161, 187}.issubset(build.call_args.args[-2]))
 
-    def test_rader_pairs_only_the_two_prime_lengths_by_default(self):
+    def test_rader_sample_covers_both_sides_of_cost_threshold(self):
         with TemporaryDirectory() as tmp:
             args = ['quick.py', '--rader', '--output', str(Path(tmp) / 'quick.json')]
             with patch('sys.argv', args), patch.object(quick, 'build') as build, \
                     patch.object(quick, 'measure', return_value=[]), patch.object(quick, 'report'), \
                     redirect_stdout(io.StringIO()):
                 quick.main()
+            sizes = build.call_args.args[-2]
+            self.assertTrue({17, 109, 137, 181}.issubset(sizes))
+            self.assertTrue(all(len(factors(n)) == 1 and n - 1 in INTERLEAVED_SIZES for n in sizes))
+            self.assertEqual({planner(n, 'f32', True) for n in sizes},
+                             {'odd-butterfly', 'interleaved-rader'})
             self.assertEqual([call.args[-2:] for call in build.call_args_list],
-                             [([109, 181], ['planner-audit-prime-control']),
-                              ([109, 181], ['planner-audit-rader'])])
+                             [(sizes, ['planner-audit-prime-control']),
+                              (sizes, ['planner-audit-rader'])])
+
+    def test_planner_families(self):
+        for n in (136, 152, 184):
+            self.assertEqual(planner(n, 'f32', True), 'interleaved-mixed')
+        for n in (61, 73, 109, 137, 181, 199):
+            self.assertEqual(planner(n, 'f64', True), 'interleaved-rader')
+            self.assertNotEqual(planner(n, 'f64', False), 'interleaved-rader')
+        for n in (17, 67, 107):
+            self.assertEqual(planner(n, 'f64', True), 'odd-butterfly')
 
     def test_default_build_has_no_backend_override(self):
         with TemporaryDirectory() as tmp:

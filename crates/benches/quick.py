@@ -11,7 +11,9 @@ from sweep import HARNESS, ROOT, build, measure, reusable_trials, sizes_from_spe
 
 # Small, prime, power of two, four-row, and pressure-sensitive transforms.
 SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
-COLUMNS = '28,56,88,96,145,153,155,161,170,171,187,190'
+# Include small controls and factor pairs on both sides of each heuristic.
+COLUMNS = '28,55,77,81,88,95,108,120,136,145,153,155,161,170,171,187,190,192'
+PRIMES = '17,29,41,53,59,61,67,71,73,79,97,103,109,137,163,181,193,199'
 
 
 def compare(rows, variants, trials):
@@ -55,7 +57,7 @@ def main():
     parser.add_argument('--trials', type=int, default=4)
     parser.add_argument('--output', type=Path, default=ROOT / 'target/quick.json')
     args = parser.parse_args()
-    sample = '109,181' if args.rader else COLUMNS if args.columns else SAMPLE
+    sample = PRIMES if args.rader else COLUMNS if args.columns else SAMPLE
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')

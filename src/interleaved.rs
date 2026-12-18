@@ -15,14 +15,11 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    if const { mixed::single::preferred(N, T::Simd::LANES) } {
-        return mixed::single::apply::<T, N, INVERSE>(input, output);
-    }
     *output = match N {
         16 | 64 => square::<_, N, INVERSE>(input),
         32 | 128 => rectangle::<_, N, INVERSE>(input),
         8 => two_by_four::<_, N, INVERSE>(input),
-        _ if const { mixed::supports(N) } => mixed::apply::<_, N, INVERSE>(input),
+        _ if const { mixed::supports(N) } => return mixed::apply::<_, N, INVERSE>(input, output),
         _ => unreachable!("unsupported interleaved length"),
     };
 }
@@ -92,6 +89,23 @@ impl<T: FftScalar> Row<T> {
         Self::combine([self, re, swapped, im], |[a, r, b, i]| {
             T::Simd::mul_add(a, r, T::Simd::mul(b, i))
         })
+    }
+}
+
+// Rader's inner length is even but may end in a half row. Keep the
+// spectral product on the same SIMD backend even with no_std math.
+#[inline(always)]
+pub(super) fn multiply_spectrum<T: FftScalar>(
+    spectrum: &mut [Complex<T>],
+    kernel: &[Complex<f64>],
+) {
+    for (xs, ks) in spectrum.chunks_mut(4).zip(kernel.chunks(4)) {
+        let values = Row(from_fn(|i| xs[i % xs.len()]));
+        let roots = from_fn(|i| {
+            let k = ks[i % ks.len()];
+            Complex::new(T::from_f64(k.re), T::from_f64(k.im))
+        });
+        xs.copy_from_slice(&values.mul_roots(roots).0[..xs.len()]);
     }
 }
 
@@ -307,25 +321,14 @@ fn public_dispatch() {
     check_size::<64>();
     check_size::<128>();
 
-    // Multiple orientations can be legal. Pin the measured order as well
-    // as the public dispatch so a priority change cannot silently flip it.
-    macro_rules! check_pairs {
-        ($height:literal; $($width:literal),*) => {$(
-            assert_eq!(mixed::radix($height * $width), Some($height));
-            check_size::<{ $height * $width }>();
-        )*};
+    for n in 1..=crate::MAX_LEN {
+        if let Some(height) = mixed::radix(n) {
+            assert!(n.is_multiple_of(height) && n / height >= 4);
+        }
     }
-    check_pairs!(2; 5, 7, 11, 13, 17, 19, 23, 29, 31);
-    check_pairs!(3; 4, 5, 6, 7, 9, 11, 13, 15, 17, 19, 23, 29, 31);
-    check_pairs!(4; 17, 19, 23, 29, 31);
-    check_pairs!(5; 4, 5, 6, 11, 13, 15, 17, 19, 20, 23, 29, 31);
-    check_pairs!(6; 4, 6, 9, 11, 13, 17, 19, 23, 29, 31);
-    check_pairs!(7; 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 28);
-    check_pairs!(9; 9, 13, 15, 17, 18, 19, 21);
-    check_pairs!(10; 4, 5, 6, 8, 9, 11, 12, 13, 15, 16, 17, 19, 20);
-    check_pairs!(11; 4, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18);
-    check_pairs!(12; 4, 6, 8, 9, 12, 13, 15, 16);
-    check_pairs!(13; 4, 8, 13, 14, 15);
+    check_size::<{ 8 * 17 }>();
+    check_size::<{ 8 * 19 }>();
+    check_size::<{ 8 * 23 }>();
     assert!(matches!(
         FftPlan::<6, false>::algorithm::<f32>(),
         Algorithm::Radix3PowerOfTwo

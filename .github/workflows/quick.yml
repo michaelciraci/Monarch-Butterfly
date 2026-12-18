@@ -33,6 +33,7 @@ jobs:
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-rader, runner: ubuntu-24.04}
           - {check: x86-columns, runner: ubuntu-24.04}
+          - {check: arm-rader, runner: ubuntu-24.04-arm}
           - {check: arm-columns, runner: ubuntu-24.04-arm}
           - {check: arm-auto, runner: ubuntu-24.04-arm}
     env:
@@ -51,6 +52,7 @@ jobs:
           set -eo pipefail
           rustup update stable --no-self-update
           rustup default stable
+          LC_ALL=C lscpu > cpu.txt
           rustc -C target-cpu=native --print cfg > target-cfg.txt
           if [[ "$CHECK" == x86-* ]]; then
             grep -Fx 'target_feature="avx"' target-cfg.txt
@@ -58,7 +60,7 @@ jobs:
           fi
           args=()
           if [[ "$CHECK" == *-columns ]]; then args+=(--columns); fi
-          if [[ "$CHECK" == x86-rader ]]; then args+=(--rader); fi
+          if [[ "$CHECK" == *-rader ]]; then args+=(--rader); fi
           if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
           python3 -B crates/benches/quick.py "${args[@]}" --output quick.json | tee results.txt
           {
@@ -75,4 +77,5 @@ jobs:
             quick.json
             results.txt
             target-cfg.txt
+            cpu.txt
           if-no-files-found: error

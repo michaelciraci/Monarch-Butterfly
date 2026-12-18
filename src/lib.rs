@@ -816,6 +816,21 @@ pub trait FftRoots<const N: usize>: FftScalar {
     };
 }
 
+// Stable Rust cannot use { N - 1 } as a const argument. Resolve the
+// function pointer *inside* const evaluation so even debug builds only
+// instantiate the selected convolution, not every arm of a runtime match.
+macro_rules! rader_kernel {
+    ($($slot:literal),*) => {
+        const {
+            type Kernel<T, const P: usize> = fn(&[Complex<T>; P], &mut [Complex<T>; P]);
+            match RADER_PLANS.slot[N] {
+                $($slot => Some(Rader::<N, INVERSE>::interleaved::<Self, { RADER_PLANS.inner[$slot] }> as Kernel<Self, N>),)*
+                _ => None,
+            }
+        }
+    };
+}
+
 macro_rules! impl_fft_roots {
     ($scalar:ty) => {
         impl<const N: usize> FftRoots<N> for $scalar {
@@ -824,11 +839,13 @@ macro_rules! impl_fft_roots {
                 input: &[Complex<Self>; N],
                 output: &mut [Complex<Self>; N],
             ) -> bool {
-                match N {
-                    109 => Rader::<N, INVERSE>::interleaved::<Self, 108>(input, output),
-                    181 => Rader::<N, INVERSE>::interleaved::<Self, 180>(input, output),
-                    _ => return false,
-                }
+                let Some(run) = rader_kernel!(
+                    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+                    22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39
+                ) else {
+                    return false;
+                };
+                run(input, output);
                 true
             }
 
@@ -1276,32 +1293,59 @@ const fn has_radix3_power_of_two(n: usize) -> bool {
 // larger members of this family; the specialized path remains useful below it.
 const MIN_GENERIC_RADIX3_POWER_OF_TWO: usize = 96;
 
-const fn prefer_direct_odd<const N: usize>() -> bool {
-    let plan = factorize(N);
-    let mut radix_sum = 0;
+const fn radix_sum(plan: Factorization) -> usize {
+    let mut sum = 0;
     let mut i = 0;
     while i < plan.len {
-        radix_sum += plan.factors[i];
+        sum += plan.factors[i];
         i += 1;
     }
-
-    // Account for the fixed recursive and scratch-buffer overhead in the
-    // mixed-radix path when comparing it with the direct symmetric kernel.
-    N * N <= N * radix_sum + 32 * plan.len
+    sum
 }
 
-// Paired trials covered both precisions and directions on AVX+FMA
-// and Apple NEON. The audit build can exercise other SIMD backends.
-const fn prefer_interleaved_rader(n: usize, lanes: usize) -> bool {
-    #[cfg(target_arch = "x86_64")]
-    let measured = USE_FMA;
-    #[cfg(not(target_arch = "x86_64"))]
-    let measured = cfg!(all(target_arch = "aarch64", target_vendor = "apple"));
+const fn prefer_direct_odd<const N: usize>() -> bool {
+    let plan = factorize(N);
+    // Account for the fixed recursive and scratch-buffer overhead in the
+    // mixed-radix path when comparing it with the direct symmetric kernel.
+    N * N <= N * radix_sum(plan) + 32 * plan.len
+}
 
-    matches!(n, 109 | 181)
-        && matches!(lanes, 2 | 4 | 8)
-        && !cfg!(feature = "planner-audit-prime-control")
-        && (measured || cfg!(feature = "planner-audit-rader"))
+// There are 40 primes in 17..=200. Reserve a slot for each so extending
+// the butterfly catalog never requires adding a dispatch case.
+struct RaderPlans {
+    slot: [usize; MAX_LEN + 1],
+    inner: [usize; 40],
+}
+
+const RADER_PLANS: RaderPlans = {
+    let mut plans = RaderPlans {
+        slot: [usize::MAX; MAX_LEN + 1],
+        inner: [0; 40],
+    };
+    let mut count = 0;
+    let mut n = 17;
+    while n <= MAX_LEN {
+        if is_prime(n) && interleaved::supports(n - 1) {
+            plans.slot[n] = count;
+            plans.inner[count] = n - 1;
+            count += 1;
+        }
+        n += 2;
+    }
+    plans
+};
+
+const fn prefer_interleaved_rader(n: usize, lanes: usize) -> bool {
+    if !matches!(lanes, 2 | 4 | 8)
+        || cfg!(feature = "planner-audit-prime-control")
+        || RADER_PLANS.slot[n] == usize::MAX
+    {
+        return false;
+    }
+    // The direct odd kernel pairs symmetric
+    // samples. Rader pays for two FFTs and a pointwise product.
+    let m = n - 1;
+    cfg!(feature = "planner-audit-rader") || m / 2 > 2 * radix_sum(factorize(m)) + 1
 }
 
 // The generic inner FFT handles small-radix factors up to 11.
@@ -1410,7 +1454,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 struct Rader<const N: usize, const INVERSE: bool>;
 
 impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
-    const ACTIVE: bool = N == 109 || (N >= 160 && supports_rader(N));
+    const ACTIVE: bool = RADER_PLANS.slot[N] != usize::MAX || (N >= 160 && supports_rader(N));
     const LEN: usize = if N > 1 { N - 1 } else { 1 };
 
     const GENERATOR: usize = {
@@ -1482,7 +1526,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         spectrum
     };
 
-    // Both inner lengths have a two-pass SIMD FFT. Fold normalization into
+    // The inner length has a two-pass SIMD FFT. Fold normalization into
     // the fixed spectrum so the final permutation only adds the DC offset.
     fn interleaved<T: FftRoots<M>, const M: usize>(
         input: &[Complex<T>; N],
@@ -1504,11 +1548,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             }
             k
         };
-        for (x, k) in spectrum.iter_mut().zip(kernel.iter()) {
-            let re = T::from_f64(k.re);
-            let im = T::from_f64(k.im);
-            *x = Complex::new(x.re.mul_add(re, -x.im * im), x.im.mul_add(re, x.re * im));
-        }
+        interleaved::multiply_spectrum(&mut spectrum, &kernel[..M]);
         interleaved::apply::<T, M, true>(&spectrum, &mut values);
         output[1] = input[0] + values[0];
         for i in 1..M {
@@ -4182,25 +4222,33 @@ mod rader_planner_tests {
 
     #[test]
     fn interleaved_rader_scope() {
-        let enabled = !cfg!(feature = "planner-audit-prime-control")
-            && (cfg!(feature = "planner-audit-rader")
-                || cfg!(all(target_arch = "aarch64", target_vendor = "apple"))
-                || cfg!(all(
-                    target_arch = "x86_64",
-                    target_feature = "avx",
-                    target_feature = "fma",
-                    not(feature = "simd-audit-sse2"),
-                    any(not(feature = "simd-audit-avx"), feature = "simd-audit-fma")
-                )));
-        for n in 1..=200 {
+        for n in 1..=super::MAX_LEN {
+            let slot = super::RADER_PLANS.slot[n];
+            let eligible = n >= 17 && super::is_prime(n) && super::interleaved::supports(n - 1);
+            assert_eq!(slot != usize::MAX, eligible);
+            if eligible {
+                assert_eq!(super::RADER_PLANS.inner[slot] + 1, n);
+            }
             assert!(!super::prefer_interleaved_rader(n, 1));
             for lanes in [2, 4, 8] {
-                assert_eq!(
-                    super::prefer_interleaved_rader(n, lanes),
-                    enabled && matches!(n, 109 | 181)
-                );
+                let chosen = super::prefer_interleaved_rader(n, lanes);
+                if !eligible || cfg!(feature = "planner-audit-prime-control") {
+                    assert!(!chosen);
+                } else if cfg!(feature = "planner-audit-rader") {
+                    assert!(chosen);
+                }
             }
         }
+        for n in [61, 73, 109, 137, 181, 199] {
+            assert_eq!(
+                super::prefer_interleaved_rader(n, 4),
+                !cfg!(feature = "planner-audit-prime-control")
+            );
+        }
+        assert_eq!(
+            super::prefer_interleaved_rader(17, 4),
+            cfg!(feature = "planner-audit-rader") && !cfg!(feature = "planner-audit-prime-control")
+        );
     }
 
     #[test]

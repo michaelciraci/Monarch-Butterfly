@@ -7,16 +7,18 @@
 This prototype computes forward and inverse FFTs for 1 through 200 complex
 samples. The size is a const generic, and twiddle factors are computed at
 compile time on stable Rust. The planner selects a fixed-size kernel or
-composes smaller butterflies. For example, seven SIMD plans share a
-9-point second pass, from 3×9 (27 samples) to 12×9 (108 samples).
-They also share the code that loads columns, applies twiddle factors
-and transposes intermediate results.
+composes smaller butterflies.
 
-On SIMD targets, the planner automatically keeps real and imaginary parts
-together through both passes for [compatible factor pairs](crates/benches/README.md#public-interleaved-plans).
-It chooses the two butterflies and their order at compile time. For example,
-55 and 65 use the same 5-point first pass with 11- and 13-point second passes.
-The scalar backend keeps its existing plans.
+On SIMD targets, the planner searches for [compatible factor pairs](crates/benches/README.md#public-interleaved-plans)
+in a shared set of butterflies. It estimates the work for both passes,
+including partially filled SIMD tiles. For example, the same eight-point
+first pass works with 17-, 19- and 23-point second passes. The scalar
+backend keeps its existing plans.
+
+For a prime length `N`, the planner can use Rader's algorithm when an
+interleaved FFT of length `N - 1` is available. It compares the estimated
+cost of two such transforms and a spectral product with a direct odd
+butterfly. The convolution kernel is precomputed at compile time.
 
 On x86-64 the compilation target selects SSE2, AVX or AVX with FMA.
 No Cargo feature is needed. This checkout uses `target-cpu=native` for

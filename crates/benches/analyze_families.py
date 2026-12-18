@@ -14,25 +14,21 @@ def factors(n):
     return result
 
 
-# Mirror the combinations in interleaved::mixed. Orientation only affects
-# scheduling, so the analysis needs the set of products, not the ranking.
-LARGE_ODD_WIDTHS = (17, 19, 23, 29, 31)
-INTERLEAVED_SIZES = {8, 16, 32, 64, 128} | {2 * width for width in (5, 7, 11, 13)} | {
-    height * width for height in (2, 4) for width in LARGE_ODD_WIDTHS
-} | {
-    height * width
-    for height in (3, 5, 6, 7, 9, 10, 11, 12, 13)
-    for width in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 20, 21, 28, *LARGE_ODD_WIDTHS)
-    if height * width <= 200
-} | {height * 16 for height in (7, 10, 11, 12)} | {7 * 24}
+# Both axes draw from the same butterfly catalogue. A four-column
+# tile must fit in the second axis. Orientation only affects scheduling.
+RADICES = (*range(2, 22), 23, 24, 28, 29, 31)
+INTERLEAVED_SIZES = {h * w for h in RADICES for w in RADICES if w >= 4 and h * w <= 200}
 
 
 def planner(n, precision, interleaved):
     # Mirrors FftPlan::algorithm with no audit features.
     if interleaved and n in INTERLEAVED_SIZES:
-        return 'interleaved'
+        return 'interleaved' if n & (n - 1) == 0 else 'interleaved-mixed'
     fs = factors(n)
     prime = len(fs) == 1
+    if interleaved and prime and n >= 17 and n - 1 in INTERLEAVED_SIZES:
+        if (n - 1) // 2 > 2 * sum(factors(n - 1)) + 1:
+            return 'interleaved-rader'
     if n == 1:
         return 'identity'
     if n & (n - 1) == 0:

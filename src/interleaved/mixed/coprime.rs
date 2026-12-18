@@ -1,5 +1,5 @@
-//! Good-Thomas second passes composed from two coprime butterflies.
-use super::{five, four, from_fn, nine, odd, three, unrolled, FftRoots, Row};
+//! Good-Thomas transforms composed from two coprime butterflies.
+use super::{eight, five, four, from_fn, nine, odd, three, FftRoots, Row};
 
 // Both schedules read the same logical columns, either from transposed
 // tiles or from the caller's output buffer.
@@ -11,6 +11,11 @@ pub(super) fn finish<T: FftRoots<N>, const N: usize, const INVERSE: bool, const 
     match WIDTH {
         14 => compose::<_, WIDTH, 2, 7>(at, |[a, b]| [a.add(b), a.sub(b)], seven),
         21 => compose::<_, WIDTH, 3, 7>(at, |[a, b, c]| three::<_, INVERSE>(a, b, c), seven),
+        24 => compose::<_, WIDTH, 3, 8>(
+            at,
+            |[a, b, c]| three::<_, INVERSE>(a, b, c),
+            eight::<_, INVERSE>,
+        ),
         28 => compose::<_, WIDTH, 4, 7>(at, four::<_, INVERSE>, seven),
         15 => compose::<_, WIDTH, 3, 5>(
             at,
@@ -46,14 +51,13 @@ fn compose<T: Copy, const WIDTH: usize, const A: usize, const B: usize>(
     }
     // n = B*a + A*b (mod WIDTH). Each bin k uses (k mod A, k mod B).
     // Keep the input permutation inline with the first butterfly.
-    let rows: [_; B] = unrolled(
+    let rows: [_; B] = from_fn(
         #[inline(always)]
-        |b| first(unrolled(|a| at((B * a + A * b) % WIDTH))),
+        |b| first(from_fn(|a| at((B * a + A * b) % WIDTH))),
     );
-    let bins: [_; A] = unrolled(
+    let bins: [_; A] = from_fn(
         #[inline(always)]
         |a| second(from_fn(|b| rows[b][a])),
     );
-    // Keep both residues constant even when LLVM would loop over wide outputs.
-    unrolled(|k| bins[k % A][k % B])
+    from_fn(|k| bins[k % A][k % B])
 }
