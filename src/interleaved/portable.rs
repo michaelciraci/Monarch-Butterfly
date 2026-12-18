@@ -2,6 +2,9 @@
 //! without architecture-specific types, pointer casts or explicit SIMD.
 use super::{mixed::unrolled, Complex, FftScalar, Row};
 
+#[cfg(feature = "simd-audit-split-arithmetic")]
+mod arithmetic;
+
 impl<T: FftScalar> Row<T> {
     #[inline(always)]
     pub(super) fn add(self, rhs: Self) -> Self {
@@ -137,6 +140,9 @@ pub(super) fn square<
         }
     };
     if cfg!(feature = "simd-audit-split") {
+        #[cfg(feature = "simd-audit-split-arithmetic")]
+        return arithmetic::square::<_, N, INVERSE, SIDE>(input, output, twiddle);
+        #[cfg(not(feature = "simd-audit-split-arithmetic"))]
         return split_square::<_, SIDE>(input, output, butterfly, twiddle);
     }
     pass(input, output, &butterfly);
@@ -189,7 +195,10 @@ struct Block<T, const W: usize> {
 
 // Keep one loop over independent lanes. Inline the same scalar butterfly
 // into each pass and let LLVM choose the machine vector width.
-#[cfg(feature = "simd-audit-portable-loop")]
+#[cfg(all(
+    feature = "simd-audit-portable-loop",
+    not(feature = "simd-audit-split-arithmetic")
+))]
 #[inline(always)]
 fn split_square<T: FftScalar, const D: usize>(
     input: &[[Complex<T>; D]; D],

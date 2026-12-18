@@ -89,17 +89,42 @@ pub(super) const fn supports(n: usize) -> bool {
     radix(n).is_some()
 }
 
+// The butterfly catalogue operates on either interleaved or split lanes.
+// All lanes use the same coefficient inside a single butterfly.
+pub(super) trait MixedValue: super::ButterflyValue {
+    type Scalar: FftScalar;
+    fn scaled(self, factor: Self::Scalar) -> Self;
+    fn mul_add(self, factor: Self::Scalar, acc: Self) -> Self;
+    fn mul_root(self, root: Complex<Self::Scalar>) -> Self;
+}
+
+impl<T: FftScalar> MixedValue for Row<T> {
+    type Scalar = T;
+    #[inline(always)]
+    fn scaled(self, factor: T) -> Self {
+        self.scaled(factor)
+    }
+    #[inline(always)]
+    fn mul_add(self, factor: T, acc: Self) -> Self {
+        self.mul_add(factor, acc)
+    }
+    #[inline(always)]
+    fn mul_root(self, root: Complex<T>) -> Self {
+        self.mul_roots([root; 4])
+    }
+}
+
 #[inline(always)]
-fn three<T: FftScalar, const INVERSE: bool>(a: Row<T>, b: Row<T>, c: Row<T>) -> [Row<T>; 3] {
+fn three<V: MixedValue, const INVERSE: bool>(a: V, b: V, c: V) -> [V; 3] {
     let sum = b.add(c);
-    let even = sum.mul_add(-T::HALF, a);
-    let odd = b.sub(c).turn::<INVERSE>().scaled(T::SQRT3_OVER_2);
+    let even = sum.mul_add(-V::Scalar::HALF, a);
+    let odd = b.sub(c).turn::<INVERSE>().scaled(V::Scalar::SQRT3_OVER_2);
     [a.add(sum), even.add(odd), even.sub(odd)]
 }
 
 // Good-Thomas with n = 3a + 2b (mod 6) and k indexed by (k mod 2, k mod 3).
 #[inline(always)]
-fn six<T: FftScalar, const INVERSE: bool>([a, b, c, d, e, f]: [Row<T>; 6]) -> [Row<T>; 6] {
+fn six<V: MixedValue, const INVERSE: bool>([a, b, c, d, e, f]: [V; 6]) -> [V; 6] {
     let even = three::<_, INVERSE>(a.add(d), c.add(f), e.add(b));
     let odd = three::<_, INVERSE>(a.sub(d), c.sub(f), e.sub(b));
     [even[0], odd[1], even[2], odd[0], even[1], odd[2]]
@@ -113,23 +138,23 @@ fn load<T: FftScalar, const N: usize>(input: &[Complex<T>; N], offset: usize) ->
 // Three radix-3 transforms down the columns of a 3×3 matrix, followed by
 // three across the rows. Each lane holds an independent 9-point transform.
 #[inline(always)]
-fn nine<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    [a, b, c, d, e, f, g, h, i]: [Row<T>; 9],
-) -> [Row<T>; 9] {
+fn nine<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+    [a, b, c, d, e, f, g, h, i]: [V; 9],
+) -> [V; 9] {
     let u = three::<_, INVERSE>(a, d, g);
     let v = three::<_, INVERSE>(b, e, h);
     let w = three::<_, INVERSE>(c, f, i);
-    let root = |k: usize| [scalar_twiddle::<N, INVERSE, T>(k * (N / 9)); 4];
+    let root = |k: usize| scalar_twiddle::<N, INVERSE, V::Scalar>(k * (N / 9));
     let x = three::<_, INVERSE>(u[0], v[0], w[0]);
-    let y = three::<_, INVERSE>(u[1], v[1].mul_roots(root(1)), w[1].mul_roots(root(2)));
-    let z = three::<_, INVERSE>(u[2], v[2].mul_roots(root(2)), w[2].mul_roots(root(4)));
+    let y = three::<_, INVERSE>(u[1], v[1].mul_root(root(1)), w[1].mul_root(root(2)));
+    let z = three::<_, INVERSE>(u[2], v[2].mul_root(root(2)), w[2].mul_root(root(4)));
     [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]]
 }
 
 // Use a 3×4 Good-Thomas permutation. Read from either the
 // input matrix or the three transposed tiles of the 12×12 transform.
 #[inline(always)]
-fn twelve<T: FftScalar, const INVERSE: bool>(at: impl Fn(usize) -> Row<T>) -> [Row<T>; 12] {
+fn twelve<V: MixedValue, const INVERSE: bool>(at: impl Fn(usize) -> V) -> [V; 12] {
     let a = four::<_, INVERSE>([at(0), at(3), at(6), at(9)]);
     let b = four::<_, INVERSE>([at(4), at(7), at(10), at(1)]);
     let c = four::<_, INVERSE>([at(8), at(11), at(2), at(5)]);
@@ -141,11 +166,11 @@ fn twelve<T: FftScalar, const INVERSE: bool>(at: impl Fn(usize) -> Row<T>) -> [R
 }
 
 #[inline(always)]
-fn five<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    [a, b, c, d, e]: [Row<T>; 5],
-) -> [Row<T>; 5] {
-    let w1 = scalar_twiddle::<N, true, T>(N / 5);
-    let w2 = scalar_twiddle::<N, true, T>(2 * (N / 5));
+fn five<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+    [a, b, c, d, e]: [V; 5],
+) -> [V; 5] {
+    let w1 = scalar_twiddle::<N, true, V::Scalar>(N / 5);
+    let w2 = scalar_twiddle::<N, true, V::Scalar>(2 * (N / 5));
     let (s1, s2) = (b.add(e), c.add(d));
     let (d1, d2) = (b.sub(e), c.sub(d));
     // Bins k and 5-k share the cosine sum and have opposite sine terms.
@@ -164,9 +189,9 @@ fn five<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 
 // Good-Thomas with n = 5a + 2b (mod 10). Bin k uses (k mod 2, k mod 5).
 #[inline(always)]
-fn ten<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    at: impl Fn(usize) -> Row<T>,
-) -> [Row<T>; 10] {
+fn ten<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+    at: impl Fn(usize) -> V,
+) -> [V; 10] {
     let [a, b, c, d, e] = [at(0), at(2), at(4), at(6), at(8)];
     let [f, g, h, i, j] = [at(5), at(7), at(9), at(1), at(3)];
     let even = five::<_, N, INVERSE>([a.add(f), b.add(g), c.add(h), d.add(i), e.add(j)]);
@@ -180,24 +205,24 @@ fn ten<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 // outputs of each pair differ only by the sign of the rotated sine sum.
 #[inline(always)]
 fn odd<
-    T: FftRoots<N>,
+    V: MixedValue<Scalar: FftRoots<N>>,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
     const PAIRS: usize,
 >(
-    at: impl Fn(usize) -> Row<T>,
-) -> [Row<T>; LEN] {
+    at: impl Fn(usize) -> V,
+) -> [V; LEN] {
     const { assert!(LEN == 2 * PAIRS + 1) }
     let x0 = at(0);
     let sums: [_; PAIRS] = unrolled(|i| at(i + 1).add(at(LEN - i - 1)));
     let diffs: [_; PAIRS] = unrolled(|i| at(i + 1).sub(at(LEN - i - 1)));
-    let dc = sums.into_iter().fold(x0, Row::add);
+    let dc = sums.into_iter().fold(x0, V::add);
     let bins: [_; PAIRS] = unrolled(
         #[inline(always)]
         |i| {
             let roots: [_; PAIRS] =
-                unrolled(|j| scalar_twiddle::<N, true, T>((j + 1) * (i + 1) * (N / LEN)));
+                unrolled(|j| scalar_twiddle::<N, true, V::Scalar>((j + 1) * (i + 1) * (N / LEN)));
             let mut even = x0;
             for j in 0..PAIRS {
                 even = sums[j].mul_add(roots[j].re, even);
@@ -220,21 +245,21 @@ fn odd<
 // Resolve the concrete array type before monomorphization. The closure
 // reads exactly LEN rows and LLVM can inline the selected butterfly.
 #[inline(always)]
-fn butterfly<
-    T: FftRoots<N>,
+pub(super) fn butterfly<
+    V: MixedValue<Scalar: FftRoots<N>>,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
-    F: Fn(usize) -> Row<T>,
+    F: Fn(usize) -> V,
 >(
     read: F,
-) -> [Row<T>; LEN] {
+) -> [V; LEN] {
     macro_rules! select {
         ($at:ident, $($size:literal => $bins:expr),+ $(,)?) => {
             const {
-                let kernel: fn(F) -> [Row<T>; LEN] = match LEN {
+                let kernel: fn(F) -> [V; LEN] = match LEN {
                     $($size => |$at: F| {
-                        let bins: [Row<T>; $size] = $bins;
+                        let bins: [V; $size] = $bins;
                         *bins.first_chunk::<LEN>().unwrap()
                     },)+
                     _ => unreachable!(),

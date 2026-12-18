@@ -37,6 +37,8 @@ jobs:
           - {check: arm-square-layouts, runner: ubuntu-24.04-arm}
           - {check: x86-split-blocks, runner: ubuntu-24.04}
           - {check: arm-split-blocks, runner: ubuntu-24.04-arm}
+          - {check: x86-split-arithmetic, runner: ubuntu-24.04}
+          - {check: arm-split-arithmetic, runner: ubuntu-24.04-arm}
           - {check: x86-rader, runner: ubuntu-24.04}
           - {check: x86-columns, runner: ubuntu-24.04}
           - {check: arm-rader, runner: ubuntu-24.04-arm}
@@ -68,6 +70,7 @@ jobs:
           if [[ "$CHECK" == *-portable ]]; then args+=(--portable); fi
           if [[ "$CHECK" == *-square-layouts ]]; then args+=(--square-layouts); fi
           if [[ "$CHECK" == *-split-blocks ]]; then args+=(--split-blocks); fi
+          if [[ "$CHECK" == *-split-arithmetic ]]; then args+=(--split-arithmetic); fi
           if [[ "$CHECK" == *-columns ]]; then args+=(--columns); fi
           if [[ "$CHECK" == *-rader ]]; then args+=(--rader); fi
           if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi

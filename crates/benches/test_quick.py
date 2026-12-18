@@ -131,6 +131,34 @@ class FocusedBenchmarks(unittest.TestCase):
                 for i in range(4):
                     self.assertEqual(set(launches[i::4]), {'default', 'roots', *candidates})
 
+    def test_split_arithmetic_uses_intrinsics_and_paired_split4_times(self):
+        launches = []
+        def measure(binary, name, trial, reference):
+            launches.append(name)
+            times = {'default': 10, 'loop': 20, 'split4': [10, 20, 40, 80][trial],
+                     'arithmetic': [5, 30, 20, 40][trial]}
+            for precision in ('f32', 'f64'):
+                for direction in ('forward', 'inverse'):
+                    yield dict(implementation=name, size=64, precision=precision, direction=direction,
+                               trial=trial + 1, monarch_ns=times[name], rustfft_ns=20)
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'quick.json'
+            args = ['quick.py', '--split-arithmetic', '--sizes', '64', '--output', str(out)]
+            with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                    patch.object(quick, 'build') as build, patch.object(quick, 'measure', measure), \
+                    redirect_stdout(io.StringIO()) as summary:
+                quick.main()
+            self.assertEqual([call.args[-1] for call in build.call_args_list],
+                             [[], ['simd-audit-portable-loop'], ['simd-audit-split-4'],
+                              ['simd-audit-split-arithmetic']])
+            doc = json.loads(out.read_text())
+            for i in range(4):
+                self.assertEqual(set(launches[i::4]), set(doc['variants']))
+            self.assertIn('arithmetic/split4', summary.getvalue())
+            cases = dict(quick.compare(doc['references']['auto'], doc['variants'], 4))
+            self.assertEqual(cases[64, 'f32', 'forward'][-1], 0.5)
+
     def test_default_build_has_no_backend_override(self):
         with TemporaryDirectory() as tmp:
             args = ['quick.py', '--sizes', '8,17', '--output', str(Path(tmp) / 'quick.json')]

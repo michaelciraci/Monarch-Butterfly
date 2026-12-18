@@ -282,9 +282,9 @@ fn square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 // A 16-point column transform by decimation in frequency. The sums
 // produce even bins and the rotated differences produce odd bins.
 #[inline(always)]
-fn sixteen<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-    [a, b, c, d]: [[Row<T>; 4]; 4],
-) -> [[Row<T>; 8]; 2] {
+fn sixteen<V: mixed::MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+    [a, b, c, d]: [[V; 4]; 4],
+) -> [[V; 8]; 2] {
     let first = |i: usize| if i < 4 { a[i] } else { b[i - 4] };
     let last = |i: usize| if i < 4 { c[i] } else { d[i - 4] };
     let sum = |i| first(i).add(last(i));
@@ -295,7 +295,7 @@ fn sixteen<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
             2 => x.add(x.turn::<INVERSE>()).scale(),
             4 => x.turn::<INVERSE>(),
             6 => x.turn::<INVERSE>().sub(x).scale(),
-            _ => x.mul_roots([scalar_twiddle::<N, INVERSE, T>(i * (N / 16)); 4]),
+            _ => x.mul_root(scalar_twiddle::<N, INVERSE, V::Scalar>(i * (N / 16))),
         }
     };
     [

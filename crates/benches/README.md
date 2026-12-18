@@ -13,10 +13,11 @@ Planning, allocation and output checks are outside the timer. A ratio of
 
 ## Focused checks
 
-The **Focused FFT benchmarks** workflow runs six jobs per architecture
+The **Focused FFT benchmarks** workflow runs seven jobs per architecture
 on Linux x86 and ARM for kernel or benchmark pushes to the development
 branch. The jobs compare automatic selection against RustFFT, column
-schedules, prime plans, portable kernels, square layouts and split blocks.
+schedules, prime plans, portable kernels, square layouts, split blocks
+and split butterfly arithmetic.
 Each publishes its summary, raw trials,
 CPU details (`cpu.txt`) and Rust target features (`target-cfg.txt`).
 Check the CPU model before comparing jobs or runs.
@@ -123,6 +124,21 @@ first pass. The second pass reads real and imaginary values from separate
 arrays. Compare split with roots to assess the layout and scheduling
 changes, then split4 with split to isolate blocking. The group size
 leaves LLVM free to choose the actual SIMD width.
+
+### Split butterfly arithmetic
+
+Run `python3 -B crates/benches/quick.py --split-arithmetic --output target/split-arithmetic.json`
+or inspect `quick-x86-split-arithmetic` and `quick-arm-split-arithmetic`.
+Each job runs four builds on the same CPU for the nine square plans.
+The control uses the default intrinsics. The three candidates are the
+original column loop, Split4 and `simd-audit-split-arithmetic`.
+
+The last build carries separate real and imaginary arrays through
+the shared butterfly formulas in both passes. It keeps Split4's
+twiddle rows, transposed intermediate storage and four-column groups.
+The last column reports the median of the paired arithmetic/Split4
+time ratios. Below 1 favors split butterfly arithmetic. Use the
+control columns to measure the gap to the intrinsic implementation.
 
 ## Full CI reports
 

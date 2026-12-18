@@ -33,6 +33,9 @@ def compare(rows, variants, trials):
                     candidate = samples(name)
                     ratios += [median(m / r for m, r in candidate),
                                median(b[0] / a[0] for a, b in zip(base, candidate))]
+                if 'arithmetic' in variants:
+                    paired = zip(samples('arithmetic'), samples('split4'))
+                    ratios.append(median(a[0] / b[0] for a, b in paired))
                 yield (n, precision, direction), ratios
 
 
@@ -42,6 +45,8 @@ def report(rows, variants, trials):
     for label in variants:
         if label != 'default':
             header += f'  {label}/ref  {label}/control'
+    if 'arithmetic' in variants:
+        header += '  arithmetic/split4'
     print('length type direction  ' + header)
     for (n, precision, direction), ratios in cases:
         print(f'{n:6} {precision}  {direction:9}', *(f'{x:11.3f}' for x in ratios))
@@ -57,6 +62,7 @@ def main():
     mode.add_argument('--portable', action='store_true', help='compare intrinsic and portable interleaved rows')
     mode.add_argument('--square-layouts', action='store_true', help='test twiddle rows and tiled transpose against the column loop')
     mode.add_argument('--split-blocks', action='store_true', help='compare split rows with full and four-column loops')
+    mode.add_argument('--split-arithmetic', action='store_true', help='compare split butterfly arithmetic with intrinsics, loop and Split4')
     mode.add_argument('--rader', action='store_true', help='pair interleaved Rader with the previous prime plans')
     mode.add_argument('--columns', action='store_true', help='pair narrow f64 with four columns on SSE2 or NEON')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
@@ -66,7 +72,8 @@ def main():
     sample = PRIMES if args.rader else COLUMNS if args.columns else SAMPLE
     if args.portable:
         sample = PORTABLE
-    if args.square_layouts or args.split_blocks:
+    square_mode = args.square_layouts or args.split_blocks or args.split_arithmetic
+    if square_mode:
         sample = SQUARES
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
@@ -74,12 +81,16 @@ def main():
     machine = platform.machine()
     features = {'default': []}
     references = ['auto']
-    if args.portable or args.square_layouts or args.split_blocks:
+    if args.portable or square_mode:
         if machine not in ('arm64', 'aarch64', 'x86_64'):
             parser.error('portable comparison requires the interleaved planner on x86_64 or aarch64')
     if args.square_layouts or args.split_blocks:
         features['default'] = ['simd-audit-portable-loop']
         features['roots'] = ['simd-audit-twiddle-rows']
+    if args.split_arithmetic:
+        features['loop'] = ['simd-audit-portable-loop']
+        features['split4'] = ['simd-audit-split-4']
+        features['arithmetic'] = ['simd-audit-split-arithmetic']
     if args.split_blocks:
         features['split'] = ['simd-audit-split']
         features['split4'] = ['simd-audit-split-4']
@@ -110,7 +121,7 @@ def main():
             rows = []
             for trial in range(args.trials):
                 order = list(variants)
-                if args.portable or args.square_layouts or args.split_blocks:
+                if args.portable or square_mode:
                     # Williams design. Every build occupies each position once
                     # and follows every other build once per four trials.
                     order = [order[(trial + i) % 4] for i in (0, 1, 3, 2)]

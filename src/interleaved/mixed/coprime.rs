@@ -1,13 +1,18 @@
 //! Good-Thomas transforms composed from two coprime butterflies.
-use super::{eight, five, four, from_fn, nine, odd, three, unrolled, FftRoots, Row};
+use super::{eight, five, four, from_fn, nine, odd, three, unrolled, FftRoots, MixedValue};
 
 // Both schedules read the same logical columns, either from transposed
 // tiles or from the caller's output buffer.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn finish<T: FftRoots<N>, const N: usize, const INVERSE: bool, const WIDTH: usize>(
-    at: impl Fn(usize) -> Row<T>,
-) -> [Row<T>; WIDTH] {
-    let seven = |values: [Row<T>; 7]| odd::<_, N, INVERSE, 7, 3>(|i| values[i]);
+pub(super) fn finish<
+    V: MixedValue<Scalar: FftRoots<N>>,
+    const N: usize,
+    const INVERSE: bool,
+    const WIDTH: usize,
+>(
+    at: impl Fn(usize) -> V,
+) -> [V; WIDTH] {
+    let seven = |values: [V; 7]| odd::<_, N, INVERSE, 7, 3>(|i| values[i]);
     match WIDTH {
         14 => compose::<_, WIDTH, 2, 7>(at, |[a, b]| [a.add(b), a.sub(b)], seven),
         21 => compose::<_, WIDTH, 3, 7>(at, |[a, b, c]| three::<_, INVERSE>(a, b, c), seven),
@@ -35,11 +40,11 @@ pub(super) fn finish<T: FftRoots<N>, const N: usize, const INVERSE: bool, const 
 }
 
 #[inline(always)]
-fn compose<T: Copy, const WIDTH: usize, const A: usize, const B: usize>(
-    at: impl Fn(usize) -> Row<T>,
-    first: impl Fn([Row<T>; A]) -> [Row<T>; A],
-    second: impl Fn([Row<T>; B]) -> [Row<T>; B],
-) -> [Row<T>; WIDTH] {
+fn compose<V: Copy, const WIDTH: usize, const A: usize, const B: usize>(
+    at: impl Fn(usize) -> V,
+    first: impl Fn([V; A]) -> [V; A],
+    second: impl Fn([V; B]) -> [V; B],
+) -> [V; WIDTH] {
     assert_eq!(WIDTH, A * B);
     const {
         // Only coprime factors visit every input and output exactly once.
