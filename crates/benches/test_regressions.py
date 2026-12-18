@@ -68,7 +68,7 @@ class RegressionReport(unittest.TestCase):
                     self.assertEqual(path.read_text(), str(batch))
 
     def test_paired_builds(self):
-        for mode in ('baseline', 'twiddled', 'scheduled'):
+        for mode in ('baseline', 'twiddled', 'scheduled', 'cost'):
             layout = mode == 'twiddled'
             with self.subTest(mode=mode), TemporaryDirectory() as tmp:
                 builds, order = {}, []
@@ -107,6 +107,11 @@ class RegressionReport(unittest.TestCase):
                         self.assertEqual(features[-1], 'planner-audit-coprime')
                         self.assertEqual(builds[control], (source, features[:-1] + ['planner-audit-twiddled']))
                         self.assertTrue((path / 'bin' / control).exists())
+                    elif mode == 'cost':
+                        backend = [regressions.IMPLEMENTATIONS[name]]
+                        self.assertEqual(features, backend + ['planner-audit-cost'])
+                        self.assertEqual(builds[control], (source, backend))
+                        scorecard.check_schedule(doc['metadata'], False, cost=True)
                     elif mode == 'scheduled':
                         backend = [regressions.IMPLEMENTATIONS[name]]
                         self.assertEqual(features, backend + ['simd-audit-scheduled'])
@@ -205,6 +210,31 @@ class RegressionReport(unittest.TestCase):
             list(regressions.paired_cases(doc, 'new', 'old'))
         del doc['metadata']['automatic_x86']
         self.assertEqual(len(list(regressions.paired_cases(doc, 'new', 'old'))), 24)
+
+    def test_cost_scorecard_requires_standard_control_on_same_commit(self):
+        cases = {(n, p, d) for n in (8, 17) for p in ('f32', 'f64') for d in ('forward', 'inverse')}
+        with TemporaryDirectory() as tmp, patch.object(regressions, 'CASES', cases), patch.object(scorecard, 'CASES', cases):
+            root = Path(tmp)
+            for system, cpu in [('macOS', 'arm64'), ('Linux', 'aarch64'), ('Linux', 'x86_64')]:
+                path = root / cpu
+                path.mkdir()
+                doc = shard(system, cpu)
+                doc['metadata']['regression']['revision'] = 'new'
+                doc['metadata'].update(candidate_feature='planner-audit-cost', control_feature=None)
+                (path / 'results.json').write_text(json.dumps(doc))
+            self.assertEqual(len(scorecard.collect(root, 'new', cost=True)), 5)
+            rows, _, _ = regressions.collect(root, 'new', 'new', cost=True)
+            self.assertEqual(rows['SSE2'][8, 'f32', 'forward']['ratio'], 0.5)
+            with self.assertRaisesRegex(ValueError, 'same commit'):
+                regressions.collect(root, 'new', 'old', cost=True)
+            with self.assertRaisesRegex(ValueError, 'candidate feature'):
+                scorecard.collect(root, 'new', scheduled=True)
+            doc['metadata']['control_feature'] = 'simd-audit-interleaved'
+            (path / 'results.json').write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError, 'standard scheduler'):
+                regressions.collect(root, 'new', 'new', cost=True)
+            with self.assertRaisesRegex(ValueError, 'standard scheduler'):
+                scorecard.collect(root, 'new', cost=True)
 
     def test_scheduled_scorecard_requires_matching_shards(self):
         cases = {(n, p, d) for n in (8, 17) for p in ('f32', 'f64') for d in ('forward', 'inverse')}

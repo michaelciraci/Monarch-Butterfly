@@ -215,6 +215,20 @@ The manual **Full backend scorecard** workflow runs the same benchmark on Apple
 Silicon, Linux ARM and Linux x86. Open the job summary for results or
 download the `backend-scorecard` artifact.
 
+To benchmark the experimental factor planner across all 4,000 cases,
+check only `cost` in **Run workflow** or run this from the pushed branch.
+
+```sh
+gh workflow run backend-audit.yml --ref "$(git branch --show-current)" -f cost=true
+```
+
+Both builds use the selected commit and identical backend settings.
+Only the candidate enables `planner-audit-cost`. The reusable scorecard
+compares that candidate with RustFFT. In the regression files,
+`current_ns` measures the candidate and `previous_ns` measures the standard
+scheduler. Ratios below 1 favor the candidate. This mode ignores
+`baseline_sha`. The workflow rejects selecting both `cost` and `scheduled`.
+
 To compare the generic SIMD scheduler with interleaved kernels, check
 `scheduled` in **Run workflow** or run this from the pushed branch.
 
@@ -229,7 +243,7 @@ scorecard compares scheduled Monarch with RustFFT. In the regression files,
 `current_ns` is scheduled and `previous_ns` is interleaved. Ratios below 1 favor
 the scheduler. Use `affected_sizes` to label a subset of interest.
 
-Leave `scheduled` unchecked for the usual comparison between revisions.
+Leave both checkboxes unchecked for the usual comparison between revisions.
 Each platform runs four jobs covering 50 lengths each. Every job benchmarks
 both builds on the same runner. To limit compiler memory, paired builds
 cover 10 lengths at a time on macOS and up to 20 on Linux. The report
@@ -239,11 +253,11 @@ combines all four jobs and requires all 800 cases per backend.
 | --- | --- |
 | `reusable.csv` | Wins, losses and ties over 800 cases per backend |
 | `reusable-cases.csv` | Median Monarch/RustFFT ratio for each case |
-| `regressions.csv` | Geometric mean time change against the previous revision |
+| `regressions.csv` | Geometric mean time change against the control build |
 | `regression-cases.csv` | Paired ratios and repeated slowdowns by case |
 
 The five rows cover the two NEON hosts, SSE2, AVX and AVX+FMA.
-The runner compares the same backend on both revisions using the current benchmark and lockfile.
+The runner compares the same backend in both builds using the current benchmark and lockfile.
 It alternates launch order and pairs each trial before taking the median.
 Compare revisions within a run because runner hardware can change between runs.
 

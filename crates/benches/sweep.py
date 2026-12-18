@@ -82,6 +82,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--baseline', type=Path, help='previous checkout for the full scorecard')
+    mode.add_argument('--cost', action='store_true', help='compare SIMD factor costs with the standard scheduler')
     mode.add_argument('--scheduled', action='store_true', help='compare scheduled and interleaved on this revision')
     mode.add_argument('--twiddled', action='store_true', help='compare two- and three-row layouts')
     parser.add_argument('--sizes', required=True)
@@ -112,11 +113,11 @@ def main():
             meta['cpu_brand'] = 'unavailable'
     if args.baseline:
         meta['regression'] = comparison_metadata(ROOT, args.baseline.resolve())
-    elif args.scheduled:
+    elif args.scheduled or args.cost:
         meta['regression'] = dict(revision=meta['revision'], dirty_checkout=meta['dirty_checkout'],
                                   plan_changes=[], declared_sizes=[])
-        meta['candidate_feature'] = 'simd-audit-scheduled'
-        meta['control_feature'] = 'simd-audit-interleaved'
+        meta['candidate_feature'] = 'planner-audit-cost' if args.cost else 'simd-audit-scheduled'
+        meta['control_feature'] = None if args.cost else 'simd-audit-interleaved'
     else:
         meta['candidate_feature'] = 'planner-audit-coprime'
         meta['control_feature'] = 'planner-audit-twiddled'
@@ -131,12 +132,13 @@ def main():
         builds = {}
         for name, feature in variants.items():
             features = [feature] if feature else []
-            builds[name] = new, features + ([meta['candidate_feature']] if args.twiddled or args.scheduled else [])
-            if args.twiddled:
-                builds['twiddled_' + name] = new, features + [meta['control_feature']]
-            elif args.scheduled:
-                builds['previous_' + name] = new, features + [meta['control_feature']]
+            if not args.baseline:
+                builds[name] = new, features + [meta['candidate_feature']]
+                prefix = 'twiddled_' if args.twiddled else 'previous_'
+                control_feature = meta['control_feature']
+                builds[prefix + name] = new, features + ([control_feature] if control_feature else [])
             else:
+                builds[name] = new, features
                 # Before automatic AVX selection, SSE2 was the x86 default.
                 baseline_features = features
                 if feature == 'simd-audit-sse2' and feature not in (args.baseline / 'Cargo.toml').read_text():
@@ -164,6 +166,8 @@ def main():
     label = 'coprime/twiddled' if args.twiddled else 'current/previous'
     if args.scheduled:
         label = 'scheduled/interleaved'
+    elif args.cost:
+        label = 'cost/standard'
     print(f'backend size precision direction {label} RustFFT_drift Monarch/RustFFT trials>5%slower')
     for (name, n, precision, direction), ratios, slower in rows:
         print(f'{name} {n:4d} {precision:9s} {direction:9s}', *(f'{x:15.3f}' for x in ratios),

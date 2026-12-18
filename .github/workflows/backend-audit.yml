@@ -3,6 +3,10 @@ name: Full backend scorecard
 on:
   workflow_dispatch:
     inputs:
+      cost:
+        description: 'Compare SIMD factor costs with the standard scheduler on the same commit (leave scheduled off)'
+        type: boolean
+        default: false
       scheduled:
         description: 'Compare the SIMD scheduler with interleaved kernels on the same commit (ignores baseline_sha)'
         type: boolean
@@ -20,8 +24,8 @@ permissions:
   contents: read
 
 env:
-  BENCHMARK_BASELINE: ${{ inputs.scheduled && github.sha || inputs.baseline_sha || 'HEAD^1' }}
-  SCHEDULE_FLAG: ${{ inputs.scheduled && '--scheduled' || '' }}
+  BENCHMARK_BASELINE: ${{ (inputs.cost || inputs.scheduled) && github.sha || inputs.baseline_sha || 'HEAD^1' }}
+  COMPARISON_FLAG: ${{ inputs.cost && '--cost' || inputs.scheduled && '--scheduled' || '' }}
 
 jobs:
   audit:
@@ -43,11 +47,16 @@ jobs:
       AUDIT_SIZES: ${{ matrix.sizes }}
       AUDIT_HOST: ${{ matrix.host.name }}
     steps:
+      - name: Validate comparison
+        if: ${{ inputs.cost && inputs.scheduled }}
+        run: |
+          echo "::error::Choose either cost or scheduled, or leave both unchecked."
+          exit 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Check out the baseline for same-run comparisons
-        if: ${{ !inputs.scheduled }}
+        if: ${{ !inputs.scheduled && !inputs.cost }}
         shell: bash
         run: |
           if [[ "$BENCHMARK_BASELINE" != 'HEAD^1' && ! "$BENCHMARK_BASELINE" =~ ^[0-9a-f]{40}$ ]]; then
@@ -78,8 +87,8 @@ jobs:
             grep -Fx 'target_feature="neon"' "$AUDIT_OUTPUT/target-cfg.txt"
           fi
           comparison=(--baseline "$RUNNER_TEMP/previous")
-          if [[ -n "$SCHEDULE_FLAG" ]]; then
-            comparison=("$SCHEDULE_FLAG")
+          if [[ -n "$COMPARISON_FLAG" ]]; then
+            comparison=("$COMPARISON_FLAG")
           fi
           python3 -B crates/benches/sweep.py --sizes "$AUDIT_SIZES" \
             "${comparison[@]}" --output "$AUDIT_OUTPUT" \
@@ -112,10 +121,10 @@ jobs:
           AFFECTED_SIZES: ${{ inputs.affected_sizes }}
         run: |
           set -o pipefail
-          python3 -B crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" $SCHEDULE_FLAG \
+          python3 -B crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" $COMPARISON_FLAG \
             --csv reusable.csv --cases-csv reusable-cases.csv \
             | tee reusable.md >> "$GITHUB_STEP_SUMMARY"
-          python3 -B crates/benches/regressions.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" $SCHEDULE_FLAG \
+          python3 -B crates/benches/regressions.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" $COMPARISON_FLAG \
             --baseline "$(git rev-parse "$BENCHMARK_BASELINE")" --affected-sizes "$AFFECTED_SIZES" \
             | tee regressions.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
