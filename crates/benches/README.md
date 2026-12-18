@@ -24,6 +24,7 @@ Run the same checks locally with Python 3.9 or later.
 ```sh
 python3 -B crates/benches/quick.py
 python3 -B crates/benches/quick.py --rader
+python3 -B crates/benches/quick.py --portable --output target/portable-rows.json
 python3 -B crates/benches/quick.py --columns
 python3 -B crates/benches/quick.py --columns --sizes 28,88,153 --output target/probe.json
 ```
@@ -57,6 +58,32 @@ compiled for the same host. This compares 128-bit backends and does not
 emulate an SSE2-only processor. To use this reference alone, run
 `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2` on x86-64.
 On ARM the column test compares NEON against automatic RustFFT.
+
+### Portable row experiment
+
+Run `--portable` locally on AArch64 or x86-64. It builds three variants
+before measuring them. The six default trials cover every launch order.
+The 11 default lengths exercise power-of-two, mixed-radix and Rader
+transforms in both directions and precisions. Each candidate/control
+column reports the median of paired time ratios. Below 1 is faster.
+
+| Variant | Cargo features | Row operations | Array construction |
+| --- | --- | --- | --- |
+| Control | Default | Target SIMD | Explicit unrolling |
+| Unrolled | `simd-audit-portable` | Safe Rust | Explicit unrolling |
+| from_fn | `simd-audit-portable-from-fn` | Safe Rust | `core::array::from_fn` |
+
+The first comparison isolates the row implementation. The third build
+also disables the shared mixed-radix unrolling helper. Explicit unrolling
+only applies to release builds with debug assertions off. All three
+builds keep the same four-complex layout, planner, target vector width
+and column schedules. The portable code changes only interleaved kernels.
+Custom lengths that use the split fallback still use its usual backend.
+
+The portable rows request fused products through `Float::mul_add`.
+The benchmark enables `num-traits/std` through its dependencies. Standalone
+`no_std` builds can call software math routines for these products, so
+the benchmark does not establish their throughput.
 
 ## Full CI reports
 

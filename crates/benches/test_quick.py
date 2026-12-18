@@ -81,6 +81,30 @@ class FocusedBenchmarks(unittest.TestCase):
         for n in (17, 67, 107):
             self.assertEqual(planner(n, 'f64', True), 'odd-butterfly')
 
+    def test_portable_rows_balance_launch_order_and_pair_against_intrinsics(self):
+        launches = []
+        def measure(binary, name, trial, reference):
+            launches.append(name)
+            for precision in ('f32', 'f64'):
+                for direction in ('forward', 'inverse'):
+                    yield dict(implementation=name, size=64, precision=precision, direction=direction,
+                               trial=trial + 1, monarch_ns={'default': 10, 'unrolled': 12, 'from_fn': 8}[name],
+                               rustfft_ns=20)
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'quick.json'
+            args = ['quick.py', '--portable', '--sizes', '64', '--output', str(out)]
+            with patch('sys.argv', args), patch('platform.machine', return_value='arm64'), \
+                    patch.object(quick, 'build') as build, patch.object(quick, 'measure', measure), \
+                    redirect_stdout(io.StringIO()):
+                quick.main()
+            self.assertEqual([call.args[-1] for call in build.call_args_list],
+                             [[], ['simd-audit-portable'], ['simd-audit-portable-from-fn']])
+            self.assertEqual(len({tuple(launches[i:i+3]) for i in range(0, 18, 3)}), 6)
+            doc = json.loads(out.read_text())
+            cases = dict(quick.compare(doc['references']['auto'], doc['variants'], doc['trials']))
+            self.assertEqual(cases[64, 'f64', 'inverse'], [0.5, 0.6, 1.2, 0.4, 0.8])
+
     def test_default_build_has_no_backend_override(self):
         with TemporaryDirectory() as tmp:
             args = ['quick.py', '--sizes', '8,17', '--output', str(Path(tmp) / 'quick.json')]

@@ -15,7 +15,7 @@ macro_rules! butterflies {
                 [a.add(b), a.sub(b)]
             },
             3 => three::<_, INVERSE>($at(0), $at(1), $at(2)),
-            4 => four::<_, INVERSE>(from_fn($at)),
+            4 => four::<_, INVERSE>(unrolled($at)),
             5 => five::<_, N, INVERSE>(from_fn($at)),
             6 => six::<_, INVERSE>(from_fn($at)),
             7 => odd::<_, N, INVERSE, 7, 3>($at),
@@ -92,12 +92,8 @@ pub(super) const fn supports(n: usize) -> bool {
 #[inline(always)]
 fn three<T: FftScalar, const INVERSE: bool>(a: Row<T>, b: Row<T>, c: Row<T>) -> [Row<T>; 3] {
     let sum = b.add(c);
-    let even = Row::combine([sum, a], |[s, a]| {
-        T::Simd::mul_add(s, T::Simd::splat(-T::HALF), a)
-    });
-    let odd = Row::combine([b.sub(c).turn::<INVERSE>()], |[d]| {
-        T::Simd::mul(d, T::Simd::splat(T::SQRT3_OVER_2))
-    });
+    let even = sum.mul_add(-T::HALF, a);
+    let odd = b.sub(c).turn::<INVERSE>().scaled(T::SQRT3_OVER_2);
     [a.add(sum), even.add(odd), even.sub(odd)]
 }
 
@@ -153,19 +149,8 @@ fn five<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     let (s1, s2) = (b.add(e), c.add(d));
     let (d1, d2) = (b.sub(e), c.sub(d));
     // Bins k and 5-k share the cosine sum and have opposite sine terms.
-    let cosine = |p, q| {
-        Row::combine([a, s1, s2], |[x, y, z]| {
-            let t = T::Simd::mul_add(y, T::Simd::splat(p), x);
-            T::Simd::mul_add(z, T::Simd::splat(q), t)
-        })
-    };
-    let sine = |p, q| {
-        Row::combine([d1, d2], |[y, z]| {
-            let t = T::Simd::mul(y, T::Simd::splat(p));
-            T::Simd::mul_add(z, T::Simd::splat(q), t)
-        })
-        .turn::<INVERSE>()
-    };
+    let cosine = |p, q| s2.mul_add(q, s1.mul_add(p, a));
+    let sine = |p, q| d2.mul_add(q, d1.scaled(p)).turn::<INVERSE>();
     let (c1, c2) = (cosine(w1.re, w2.re), cosine(w2.re, w1.re));
     let (s1_rot, s2_rot) = (sine(w1.im, w2.im), sine(w2.im, -w1.im));
     [
@@ -205,30 +190,27 @@ fn odd<
 ) -> [Row<T>; LEN] {
     const { assert!(LEN == 2 * PAIRS + 1) }
     let x0 = at(0);
-    let sums: [_; PAIRS] = from_fn(|i| at(i + 1).add(at(LEN - i - 1)));
-    let diffs: [_; PAIRS] = from_fn(|i| at(i + 1).sub(at(LEN - i - 1)));
+    let sums: [_; PAIRS] = unrolled(|i| at(i + 1).add(at(LEN - i - 1)));
+    let diffs: [_; PAIRS] = unrolled(|i| at(i + 1).sub(at(LEN - i - 1)));
     let dc = sums.into_iter().fold(x0, Row::add);
-    let bins: [_; PAIRS] = from_fn(
+    let bins: [_; PAIRS] = unrolled(
         #[inline(always)]
         |i| {
             let roots: [_; PAIRS] =
-                from_fn(|j| scalar_twiddle::<N, true, T>((j + 1) * (i + 1) * (N / LEN)));
-            let mac = |x, w, y| T::Simd::mul_add(x, T::Simd::splat(w), y);
+                unrolled(|j| scalar_twiddle::<N, true, T>((j + 1) * (i + 1) * (N / LEN)));
             let mut even = x0;
             for j in 0..PAIRS {
-                even = Row::combine([sums[j], even], |[x, y]| mac(x, roots[j].re, y));
+                even = sums[j].mul_add(roots[j].re, even);
             }
-            let mut odd = Row::combine([diffs[0]], |[x]| {
-                T::Simd::mul(x, T::Simd::splat(roots[0].im))
-            });
+            let mut odd = diffs[0].scaled(roots[0].im);
             for j in 1..PAIRS {
-                odd = Row::combine([diffs[j], odd], |[x, y]| mac(x, roots[j].im, y));
+                odd = diffs[j].mul_add(roots[j].im, odd);
             }
             let odd = odd.turn::<INVERSE>();
             [even.add(odd), even.sub(odd)]
         },
     );
-    from_fn(|k| match k {
+    unrolled(|k| match k {
         0 => dc,
         k if k <= PAIRS => bins[k - 1][0],
         _ => bins[LEN - 1 - k][1],
@@ -280,16 +262,16 @@ fn columns<
     start: usize,
 ) -> [[Row<T>; 4]; GROUPS] {
     let bins = butterfly::<_, N, INVERSE, HEIGHT, _>(|i| load(input, i * width + start));
-    from_fn(
+    unrolled(
         #[inline(always)]
         |group| {
             let base = 4 * group;
             // Padding repeats the last live bin and is discarded at the final store.
-            let rows = from_fn(|lane| {
+            let rows = unrolled(|lane| {
                 let i = (base + lane).min(HEIGHT - 1);
                 bins[i].twiddle::<N, INVERSE>(i, start).0
             });
-            T::Simd::transpose4(rows).map(Row)
+            Row::transpose(rows)
         },
     )
 }
@@ -404,7 +386,7 @@ fn compose<
         butterfly::<_, N, INVERSE, WIDTH, _>(|i| columns.get(i))
     };
     const { assert!(WIDTH >= 4 && WIDTH <= 31) }
-    let tiles: [_; TILES] = from_fn(
+    let tiles: [_; TILES] = unrolled(
         #[inline(always)]
         |i| {
             let start = Columns::<T, WIDTH, GROUPS>::start(i);
@@ -412,8 +394,8 @@ fn compose<
                 let row =
                     |a: usize| Row(from_fn(|b| input[(WIDTH * a + HEIGHT * (start + b)) % N]));
                 let bins = butterfly::<_, N, INVERSE, HEIGHT, _>(row);
-                let rows = from_fn(|i| bins[i.min(HEIGHT - 1)].0);
-                [T::Simd::transpose4(rows).map(Row); GROUPS]
+                let rows = unrolled(|i| bins[i.min(HEIGHT - 1)].0);
+                [Row::transpose(rows); GROUPS]
             } else {
                 columns::<_, N, INVERSE, HEIGHT, GROUPS>(input, WIDTH, start)
             }
@@ -426,11 +408,11 @@ fn compose<
             group: 0,
         });
         let groups: [[_; HEIGHT]; WIDTH] =
-            from_fn(|i| from_fn(|lane| bins[(HEIGHT * i + lane) % WIDTH].0[lane]));
+            unrolled(|i| from_fn(|lane| bins[(HEIGHT * i + lane) % WIDTH].0[lane]));
         *output = *groups.as_flattened().first_chunk::<N>().unwrap();
         return;
     }
-    *output = collect::<_, N, HEIGHT, WIDTH, GROUPS>(from_fn(
+    *output = collect::<_, N, HEIGHT, WIDTH, GROUPS>(unrolled(
         #[inline(always)]
         |group| {
             finish(Columns {
@@ -453,11 +435,44 @@ fn collect<
 ) -> [Complex<T>; N] {
     // The transpose kept one independent output bin per lane. Only
     // emit the live lanes, interleaved in natural frequency order.
-    let rows: [[_; HEIGHT]; WIDTH] = from_fn(
+    let rows: [[_; HEIGHT]; WIDTH] = unrolled(
         #[inline(always)]
-        |i| from_fn(|j| groups[j / 4][i].0[j % 4]),
+        |i| unrolled(|j| groups[j / 4][i].0[j % 4]),
     );
     *rows.as_flattened().first_chunk::<N>().unwrap()
+}
+
+// Expose constant twiddle and tile indices to LLVM in optimized builds.
+// Keep debug builds small and evaluate each element exactly once.
+#[inline(always)]
+pub(super) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
+    const { assert!(K > 0 && K <= 31) }
+    if cfg!(any(
+        debug_assertions,
+        feature = "simd-audit-portable-from-fn"
+    )) {
+        return from_fn(f);
+    }
+    let mut out = [f(0); K];
+    macro_rules! fill {
+        ($($i:literal),*) => { $(if K > $i { out[$i] = f($i); })* };
+    }
+    fill!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
+    fill!(20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30);
+    out
+}
+
+#[test]
+fn unrolled_visits_each_index_once_in_order() {
+    let mut next = 0;
+    let values: [usize; 31] = unrolled(|i| {
+        assert_eq!(i, next);
+        next += 1;
+        i
+    });
+    assert_eq!(values, from_fn(|i| i));
+    assert_eq!(next, values.len());
+    assert_eq!(unrolled(|i| i), [0]);
 }
 
 #[test]

@@ -5,6 +5,8 @@ use super::{scalar_twiddle, Complex, FftRoots, FftScalar, SimdBackend};
 use core::array::from_fn;
 
 mod mixed;
+#[cfg(feature = "simd-audit-portable")]
+mod portable;
 
 pub(super) const fn supports(n: usize) -> bool {
     matches!(n, 8 | 16 | 32 | 64 | 128) || mixed::supports(n)
@@ -27,8 +29,29 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 #[derive(Clone, Copy)]
 struct Row<T>([Complex<T>; 4]);
 
+impl<T: FftScalar> Row<T> {
+    #[inline(always)]
+    fn scale(self) -> Self {
+        self.scaled(T::FRAC_1_SQRT_2())
+    }
+
+    #[inline(always)]
+    fn twiddle<const N: usize, const INVERSE: bool>(self, row: usize, start: usize) -> Self
+    where
+        T: FftRoots<N>,
+    {
+        if row == 0 {
+            return self;
+        }
+        let roots: [_; 4] = from_fn(|i| scalar_twiddle::<N, INVERSE, T>(row * (start + i)));
+        self.mul_roots(roots)
+    }
+}
+
+#[cfg(not(feature = "simd-audit-portable"))]
 type Vector<T> = <<T as FftScalar>::Simd as SimdBackend<T>>::Vector;
 
+#[cfg(not(feature = "simd-audit-portable"))]
 impl<T: FftScalar> Row<T> {
     #[inline(always)]
     fn combine<const K: usize>(rows: [Self; K], op: impl Fn([Vector<T>; K]) -> Vector<T>) -> Self {
@@ -64,21 +87,20 @@ impl<T: FftScalar> Row<T> {
     }
 
     #[inline(always)]
-    fn scale(self) -> Self {
-        let s = T::FRAC_1_SQRT_2();
-        Self::combine([self], |[a]| T::Simd::mul(a, T::Simd::splat(s)))
+    fn transpose(rows: [[Complex<T>; 4]; 4]) -> [Self; 4] {
+        T::Simd::transpose4(rows).map(Row)
     }
 
     #[inline(always)]
-    fn twiddle<const N: usize, const INVERSE: bool>(self, row: usize, start: usize) -> Self
-    where
-        T: FftRoots<N>,
-    {
-        if row == 0 {
-            return self;
-        }
-        let roots: [_; 4] = from_fn(|i| scalar_twiddle::<N, INVERSE, T>(row * (start + i)));
-        self.mul_roots(roots)
+    fn scaled(self, factor: T) -> Self {
+        Self::combine([self], |[a]| T::Simd::mul(a, T::Simd::splat(factor)))
+    }
+
+    #[inline(always)]
+    fn mul_add(self, factor: T, acc: Self) -> Self {
+        Self::combine([self, acc], |[x, y]| {
+            T::Simd::mul_add(x, T::Simd::splat(factor), y)
+        })
     }
 
     #[inline(always)]
@@ -174,7 +196,7 @@ fn tile<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     start: usize,
 ) -> [Row<T>; 4] {
     let at = |i: usize| rows[i].twiddle::<N, INVERSE>(base + i, start).0;
-    T::Simd::transpose4([at(0), at(1), at(2), at(3)]).map(Row)
+    Row::transpose([at(0), at(1), at(2), at(3)])
 }
 
 #[inline(always)]
