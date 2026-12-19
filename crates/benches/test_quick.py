@@ -11,6 +11,25 @@ from analyze_families import planner
 
 
 class FocusedBenchmarks(unittest.TestCase):
+    def test_generated_balances_all_launch_orders(self):
+        orders = [[] for _ in range(6)]
+
+        def measure(binary, name, trial):
+            orders[trial].append(name)
+            return []
+
+        with TemporaryDirectory() as tmp:
+            args = ['quick.py', '--generated', '--trials', '6', '--output', str(Path(tmp) / 'results.json')]
+            with patch('sys.argv', args), patch.object(quick, 'build') as build, \
+                    patch.object(quick, 'measure', measure), patch.object(quick, 'report'), \
+                    redirect_stdout(io.StringIO()):
+                quick.main()
+        self.assertEqual([c.args[-1] for c in build.call_args_list],
+                         [[], ['planner-audit-generated'], ['planner-audit-reverse']])
+        self.assertEqual(len(set(map(tuple, orders))), 6)
+        for order in orders:
+            self.assertCountEqual(order, ['default', 'generated', 'reverse'])
+
     def test_rader_inner_pairs_by_trial_and_alternates_order(self):
         launches = []
 

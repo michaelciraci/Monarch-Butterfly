@@ -13,6 +13,7 @@ on:
       - '.github/workflows/quick.yml'
       - 'src/**'
       - 'Cargo.toml'
+      - 'build.rs'
       - 'crates/benches/Cargo.toml'
       - 'crates/benches/Cargo.lock'
       - 'benches/**'
@@ -30,6 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {check: x86-generated, runner: ubuntu-24.04}
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-rader-inner, runner: ubuntu-24.04}
           - {check: x86-sse2-columns, runner: ubuntu-24.04}
@@ -57,7 +59,14 @@ jobs:
             grep -Fx 'target_feature="avx"' target-cfg.txt
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
-          if [[ "$CHECK" == x86-sse2-columns ]]; then
+          if [[ "$CHECK" == x86-generated ]]; then
+            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.GENERATED), sep=",")')
+            export FFT_SIZES
+            for features in planner-audit-generated planner-audit-reverse; do
+              cargo test --release --features "$features" --lib --test accuracy
+            done
+            python3 -B crates/benches/quick.py --generated --sizes "$FFT_SIZES" --trials 6 --output quick.json | tee results.txt
+          elif [[ "$CHECK" == x86-sse2-columns ]]; then
             FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.SSE2_COLUMNS), sep=",")')
             export FFT_SIZES
             for features in simd-audit-sse2 planner-audit-columns \

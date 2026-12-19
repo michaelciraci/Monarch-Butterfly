@@ -40,6 +40,32 @@ to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
+### Generated mixed-radix schedules
+
+Run the same experiment as the x86-generated job on the current CPU.
+
+```sh
+export CARGO_BUILD_JOBS=1
+export FFT_SIZES=24,27,36,48,54,81,108,135,162,32,77,109
+for feature in planner-audit-generated planner-audit-reverse; do
+    cargo test --release --features "$feature" --lib --test accuracy
+done
+python3 -B crates/benches/quick.py --generated --trials 6 --output target/generated.json
+```
+
+The first nine lengths use build-time schedules in [build.rs](../../build.rs).
+The generated variant runs the smaller radix first. Reverse runs the larger
+first. Both use four interleaved complex samples per row, put any short
+input group first, and fold the transpose into the second pass's inputs.
+The square shapes at 36 and 81 have identical factor orders. The last
+three lengths are unchanged controls. Rader inner transforms always use
+the production schedule. The public API and normalization are unchanged.
+
+Each block of six trials uses every launch order once. Ratios below 1 in
+the generated/default and reverse/default columns favor the experiment.
+The combined summary includes controls. Use the per-length rows for
+decisions about individual shapes and compare CPUs separately.
+
 ### SSE2 Rader column experiment
 
 Compare the standalone 112 FFT and its Rader caller at 113 on x86-64.

@@ -22,6 +22,10 @@ pub(super) fn apply<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
+    #[cfg(feature = "planner-audit-generated")]
+    if !RADER_INNER && mixed::generated::<T, N, INVERSE>(input, output) {
+        return;
+    }
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     if (N == 16 && T::try_tiles::<INVERSE, 4, 4>(input, output))
         || (N == 64 && T::try_tiles::<INVERSE, 8, 8>(input, output))

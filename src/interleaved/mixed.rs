@@ -5,6 +5,9 @@ use core::array::from_fn;
 mod coprime;
 mod single;
 
+#[cfg(feature = "planner-audit-generated")]
+include!(concat!(env!("OUT_DIR"), "/schedules.rs"));
+
 // One catalogue for both passes. Stable Rust needs literal array sizes at
 // each call site, so expand it for planning and for kernel selection.
 macro_rules! butterflies {
