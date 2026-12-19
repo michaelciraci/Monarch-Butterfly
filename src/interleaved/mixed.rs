@@ -2,6 +2,8 @@
 use super::{eight, four, scalar_twiddle, sixteen, Complex, FftRoots, FftScalar, Row, SimdBackend};
 use core::array::from_fn;
 
+#[cfg(feature = "planner-audit-composite")]
+pub(crate) mod composite;
 mod coprime;
 mod single;
 
@@ -50,8 +52,7 @@ macro_rules! butterflies {
     all(
         target_arch = "x86_64",
         target_feature = "avx",
-        not(feature = "simd-audit-sse2"),
-        not(feature = "planner-audit-legacy")
+        not(feature = "simd-audit-sse2")
     )
 ))]
 mod short_first;
@@ -273,16 +274,7 @@ fn odd<
         |i| {
             let roots: [_; PAIRS] =
                 unrolled(|j| scalar_twiddle::<N, true, V::Scalar>((j + 1) * (i + 1) * (N / LEN)));
-            let mut even = x0;
-            for j in 0..PAIRS {
-                even = sums[j].mul_add(roots[j].re, even);
-            }
-            let mut odd = diffs[0].scaled(roots[0].im);
-            for j in 1..PAIRS {
-                odd = diffs[j].mul_add(roots[j].im, odd);
-            }
-            let odd = odd.turn::<INVERSE>();
-            [even.add(odd), even.sub(odd)]
+            odd_pair::<_, INVERSE, PAIRS>(x0, &sums, &diffs, &roots)
         },
     );
     unrolled(|k| match k {
@@ -290,6 +282,25 @@ fn odd<
         k if k <= PAIRS => bins[k - 1][0],
         _ => bins[LEN - 1 - k][1],
     })
+}
+
+#[inline(always)]
+fn odd_pair<V: MixedValue, const INVERSE: bool, const PAIRS: usize>(
+    x0: V,
+    sums: &[V; PAIRS],
+    diffs: &[V; PAIRS],
+    roots: &[Complex<V::Scalar>; PAIRS],
+) -> [V; 2] {
+    let mut even = x0;
+    for j in 0..PAIRS {
+        even = sums[j].mul_add(roots[j].re, even);
+    }
+    let mut odd = diffs[0].scaled(roots[0].im);
+    for j in 1..PAIRS {
+        odd = diffs[j].mul_add(roots[j].im, odd);
+    }
+    let odd = odd.turn::<INVERSE>();
+    [even.add(odd), even.sub(odd)]
 }
 
 // Resolve the concrete array type before monomorphization. The closure
@@ -379,11 +390,13 @@ pub(super) fn apply<
             all(
                 target_arch = "x86_64",
                 target_feature = "avx",
-                not(feature = "simd-audit-sse2"),
-                not(feature = "planner-audit-legacy")
+                not(feature = "simd-audit-sse2")
             )
         ))]
-        let default = match (RADER_INNER, short_first::select::<T, N, INVERSE>()) {
+        let default = match (
+            RADER_INNER || (cfg!(feature = "planner-audit-four") && T::Simd::LANES != 4),
+            short_first::select::<T, N, INVERSE>(),
+        ) {
             (false, Some(schedule)) => schedule,
             _ => default,
         };

@@ -1483,6 +1483,16 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     }
 
     fn apply_complex<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+        #[cfg(feature = "planner-audit-composite")]
+        if let Some(run) = const {
+            if matches!(Self::algorithm::<T>(), Algorithm::Composite) {
+                interleaved::composite::kernel::<T, N, INVERSE>()
+            } else {
+                None
+            }
+        } {
+            return run(input, output);
+        }
         match const { Self::algorithm::<T>() } {
             Algorithm::OddButterfly if N > 15 => {
                 PrimeButterfly::<T, N, INVERSE, MAX_FACTORS>::split(Split::from_complex(input))

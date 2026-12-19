@@ -52,39 +52,38 @@ The [117-length experiment](https://github.com/michaelciraci/Monarch-Butterfly/a
 compared this schedule with the previous planner. To reproduce the paired
 analysis, use the scripts and instructions at commit `b85b2c6`.
 
-### Standalone SSE2 schedules and AVX regression checks
+### SSE2 f32 validation and generic composite transforms
 
-On push, **Focused FFT benchmarks** shards 0–6 compare four schedules
-with one shared production SSE2 baseline. Each uses the closest supported
-factor pair. The experiment covers all 117 standalone mixed lengths.
-Each shard also runs 32, 109 and 191 as controls. Rader inner transforms
-keep their production schedule.
+The **Focused FFT benchmarks** workflow runs two independent experiments
+on push. Both compare each candidate with the production planner using
+the same backend, compiler, runner and lengths. Neither candidate is
+enabled in the full production scorecard.
 
-| Variant | First pass | Intermediate layout |
+| Shards | Candidate | Work repeated on each runner |
 |---|---|---|
-| four | Smaller butterfly | Four live columns per full tile |
-| two | Smaller butterfly | Two live columns per full tile |
-| single | Smaller butterfly | One column at a time in the output buffer |
-| reverse | Larger butterfly | Same single-column layout |
+| 0–3 | `planner-audit-four` | Seven identical batches covering 117 standalone mixed lengths on SSE2 |
+| 4–5 | `planner-audit-composite` | Two batches covering 28 generic composite lengths on each of SSE2, AVX and AVX+FMA |
 
-Both single-column variants unroll the final stores. Shape groups use the
-smaller and larger factors as height and width even for reverse. Groups
-overlap. Compare each variant separately against production.
+The four-column candidate changes only standalone SSE2 f32 mixed transforms.
+SSE2 f64 remains a control. The report compares the same 234 f32 cases
+on each runner and counts each case once in the cross-runner summary.
+Check the CPU table before drawing conclusions about processor models.
+GitHub may assign the same model to several runners.
 
-Shards 7–9 each compare current AVX against the pre-promotion planner
-using the same source and harness with FMA disabled. Each runner builds
-171–190 together, then builds just 186 and 187. Compare the two batches
-within each runner and check the CPU models before pooling evidence.
-Runner models may repeat.
+The [composite candidate](../../src/interleaved/mixed/composite.rs)
+uses a small butterfly first and packs independent transforms into SIMD
+lanes for the second pass. For 26 lengths the second pass uses symmetric
+pairs with a prime radix above 31. At 125 and 175 it uses two radix-five
+stages. The comparison keeps the four-column experiment disabled.
 
-Each batch checks accuracy and compiles all binaries before six trials
-with alternating launch order. Time changes use geometric means of
-median paired Monarch ratios. Wins compare each binary to RustFFT auto.
-The report separates controls and flags slowdowns above 5% in every trial.
-The production scorecard runs without the experimental schedule features.
+Every batch includes 32, 109 and 191 as controls. The harness checks
+accuracy and builds both binaries before six trials with alternating
+launch order. Time changes use geometric means of median paired ratios.
+Wins compare each binary with RustFFT auto. Shape groups overlap and
+repeated runs are reported separately. Avoid adding their wins together.
 
-Run a shard on Linux x86-64 with AVX and regenerate the report at the
-measured commit after collecting all ten artifact directories.
+Run a shard on Linux x86-64 with AVX and FMA. Regenerate the report at
+the measured commit after collecting all six shard directories.
 
 ```sh
 CARGO_BUILD_JOBS=1 RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/schedule_sweep.py shards/schedule-shard-0 --shard 0
@@ -93,6 +92,7 @@ python3 -B crates/benches/schedule_sweep.py shards > schedule.md
 
 The `schedule-report` artifact contains `schedule.md` and `schedule-cases.csv`.
 Each `schedule-shard-*` artifact includes raw samples in `paired.json`.
+Use commit `b59676f` for the previous four-way SSE2 and AVX regression study.
 
 ### SSE2 Rader column experiment
 
