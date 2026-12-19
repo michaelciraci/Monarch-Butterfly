@@ -121,12 +121,18 @@ pub(crate) fn transform<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) -> bool {
+    // Hold the factors fixed. The x86 audit uses the widest split tile
+    // that can load a complete input vector, padding short transposed rows.
+    const WIDE: bool = cfg!(all(target_arch = "x86_64", feature = "planner-audit-wide"));
     // After factor selection, pad a three-row NEON f32 fallback only
     // when the two radices share a factor and cannot use coprime permutations.
-    if const { cfg!(target_arch = "aarch64") && H == 3 && W == 4 && C >= W && C.is_multiple_of(H) }
-    {
+    if const {
+        C >= W
+            && H < W
+            && (WIDE || (cfg!(target_arch = "aarch64") && H == 3 && W == 4 && C.is_multiple_of(H)))
+    } {
         passes::<T, B, N, INVERSE, H, C, W, W>(input, output);
-    } else if const { H >= W && C >= W && prefer_split(H, C, W, W < T::Simd::LANES) } {
+    } else if const { H >= W && C >= W && (WIDE || prefer_split(H, C, W, W < T::Simd::LANES)) } {
         passes::<T, B, N, INVERSE, H, C, W, H>(input, output);
     } else {
         return false;
@@ -266,26 +272,27 @@ mod tests {
     }
 
     #[test]
-    fn three_row_padding_requires_shared_radix_on_neon_f32() {
+    fn three_row_tile_eligibility() {
+        let wide = cfg!(all(target_arch = "x86_64", feature = "planner-audit-wide"));
         let mut input = [Complex::new(0.0f32, 0.0); 27];
         input[0].re = 1.0;
         let mut output = [Complex::new(0.0, 0.0); 27];
         let used = f32::try_tiles::<false, 3, 9>(&input, &mut output);
-        assert_eq!(used, cfg!(target_arch = "aarch64"));
+        assert_eq!(used, wide || cfg!(target_arch = "aarch64"));
         if used {
             assert_eq!(output, [input[0]; 27]);
         }
 
         let coprime = [Complex::new(0.0f32, 0.0); 15];
-        assert!(!f32::try_tiles::<false, 3, 5>(
-            &coprime,
-            &mut [coprime[0]; 15]
-        ));
+        assert_eq!(
+            wide,
+            f32::try_tiles::<false, 3, 5>(&coprime, &mut [coprime[0]; 15])
+        );
         let double = [Complex::new(0.0f64, 0.0); 27];
-        assert!(!f64::try_tiles::<false, 3, 9>(
-            &double,
-            &mut [double[0]; 27]
-        ));
+        assert_eq!(
+            wide,
+            f64::try_tiles::<false, 3, 9>(&double, &mut [double[0]; 27])
+        );
     }
 
     #[test]

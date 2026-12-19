@@ -856,7 +856,10 @@ macro_rules! impl_fft_roots {
                     target_feature = "avx",
                     not(feature = "simd-audit-sse2")
                 ))]
-                if H.min(C) < <Self::Simd as SimdBackend<Self>>::LANES {
+                if C < <Self::Simd as SimdBackend<Self>>::LANES
+                    || (!cfg!(feature = "planner-audit-wide")
+                        && H < <Self::Simd as SimdBackend<Self>>::LANES)
+                {
                     return transform::<
                         Self,
                         sse_backend::$narrow,

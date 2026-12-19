@@ -54,29 +54,49 @@ const RADICES: &[usize] = butterflies!(sizes, at);
 // stage, and a partial tile costs as much as a full tile. Break ties by
 // keeping the smaller first pass, reducing the number of live input rows.
 pub(super) const fn radix(n: usize) -> Option<usize> {
-    select(n, 0, None)
+    select(n, 0, None, None)
 }
 
 const fn scheduled_radix(n: usize, lanes: usize) -> Option<usize> {
     let original = radix(n);
     if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
-        select(n, lanes, original)
+        select(n, lanes, original, None)
     } else {
         original
     }
 }
 
+// Keep the production support search intact. For the alternate build,
+// rank all other legal orientations by the four-column model.
+const fn execution_radix(n: usize, lanes: usize) -> Option<usize> {
+    let chosen = scheduled_radix(n, lanes);
+    if cfg!(all(
+        target_arch = "x86_64",
+        feature = "planner-audit-alternate"
+    )) {
+        if let Some(other) = select(n, 0, None, chosen) {
+            return Some(other);
+        }
+    }
+    chosen
+}
+
 // A zero lane count selects the original four-column model used for
 // determining support. A second search ranks eligible native tiles and
 // keeps the original plan if none qualify.
-const fn select(n: usize, lanes: usize, original: Option<usize>) -> Option<usize> {
+const fn select(
+    n: usize,
+    lanes: usize,
+    original: Option<usize>,
+    exclude: Option<usize>,
+) -> Option<usize> {
     let mut best = original;
     let mut cost = usize::MAX;
     let mut i = 0;
     while i < RADICES.len() {
         let h = RADICES[i];
         i += 1;
-        if !n.is_multiple_of(h) {
+        if matches!(exclude, Some(other) if h == other) || !n.is_multiple_of(h) {
             continue;
         }
         let w = n / h;
@@ -346,7 +366,7 @@ pub(super) fn apply<
     macro_rules! select_height {
         ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
             const {
-                let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match scheduled_radix(N, T::Simd::LANES) {
+                let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match execution_radix(N, T::Simd::LANES) {
                     $(Some($h) => plan::<T, N, INVERSE, RADER_INNER, $h, { ($h as usize).div_ceil(4) }>,)+
                     _ => |_, _| unreachable!(),
                 };
@@ -385,7 +405,11 @@ fn plan<
             };
         }
         let try_tiles = butterflies!(select_tiles, at);
-        if try_tiles(input, output) {
+        if !cfg!(all(
+            target_arch = "x86_64",
+            feature = "planner-audit-fallback"
+        )) && try_tiles(input, output)
+        {
             return;
         }
     }
@@ -577,7 +601,7 @@ fn scheduled_factors_preserve_support() {
             <f32 as FftScalar>::Simd::LANES,
             <f64 as FftScalar>::Simd::LANES,
         ] {
-            let chosen = scheduled_radix(n, lanes);
+            let chosen = execution_radix(n, lanes);
             assert_eq!(chosen.is_some(), supports(n));
             if let Some(h) = chosen {
                 assert!(n.is_multiple_of(h) && n / h >= 4);
@@ -615,5 +639,22 @@ fn overlapping_tiles_respect_first_pass_pressure() {
     } else {
         assert_eq!(scheduled_radix(56, double), Some(4));
         assert_eq!(scheduled_radix(84, double), Some(4));
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "planner-audit-alternate"))]
+#[test]
+fn alternate_uses_another_orientation_when_available() {
+    for lanes in [2, 4, 8] {
+        for n in 1..=crate::MAX_LEN {
+            let current = scheduled_radix(n, lanes);
+            let alternative = RADICES.iter().any(|&h| {
+                Some(h) != current
+                    && n.is_multiple_of(h)
+                    && n / h >= 4
+                    && RADICES.contains(&(n / h))
+            });
+            assert_eq!(execution_radix(n, lanes) != current, alternative);
+        }
     }
 }

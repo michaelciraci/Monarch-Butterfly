@@ -40,6 +40,31 @@ to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
+### x86 mixed-radix experiments
+
+The focused workflow runs one job per backend. Each job checks release
+accuracy and runs eight paired trials over the same 20 lengths. To run
+one job locally on an x86-64 host with the corresponding CPU features,
+choose `sse2`, `avx` or `fma`.
+
+```sh
+CARGO_BUILD_JOBS=1 python3 -B crates/benches/quick.py --mixed avx --trials 8
+```
+
+| Build | Change from the default for that backend |
+| --- | --- |
+| default | Production plan |
+| alternate | Exclude the selected first radix and use the best remaining four-column score, including reversed orientations. Keep the original if no other pair fits. |
+| wide | Keep the factors and force split tiles at the widest width that fits an input row. Pad short transposed rows with copies of bin zero. |
+| fallback | Keep the factors and skip split tiles, using the existing single-column or interleaved path. |
+
+Each alternative enables just its matching `planner-audit-*` feature alongside
+the backend override. The four binaries rotate through all launch positions
+before repeating. Ratios compare each build to automatic RustFFT and each
+alternative to the paired default. Some shapes use identical schedules in
+multiple builds and serve as controls. Compare within a job since runner CPUs
+can differ across jobs.
+
 ### SSE2 Rader column experiment
 
 Compare the standalone 112 FFT and its Rader caller at 113 on x86-64.
