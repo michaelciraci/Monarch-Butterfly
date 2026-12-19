@@ -8,7 +8,7 @@ from pathlib import Path
 from runpy import run_path
 from statistics import geometric_mean, median
 
-from scorecard import CASES, PRIMARY, check_schedule, reusable_trials, runner
+from scorecard import CASES, PRIMARY, check_revision_build, reusable_trials, runner
 
 
 IMPLEMENTATIONS = {'candidate': 'simd-audit-sse2', 'avx_backend': 'simd-audit-avx', 'avx_fma': 'simd-audit-fma'}
@@ -96,17 +96,15 @@ def paired_cases(document, revision, baseline):
                                **{f'trial_{i}_ratio': r for i, r in enumerate(ratios, 1)})
 
 
-def collect(directory, revision, baseline, extra_sizes=(), scheduled=False, cost=False):
-    if (scheduled or cost) and revision != baseline:
-        raise ValueError('planner comparison requires the same commit')
-    if not (scheduled or cost) and revision == baseline:
+def collect(directory, revision, baseline, extra_sizes=()):
+    if revision == baseline:
         raise ValueError('expected two different commits')
     rows = {}
     settings = None
     for path in sorted(directory.glob('*/results.json')):
         document = json.loads(path.read_text())
         meta = document['metadata']
-        check_schedule(meta, scheduled, cost)
+        check_revision_build(meta)
         old = meta['regression']
         config = (old['plan_changes'], old['declared_sizes'], meta['trials'], meta['rounds'],
                   meta['budget_ms'], meta['harness_lock_sha256'], meta['rustflags'])
@@ -152,22 +150,12 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def report(directory, revision, baseline, rows, affected, trials, cost=False):
-    if cost:
-        print(f'## SIMD factor costs vs standard scheduler at `{revision[:7]}`\n')
-        print('Current uses the cost planner. Previous uses the standard scheduler.\n')
-    elif revision == baseline:
-        print(f'## Scheduled vs interleaved Monarch at `{revision[:7]}`\n')
-        print('Current is scheduled. Previous uses interleaved kernels.\n')
-    else:
-        print(f'## Monarch reusable buffers — `{revision[:7]}` vs `{baseline[:7]}`\n')
+def report(directory, revision, baseline, rows, affected, trials):
+    print(f'## Monarch reusable buffers — `{revision[:7]}` vs `{baseline[:7]}`\n')
     print('Negative time changes are faster. Each case uses the median of paired trial ratios. '
           'Each backend uses the geometric mean across cases.\n')
-    if revision == baseline:
-        print('Only lengths supplied in `affected_sizes` are marked as targeted.\n')
-    else:
-        print('Targeted lengths include inferred planner changes and declared kernel changes. '
-              'Other lengths can still share code with them.\n')
+    print('Targeted lengths include inferred planner changes and declared kernel changes. '
+          'Other lengths can still share code with them.\n')
     print(f'Targeted lengths ({len(affected)}) — ' + (', '.join(map(str, sorted(affected))) or 'none identified') + '\n')
     print('| Backend | All cases | Other lengths | >5% slower | >10% slower | Every trial >5% | Every trial >10% |')
     print('|---|---:|---:|---:|---:|---:|---:|')
@@ -204,14 +192,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
     parser.add_argument('--revision', required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--scheduled', action='store_true')
-    mode.add_argument('--cost', action='store_true')
     parser.add_argument('--baseline', required=True)
     parser.add_argument('--affected-sizes', help='additional targeted lengths or ranges, e.g. 27,54,80-82')
     parser.add_argument('--output', type=Path, default=Path('.'))
     args = parser.parse_args()
     extra = sizes_from_spec(args.affected_sizes) if args.affected_sizes else []
-    results = collect(args.directory, args.revision, args.baseline, extra, scheduled=args.scheduled, cost=args.cost)
+    results = collect(args.directory, args.revision, args.baseline, extra)
     args.output.mkdir(parents=True, exist_ok=True)
-    report(args.output, args.revision, args.baseline, *results, cost=args.cost)
+    report(args.output, args.revision, args.baseline, *results)

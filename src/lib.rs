@@ -850,11 +850,11 @@ macro_rules! impl_fft_roots {
                 output: &mut [Complex<Self>; N],
             ) -> bool {
                 use interleaved::native::tiled::transform;
-                // Keep the forced full-width build as a control for short rows.
+                // Use 128-bit tiles when a full AVX tile cannot fit.
                 #[cfg(all(
                     target_arch = "x86_64",
                     target_feature = "avx",
-                    not(any(feature = "simd-audit-sse2", feature = "simd-audit-tiles"))
+                    not(feature = "simd-audit-sse2")
                 ))]
                 if H.min(C) < <Self::Simd as SimdBackend<Self>>::LANES {
                     return transform::<
@@ -1380,16 +1380,13 @@ const RADER_PLANS: RaderPlans = {
 };
 
 const fn prefer_interleaved_rader(n: usize, lanes: usize) -> bool {
-    if !matches!(lanes, 2 | 4 | 8)
-        || cfg!(feature = "planner-audit-prime-control")
-        || RADER_PLANS.slot[n] == usize::MAX
-    {
+    if !matches!(lanes, 2 | 4 | 8) || RADER_PLANS.slot[n] == usize::MAX {
         return false;
     }
     // The direct odd kernel pairs symmetric
     // samples. Rader pays for two FFTs and a pointwise product.
     let m = n - 1;
-    cfg!(feature = "planner-audit-rader") || m / 2 > 2 * radix_sum(factorize(m)) + 1
+    m / 2 > 2 * radix_sum(factorize(m)) + 1
 }
 
 // The generic inner FFT handles small-radix factors up to 11.
@@ -4287,24 +4284,15 @@ mod rader_planner_tests {
             }
             assert!(!super::prefer_interleaved_rader(n, 1));
             for lanes in [2, 4, 8] {
-                let chosen = super::prefer_interleaved_rader(n, lanes);
-                if !eligible || cfg!(feature = "planner-audit-prime-control") {
-                    assert!(!chosen);
-                } else if cfg!(feature = "planner-audit-rader") {
-                    assert!(chosen);
+                if !eligible {
+                    assert!(!super::prefer_interleaved_rader(n, lanes));
                 }
             }
         }
         for n in [61, 73, 109, 137, 181, 199] {
-            assert_eq!(
-                super::prefer_interleaved_rader(n, 4),
-                !cfg!(feature = "planner-audit-prime-control")
-            );
+            assert!(super::prefer_interleaved_rader(n, 4));
         }
-        assert_eq!(
-            super::prefer_interleaved_rader(17, 4),
-            cfg!(feature = "planner-audit-rader") && !cfg!(feature = "planner-audit-prime-control")
-        );
+        assert!(!super::prefer_interleaved_rader(17, 4));
     }
 
     #[test]

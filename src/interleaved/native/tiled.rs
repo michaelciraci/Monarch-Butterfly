@@ -121,14 +121,7 @@ pub(crate) fn transform<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) -> bool {
-    if const {
-        cfg!(all(
-            feature = "simd-audit-interleaved",
-            not(feature = "simd-audit-scheduled")
-        )) || H < W
-            || C < W
-            || (!cfg!(feature = "simd-audit-tiles") && !prefer_split(H, C, W, W < T::Simd::LANES))
-    } {
+    if const { H < W || C < W || !prefer_split(H, C, W, W < T::Simd::LANES) } {
         return false;
     }
     assert_eq!(B::LANES, W);
@@ -248,15 +241,8 @@ mod tests {
         input[0].re = 1.0;
         let mut output = [Complex::new(0.0, 0.0); 35];
         let used = f32::try_tiles::<false, 5, 7>(&input, &mut output);
-        let forced_wide = cfg!(feature = "simd-audit-tiles") && <f32 as FftScalar>::Simd::LANES > 5;
-        let interleaved = cfg!(all(
-            feature = "simd-audit-interleaved",
-            not(feature = "simd-audit-scheduled")
-        ));
-        assert_eq!(used, !forced_wide && !interleaved);
-        if used {
-            assert_eq!(output, [input[0]; 35]);
-        }
+        assert!(used);
+        assert_eq!(output, [input[0]; 35]);
     }
 
     #[test]

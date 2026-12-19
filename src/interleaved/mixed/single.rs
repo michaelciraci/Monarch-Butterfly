@@ -7,7 +7,7 @@ use super::{butterfly, radix, Complex, FftRoots, Row};
 // complex value. Estimate pressure from the two pass dimensions, keeping
 // short first passes tiled so they can use the packed transpose.
 pub(super) const fn preferred(n: usize, lanes: usize) -> bool {
-    if lanes != 2 || cfg!(feature = "planner-audit-four") {
+    if lanes != 2 {
         return false;
     }
     let Some(height) = radix(n) else { return false };
@@ -15,7 +15,7 @@ pub(super) const fn preferred(n: usize, lanes: usize) -> bool {
     if height <= 4 {
         return false;
     }
-    cfg!(feature = "planner-audit-columns") || height > 8 || width > 16
+    height > 8 || width > 16
 }
 
 #[inline(always)]
@@ -67,13 +67,10 @@ fn column_schedule_tracks_vector_width() {
         assert!(!preferred(n, 4) && !preferred(n, 8));
         if preferred(n, 2) {
             let h = radix(n).unwrap();
-            assert!(h > 4 && !cfg!(feature = "planner-audit-four"));
+            assert!(h > 4);
         }
     }
     assert!(!preferred(4 * 17, 2));
-    assert_eq!(preferred(10 * 17, 2), !cfg!(feature = "planner-audit-four"));
-    assert_eq!(
-        preferred(7 * 11, 2),
-        cfg!(feature = "planner-audit-columns") && !cfg!(feature = "planner-audit-four")
-    );
+    assert!(preferred(10 * 17, 2));
+    assert!(!preferred(7 * 11, 2));
 }

@@ -59,14 +59,7 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
 
 const fn scheduled_radix(n: usize, lanes: usize) -> Option<usize> {
     let original = radix(n);
-    if cfg!(all(
-        not(feature = "planner-audit-standard"),
-        any(target_arch = "aarch64", target_arch = "x86_64"),
-        not(any(
-            feature = "simd-audit-interleaved",
-            feature = "simd-audit-tiles"
-        ))
-    )) {
+    if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
         select(n, lanes, original)
     } else {
         original
@@ -390,14 +383,6 @@ fn plan<
             return;
         }
     }
-    #[cfg(feature = "simd-audit-portable-loop")]
-    if HEIGHT * HEIGHT == N {
-        // As in single::apply, each lane is independent. Only keep lane zero.
-        return super::portable::square::<_, N, INVERSE, HEIGHT>(input, output, |x| {
-            let bins = butterfly::<_, N, INVERSE, HEIGHT, _>(|i| Row([x[i]; 4]));
-            unrolled(|i| bins[i].0[0])
-        });
-    }
     macro_rules! select_width {
         ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
             const {
@@ -442,7 +427,7 @@ const fn use_coprime(height: usize, width: usize, lanes: usize) -> bool {
     // twiddle products with permutations. Input n = WIDTH*a + HEIGHT*b mod N.
     // With the AVX backend and AVX-512 enabled, LLVM turns the strided
     // input permutation into expensive masked loads. Keep contiguous
-    // columns on that target. The layout audit measures both schedules.
+    // columns on that target.
     let masked_loads = cfg!(all(
         not(feature = "simd-audit-sse2"),
         target_feature = "avx512f"
@@ -454,10 +439,7 @@ const fn use_coprime(height: usize, width: usize, lanes: usize) -> bool {
         3 => !masked_loads,
         _ => false,
     };
-    matches!(height, 2 | 3)
-        && !width.is_multiple_of(height)
-        && !cfg!(feature = "planner-audit-twiddled")
-        && (prefer_permutation || cfg!(feature = "planner-audit-coprime"))
+    prefer_permutation && !width.is_multiple_of(height)
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -538,10 +520,7 @@ fn collect<
 #[inline(always)]
 pub(super) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
     const { assert!(K > 0 && K <= 31) }
-    if cfg!(any(
-        debug_assertions,
-        feature = "simd-audit-portable-from-fn"
-    )) {
+    if cfg!(debug_assertions) {
         return from_fn(f);
     }
     let mut out = [f(0); K];
@@ -594,23 +573,11 @@ fn scheduled_factors_preserve_support() {
                 assert!(n.is_multiple_of(h) && n / h >= 4);
                 assert!(RADICES.contains(&h) && RADICES.contains(&(n / h)));
             }
-            if cfg!(feature = "planner-audit-standard")
-                || cfg!(any(
-                    feature = "simd-audit-interleaved",
-                    feature = "simd-audit-tiles"
-                ))
-            {
-                assert_eq!(chosen, radix(n));
-            }
         }
     }
 }
 
-#[cfg(all(
-    not(feature = "planner-audit-standard"),
-    any(target_arch = "aarch64", target_arch = "x86_64"),
-    not(any(feature = "simd-audit-interleaved", feature = "simd-audit-tiles"))
-))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn native_factors_avoid_excess_overlap() {
     let lanes = <f32 as FftScalar>::Simd::LANES;
@@ -624,11 +591,7 @@ fn native_factors_avoid_excess_overlap() {
     assert_eq!(scheduled_radix(27, lanes), radix(27));
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    not(feature = "planner-audit-standard"),
-    not(any(feature = "simd-audit-interleaved", feature = "simd-audit-tiles"))
-))]
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn overlapping_tiles_respect_first_pass_pressure() {
     let single = <f32 as FftScalar>::Simd::LANES;

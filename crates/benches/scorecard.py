@@ -68,28 +68,17 @@ def runner(meta):
     return platform
 
 
-def check_schedule(meta, scheduled, cost=False):
-    expected = 'simd-audit-scheduled' if scheduled else None
-    if cost:
-        # Archived sweeps enabled the cost search on the candidate.
-        if meta.get('candidate_feature') == 'planner-audit-cost' and meta.get('control_feature', '') is None:
-            return
-        if meta.get('control_feature') != 'planner-audit-standard':
-            raise ValueError('expected the standard scheduler as the cost control')
-        if 'candidate_feature' not in meta:
-            raise ValueError('missing candidate feature for this scorecard')
-    elif not scheduled and meta.get('control_feature') is not None:
-        raise ValueError('unexpected control feature for this scorecard')
-    if meta.get('candidate_feature') != expected:
-        raise ValueError('unexpected candidate feature for this scorecard')
+def check_revision_build(meta):
+    if 'candidate_feature' in meta or 'control_feature' in meta:
+        raise ValueError('expected revision benchmarks without planner overrides')
 
 
-def collect(directory, revision, scheduled=False, cost=False):
+def collect(directory, revision):
     scores = {}
     for path in sorted(directory.glob('*/results.json')):
         document = json.loads(path.read_text())
         meta = document['metadata']
-        check_schedule(meta, scheduled, cost)
+        check_revision_build(meta)
         if meta['revision'] != revision or meta['dirty_checkout']:
             raise ValueError(f'{path}: expected a clean build of {revision}')
         platform = runner(meta)
@@ -115,11 +104,8 @@ def collect(directory, revision, scheduled=False, cost=False):
     return scores
 
 
-def report(scores, revision, output, scheduled=False, cost=False):
-    planner = 'scheduled Monarch' if scheduled else 'Monarch'
-    if cost:
-        planner = 'Monarch with SIMD factor costs'
-    print(f'## Reusable buffers — {planner} vs RustFFT at `{revision[:7]}`\n')
+def report(scores, revision, output):
+    print(f'## Reusable buffers — Monarch vs RustFFT at `{revision[:7]}`\n')
     print('| Backend | Monarch wins | RustFFT wins | Ties | Monarch win rate |')
     print('|---|---:|---:|---:|---:|')
     with output.open('w', newline='') as file:
@@ -142,14 +128,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path, help='downloaded artifacts with one directory per shard')
     parser.add_argument('--revision', required=True, help='full commit SHA expected in every shard')
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--scheduled', action='store_true')
-    mode.add_argument('--cost', action='store_true')
     parser.add_argument('--csv', type=Path, required=True)
     parser.add_argument('--cases-csv', type=Path, help='also save per-case median time ratios')
     args = parser.parse_args()
-    scores = collect(args.directory, args.revision, args.scheduled, args.cost)
-    report(scores, args.revision, args.csv, args.scheduled, args.cost)
+    scores = collect(args.directory, args.revision)
+    report(scores, args.revision, args.csv)
     if args.cases_csv:
         with args.cases_csv.open('w', newline='') as file:
             writer = csv.writer(file)

@@ -6,12 +6,9 @@ use super::{
 };
 use super::{Complex, FftScalar};
 
-#[cfg(feature = "simd-audit-native-split")]
-pub(super) mod overlap;
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) mod tiled;
 
-struct Pack<T: FftScalar, B: SimdBackend<T> = <T as FftScalar>::Simd> {
+struct Pack<T: FftScalar, B: SimdBackend<T>> {
     re: B::Vector,
     im: B::Vector,
 }

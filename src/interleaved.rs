@@ -5,14 +5,8 @@ use super::{scalar_twiddle, Complex, FftRoots, FftScalar, SimdBackend};
 use core::array::from_fn;
 
 mod mixed;
-#[cfg(any(
-    feature = "simd-audit-native-split",
-    target_arch = "aarch64",
-    target_arch = "x86_64"
-))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) mod native;
-#[cfg(feature = "simd-audit-portable")]
-mod portable;
 
 pub(super) const fn supports(n: usize) -> bool {
     matches!(n, 8 | 16 | 32 | 64 | 128) || mixed::supports(n)
@@ -30,11 +24,6 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         return;
     }
     *output = match N {
-        #[cfg(feature = "simd-audit-portable-loop")]
-        16 => return portable::square::<_, N, INVERSE, 4>(input, output, four::<_, INVERSE>),
-        #[cfg(feature = "simd-audit-portable-loop")]
-        64 => return portable::square::<_, N, INVERSE, 8>(input, output, eight::<_, INVERSE>),
-        #[cfg(not(feature = "simd-audit-portable-loop"))]
         16 | 64 => square::<_, N, INVERSE>(input),
         32 | 128 => rectangle::<_, N, INVERSE>(input),
         8 => two_by_four::<_, N, INVERSE>(input),
@@ -42,6 +31,8 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         _ => unreachable!("unsupported interleaved length"),
     };
 }
+
+type Vector<T> = <<T as FftScalar>::Simd as SimdBackend<T>>::Vector;
 
 #[derive(Clone, Copy)]
 struct Row<T>([Complex<T>; 4]);
@@ -63,13 +54,6 @@ impl<T: FftScalar> Row<T> {
         let roots: [_; 4] = from_fn(|i| scalar_twiddle::<N, INVERSE, T>(row * (start + i)));
         self.mul_roots(roots)
     }
-}
-
-#[cfg(not(feature = "simd-audit-portable"))]
-type Vector<T> = <<T as FftScalar>::Simd as SimdBackend<T>>::Vector;
-
-#[cfg(not(feature = "simd-audit-portable"))]
-impl<T: FftScalar> Row<T> {
     #[inline(always)]
     fn combine<const K: usize>(rows: [Self; K], op: impl Fn([Vector<T>; K]) -> Vector<T>) -> Self {
         let mut out = rows[0];
@@ -259,7 +243,6 @@ fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     ]
 }
 
-#[cfg(not(feature = "simd-audit-portable-loop"))]
 #[inline(always)]
 fn square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],

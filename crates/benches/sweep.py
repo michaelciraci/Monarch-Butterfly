@@ -43,8 +43,8 @@ def build(harness, target, output, sizes, features):
     shutil.copy2(target / 'release/fft', output)
 
 
-def measure(binary, name, trial, reference="auto"):
-    text = command([str(binary)], env=dict(os.environ, FFT_TRIAL=str(trial), FFT_REFERENCE=reference))
+def measure(binary, name, trial):
+    text = command([str(binary)], env=dict(os.environ, FFT_TRIAL=str(trial), FFT_REFERENCE="auto"))
     for n, precision, direction, monarch, rustfft in csv.reader(text.splitlines()):
         yield dict(size=int(n), precision=precision, direction=direction, trial=trial + 1,
                    implementation=name, monarch_ns=float(monarch), rustfft_ns=float(rustfft))
@@ -59,17 +59,17 @@ def run_group(work, builds, sizes, trials, current, control):
         if trial % 2:
             order.reverse()
         for binary in order:
-            name = binary.removeprefix('previous_').removeprefix('twiddled_')
+            name = binary.removeprefix('previous_')
             records = current if name == binary else control
             records.extend(measure(work / binary, name, trial))
 
 
-def focused_comparison(document, control_key='previous_reusable'):
+def focused_comparison(document):
     """Compare consecutive launches and track drift in the RustFFT reference."""
     meta = document['metadata']
     variants, trials = meta['variants'], meta['trials']
     current = reusable_trials(document['reusable'], variants, trials)
-    previous = reusable_trials(document[control_key], variants, trials)
+    previous = reusable_trials(document['previous_reusable'], variants, trials)
     grouped = {}
     for key, (before, old_reference) in previous.items():
         now, reference = current[key]
@@ -80,11 +80,7 @@ def focused_comparison(document, control_key='previous_reusable'):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--baseline', type=Path, help='previous checkout for the full scorecard')
-    mode.add_argument('--cost', action='store_true', help='compare SIMD factor costs with the standard scheduler')
-    mode.add_argument('--scheduled', action='store_true', help='compare scheduled and interleaved on this revision')
-    mode.add_argument('--twiddled', action='store_true', help='compare two- and three-row layouts')
+    parser.add_argument('--baseline', type=Path, required=True, help='previous checkout for the full scorecard')
     parser.add_argument('--sizes', required=True)
     parser.add_argument('--trials', type=int, default=3)
     parser.add_argument('--output', type=Path, required=True, help='artifact directory')
@@ -111,40 +107,23 @@ def main():
             meta['cpu_brand'] = command(['sysctl', '-n', 'machdep.cpu.brand_string'], stderr=subprocess.DEVNULL)
         except (OSError, subprocess.CalledProcessError):
             meta['cpu_brand'] = 'unavailable'
-    if args.baseline:
-        meta['regression'] = comparison_metadata(ROOT, args.baseline.resolve())
-    elif args.scheduled or args.cost:
-        meta['regression'] = dict(revision=meta['revision'], dirty_checkout=meta['dirty_checkout'],
-                                  plan_changes=[], declared_sizes=[])
-        meta['candidate_feature'] = None if args.cost else 'simd-audit-scheduled'
-        meta['control_feature'] = 'planner-audit-standard' if args.cost else 'simd-audit-interleaved'
-    else:
-        meta['candidate_feature'] = 'planner-audit-coprime'
-        meta['control_feature'] = 'planner-audit-twiddled'
+    meta['regression'] = comparison_metadata(ROOT, args.baseline.resolve())
 
     args.output.mkdir(parents=True, exist_ok=True)
     current, control = [], []
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         new = prepare(ROOT, work / 'current')
-        if args.baseline:
-            old = prepare(args.baseline.resolve(), work / 'baseline')
+        old = prepare(args.baseline.resolve(), work / 'baseline')
         builds = {}
         for name, feature in variants.items():
             features = [feature] if feature else []
-            if not args.baseline:
-                candidate_feature = meta['candidate_feature']
-                builds[name] = new, features + ([candidate_feature] if candidate_feature else [])
-                prefix = 'twiddled_' if args.twiddled else 'previous_'
-                control_feature = meta['control_feature']
-                builds[prefix + name] = new, features + ([control_feature] if control_feature else [])
-            else:
-                builds[name] = new, features
-                # Before automatic AVX selection, SSE2 was the x86 default.
-                baseline_features = features
-                if feature == 'simd-audit-sse2' and feature not in (args.baseline / 'Cargo.toml').read_text():
-                    baseline_features = []
-                builds['previous_' + name] = old, baseline_features
+            builds[name] = new, features
+            # Before automatic AVX selection, SSE2 was the x86 default.
+            baseline_features = features
+            if feature == 'simd-audit-sse2' and feature not in (args.baseline / 'Cargo.toml').read_text():
+                baseline_features = []
+            builds['previous_' + name] = old, baseline_features
         # Limit peak compiler memory and use identical batches for each pair.
         batch_size = 10 if sys.platform == 'darwin' else 20
         meta['batch_size'] = batch_size
@@ -152,24 +131,11 @@ def main():
             batch = sizes[start:start + batch_size]
             print(f'Building lengths {batch}', file=sys.stderr, flush=True)
             run_group(work, builds, batch, args.trials, current, control)
-            if args.twiddled:
-                binaries = args.output / 'bin'
-                if len(sizes) > batch_size:
-                    binaries /= f'{batch[0]}-{batch[-1]}'
-                binaries.mkdir(parents=True, exist_ok=True)
-                for name in builds:
-                    shutil.copy2(work / name, binaries / name)
 
-    key = 'twiddled_reusable' if args.twiddled else 'previous_reusable'
-    document = {'metadata': meta, 'reusable': current, key: control}
-    rows = list(focused_comparison(document, key))
+    document = {'metadata': meta, 'reusable': current, 'previous_reusable': control}
+    rows = list(focused_comparison(document))
     (args.output / 'results.json').write_text(json.dumps(document, indent=2) + '\n')
-    label = 'coprime/twiddled' if args.twiddled else 'current/previous'
-    if args.scheduled:
-        label = 'scheduled/interleaved'
-    elif args.cost:
-        label = 'cost/standard'
-    print(f'backend size precision direction {label} RustFFT_drift Monarch/RustFFT trials>5%slower')
+    print('backend size precision direction current/previous RustFFT_drift Monarch/RustFFT trials>5%slower')
     for (name, n, precision, direction), ratios, slower in rows:
         print(f'{name} {n:4d} {precision:9s} {direction:9s}', *(f'{x:15.3f}' for x in ratios),
               f'{slower}/{args.trials}')

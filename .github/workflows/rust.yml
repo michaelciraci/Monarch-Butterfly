@@ -36,7 +36,7 @@ jobs:
       - name: Check AVX and FMA operations
         run: |
           RUSTFLAGS="-C target-cpu=x86-64" cargo test --lib
-          cargo test --features simd-audit-sse2,planner-audit-columns --lib
+          cargo test --features simd-audit-sse2 --lib
           cargo test --features simd-audit-avx --lib
           cargo test --features simd-audit-fma --lib --test miri_safety
 

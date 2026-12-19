@@ -30,26 +30,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {check: x86-cost, runner: ubuntu-24.04}
-          - {check: x86-sse2-cost, runner: ubuntu-24.04}
-          - {check: arm-cost, runner: ubuntu-24.04-arm}
           - {check: x86-auto, runner: ubuntu-24.04}
-          - {check: x86-portable, runner: ubuntu-24.04}
-          - {check: arm-portable, runner: ubuntu-24.04-arm}
-          - {check: x86-square-layouts, runner: ubuntu-24.04}
-          - {check: arm-square-layouts, runner: ubuntu-24.04-arm}
-          - {check: x86-split-blocks, runner: ubuntu-24.04}
-          - {check: arm-split-blocks, runner: ubuntu-24.04-arm}
-          - {check: x86-split-arithmetic, runner: ubuntu-24.04}
-          - {check: arm-split-arithmetic, runner: ubuntu-24.04-arm}
-          - {check: x86-native-split, runner: ubuntu-24.04}
-          - {check: arm-native-split, runner: ubuntu-24.04-arm}
           - {check: x86-rader-inner, runner: ubuntu-24.04}
           - {check: arm-rader-inner, runner: ubuntu-24.04-arm}
-          - {check: x86-rader, runner: ubuntu-24.04}
-          - {check: x86-columns, runner: ubuntu-24.04}
-          - {check: arm-rader, runner: ubuntu-24.04-arm}
-          - {check: arm-columns, runner: ubuntu-24.04-arm}
           - {check: arm-auto, runner: ubuntu-24.04-arm}
     env:
       RUSTFLAGS: '-C target-cpu=native'
@@ -74,48 +57,12 @@ jobs:
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
           args=()
-          if [[ "$CHECK" == *-portable ]]; then args+=(--portable); fi
-          if [[ "$CHECK" == *-square-layouts ]]; then args+=(--square-layouts); fi
-          if [[ "$CHECK" == *-split-blocks ]]; then args+=(--split-blocks); fi
-          if [[ "$CHECK" == *-split-arithmetic ]]; then args+=(--split-arithmetic); fi
-          if [[ "$CHECK" == *-cost ]]; then
-            backend=native
-            features=
-            if [[ "$CHECK" == x86-sse2-cost ]]; then
-              backend=sse2
-              features=simd-audit-sse2
-            fi
-            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B - "$backend" <<'PYTHON'
-          import os, platform, quick, sys
-          spec = os.environ.get("SIZES") or quick.cost_sizes(platform.machine(), sys.argv[1])
-          print(*quick.sizes_from_spec(spec), sep=",")
-          PYTHON
-            )
-            export FFT_SIZES
-            cargo test --release --features "$features" --lib --test accuracy
-            cargo test --release --features "${features:+$features,}planner-audit-standard" --lib --test accuracy
-            args+=(--cost "$backend")
-          fi
-          if [[ "$CHECK" == *-native-split ]]; then
-            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import quick; print(quick.NATIVE)')
-            export FFT_SIZES
-            cargo test --release --lib --test accuracy
-            if [[ "$CHECK" == x86-* ]]; then
-              RUSTFLAGS="-C target-cpu=x86-64" cargo test --release --lib --test accuracy
-              RUSTFLAGS="-C target-cpu=x86-64" cargo test --release --features simd-audit-tiles --lib --test accuracy
-            fi
-            cargo test --release --features simd-audit-tiles --lib --test accuracy
-            args+=(--native-split)
-          fi
-          if [[ "$CHECK" == *-columns ]]; then args+=(--columns); fi
           if [[ "$CHECK" == *-rader-inner ]]; then
             FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.RADER_INNER), sep=",")')
             export FFT_SIZES
             cargo test --release --features planner-audit-outline --lib --test accuracy
-            cargo test --release --features planner-audit-outline,simd-audit-interleaved --lib --test accuracy
             args+=(--rader-inner)
           fi
-          if [[ "$CHECK" == *-rader ]]; then args+=(--rader); fi
           if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
           python3 -B crates/benches/quick.py "${args[@]}" --output quick.json | tee results.txt
           {

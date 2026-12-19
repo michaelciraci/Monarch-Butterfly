@@ -51,78 +51,42 @@ class RegressionReport(unittest.TestCase):
                 self.assertEqual(list(map(len, batches)), lengths)
                 self.assertEqual([n for batch in batches for n in batch], list(range(1, 24)))
 
-    def test_layout_preserves_binaries_from_each_batch(self):
-        def build_batch(work, builds, sizes, *args):
-            for binary in builds:
-                (work / binary).write_text(str(sizes))
-
-        with TemporaryDirectory() as tmp:
-            args = ['sweep.py', '--sizes', '1-22', '--twiddled', '--output', tmp]
-            with patch('sys.argv', args), patch('sys.platform', 'linux'), patch.multiple(
-                    sweep, prepare=lambda src, dst: src, run_group=build_batch,
-                    command=lambda *a, **kw: '', focused_comparison=lambda *a: []), redirect_stdout(io.StringIO()):
-                sweep.main()
-            for binary in ('candidate', 'twiddled_candidate'):
-                for batch in (list(range(1, 21)), [21, 22]):
-                    path = Path(tmp) / 'bin' / f'{batch[0]}-{batch[-1]}' / binary
-                    self.assertEqual(path.read_text(), str(batch))
-
     def test_paired_builds(self):
-        for mode in ('baseline', 'twiddled', 'scheduled', 'cost'):
-            layout = mode == 'twiddled'
-            with self.subTest(mode=mode), TemporaryDirectory() as tmp:
-                builds, order = {}, []
+        with TemporaryDirectory() as tmp:
+            builds, order = {}, []
 
-                def build(harness, target, output, sizes, features):
-                    builds[output.name] = harness, features
-                    output.touch()
+            def build(harness, target, output, sizes, features):
+                builds[output.name] = harness, features
 
-                def measure(binary, name, trial):
-                    order.append((trial, binary.name))
-                    for n in [21, 27]:
-                        for p in ('f32', 'f64'):
-                            for d in ('forward', 'inverse'):
-                                yield dict(size=n, precision=p, direction=d, trial=trial + 1,
-                                           implementation=name, monarch_ns=15, rustfft_ns=10)
+            def measure(binary, name, trial):
+                order.append((trial, binary.name))
+                for n in [21, 27]:
+                    for p in ('f32', 'f64'):
+                        for d in ('forward', 'inverse'):
+                            yield dict(size=n, precision=p, direction=d, trial=trial + 1,
+                                       implementation=name, monarch_ns=15, rustfft_ns=10)
 
-                path = Path(tmp)
-                (path / 'old').mkdir()
-                (path / 'old/Cargo.toml').write_text('simd-audit-sse2 = []')
-                args = ['sweep.py', '--sizes', '21,27', '--trials', '2', '--output', tmp]
-                args.append('--' + mode)
-                if mode == 'baseline':
-                    args.append(str(path / 'old'))
-                with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
-                        patch.multiple(sweep, prepare=lambda src, dst: src, build=build, measure=measure,
-                                       comparison_metadata=lambda *a: {}, command=lambda *a, **kw: ''), \
-                        redirect_stdout(io.StringIO()):
-                    sweep.main()
-                doc = json.loads((path / 'results.json').read_text())
-                self.assertEqual(len(builds), 6)
-                for name in ('candidate', 'avx_backend', 'avx_fma'):
-                    control = ('twiddled_' if layout else 'previous_') + name
-                    source, features = builds[name]
-                    self.assertEqual(source, sweep.ROOT)
-                    if layout:
-                        self.assertEqual(features[-1], 'planner-audit-coprime')
-                        self.assertEqual(builds[control], (source, features[:-1] + ['planner-audit-twiddled']))
-                        self.assertTrue((path / 'bin' / control).exists())
-                    elif mode == 'cost':
-                        backend = [regressions.IMPLEMENTATIONS[name]]
-                        self.assertEqual(features, backend)
-                        self.assertEqual(builds[control], (source, backend + ['planner-audit-standard']))
-                        scorecard.check_schedule(doc['metadata'], False, cost=True)
-                    elif mode == 'scheduled':
-                        backend = [regressions.IMPLEMENTATIONS[name]]
-                        self.assertEqual(features, backend + ['simd-audit-scheduled'])
-                        self.assertEqual(builds[control], (source, backend + ['simd-audit-interleaved']))
-                        scorecard.check_schedule(doc['metadata'], True)
-                    else:
-                        self.assertEqual(builds[control], ((path / 'old').resolve(), features))
-                    self.assertEqual(order.index((0, control)), order.index((0, name)) + 1)
-                    self.assertEqual(order.index((1, name)), order.index((1, control)) + 1)
-                key = 'twiddled_reusable' if layout else 'previous_reusable'
-                self.assertEqual(len(list(sweep.focused_comparison(doc, key))), 24)
+            path = Path(tmp)
+            (path / 'old').mkdir()
+            (path / 'old/Cargo.toml').write_text('simd-audit-sse2 = []')
+            args = ['sweep.py', '--sizes', '21,27', '--trials', '2', '--output', tmp,
+                    '--baseline', str(path / 'old')]
+            with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                    patch.multiple(sweep, prepare=lambda src, dst: src, build=build, measure=measure,
+                                   comparison_metadata=lambda *a: {}, command=lambda *a, **kw: ''), \
+                    redirect_stdout(io.StringIO()):
+                sweep.main()
+            doc = json.loads((path / 'results.json').read_text())
+            self.assertEqual(len(builds), 6)
+            for name in ('candidate', 'avx_backend', 'avx_fma'):
+                control = 'previous_' + name
+                source, features = builds[name]
+                self.assertEqual(source, sweep.ROOT)
+                self.assertEqual(features, [regressions.IMPLEMENTATIONS[name]])
+                self.assertEqual(builds[control], ((path / 'old').resolve(), features))
+                self.assertEqual(order.index((0, control)), order.index((0, name)) + 1)
+                self.assertEqual(order.index((1, name)), order.index((1, control)) + 1)
+            self.assertEqual(len(list(sweep.focused_comparison(doc))), 24)
 
     def test_focused_comparison_pairs_both_libraries_by_trial(self):
         doc = shard()
@@ -211,65 +175,19 @@ class RegressionReport(unittest.TestCase):
         del doc['metadata']['automatic_x86']
         self.assertEqual(len(list(regressions.paired_cases(doc, 'new', 'old'))), 24)
 
-    def test_cost_metadata_requires_an_explicit_pair(self):
-        scorecard.check_schedule(dict(candidate_feature='planner-audit-cost', control_feature=None),
-                                 False, cost=True)
-        for meta in [dict(control_feature='planner-audit-standard'),
-                     dict(candidate_feature='planner-audit-cost', control_feature='planner-audit-standard'),
-                     dict(candidate_feature=None, control_feature=None)]:
-            with self.assertRaises(ValueError):
-                scorecard.check_schedule(meta, False, cost=True)
-
-    def test_cost_scorecard_requires_standard_control_on_same_commit(self):
-        cases = {(n, p, d) for n in (8, 17) for p in ('f32', 'f64') for d in ('forward', 'inverse')}
-        with TemporaryDirectory() as tmp, patch.object(regressions, 'CASES', cases), patch.object(scorecard, 'CASES', cases):
+    def test_reject_same_revision_or_planner_overrides(self):
+        with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for system, cpu in [('macOS', 'arm64'), ('Linux', 'aarch64'), ('Linux', 'x86_64')]:
-                path = root / cpu
-                path.mkdir()
-                doc = shard(system, cpu)
-                doc['metadata']['regression']['revision'] = 'new'
-                doc['metadata'].update(candidate_feature=None, control_feature='planner-audit-standard')
-                (path / 'results.json').write_text(json.dumps(doc))
-            self.assertEqual(len(scorecard.collect(root, 'new', cost=True)), 5)
-            rows, _, _ = regressions.collect(root, 'new', 'new', cost=True)
-            self.assertEqual(rows['SSE2'][8, 'f32', 'forward']['ratio'], 0.5)
-            with self.assertRaisesRegex(ValueError, 'same commit'):
-                regressions.collect(root, 'new', 'old', cost=True)
-            with self.assertRaisesRegex(ValueError, 'candidate feature'):
-                scorecard.collect(root, 'new', scheduled=True)
-            with self.assertRaisesRegex(ValueError, 'control feature'):
-                scorecard.collect(root, 'new')
-            doc['metadata']['control_feature'] = 'simd-audit-interleaved'
-            (path / 'results.json').write_text(json.dumps(doc))
-            with self.assertRaisesRegex(ValueError, 'standard scheduler'):
-                regressions.collect(root, 'new', 'new', cost=True)
-            with self.assertRaisesRegex(ValueError, 'standard scheduler'):
-                scorecard.collect(root, 'new', cost=True)
-
-    def test_scheduled_scorecard_requires_matching_shards(self):
-        cases = {(n, p, d) for n in (8, 17) for p in ('f32', 'f64') for d in ('forward', 'inverse')}
-        with TemporaryDirectory() as tmp, patch.object(regressions, 'CASES', cases), patch.object(scorecard, 'CASES', cases):
-            root = Path(tmp)
-            for system, cpu in [('macOS', 'arm64'), ('Linux', 'aarch64'), ('Linux', 'x86_64')]:
-                path = root / cpu
-                path.mkdir()
-                doc = shard(system, cpu)
-                doc['metadata']['regression']['revision'] = 'new'
-                doc['metadata']['candidate_feature'] = 'simd-audit-scheduled'
-                (path / 'results.json').write_text(json.dumps(doc))
-            self.assertEqual(len(scorecard.collect(root, 'new', scheduled=True)), 5)
-            self.assertEqual(len(regressions.collect(root, 'new', 'new', scheduled=True)[0]), 5)
             with self.assertRaisesRegex(ValueError, 'different commits'):
                 regressions.collect(root, 'new', 'new')
-            with self.assertRaisesRegex(ValueError, 'same commit'):
-                regressions.collect(root, 'new', 'old', scheduled=True)
-            del doc['metadata']['candidate_feature']
-            (path / 'results.json').write_text(json.dumps(doc))
-            with self.assertRaisesRegex(ValueError, 'candidate feature'):
-                scorecard.collect(root, 'new', scheduled=True)
-            with self.assertRaisesRegex(ValueError, 'candidate feature'):
-                regressions.collect(root, 'new', 'new', scheduled=True)
+            doc = shard()
+            doc['metadata']['control_feature'] = 'historical'
+            (root / 'arm').mkdir()
+            (root / 'arm/results.json').write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError, 'planner overrides'):
+                scorecard.collect(root, 'new')
+            with self.assertRaisesRegex(ValueError, 'planner overrides'):
+                regressions.collect(root, 'new', 'old')
 
     def test_report_keeps_other_lengths_visible(self):
         cases = {(n, p, d) for n in (8, 17) for p in ('f32', 'f64') for d in ('forward', 'inverse')}
