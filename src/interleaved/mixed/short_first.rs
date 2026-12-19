@@ -1,4 +1,4 @@
-//! Experimental interleaved schedule with the short input group first.
+//! Standalone AVX interleaved schedule with the short input group first.
 use super::*;
 
 // Static dispatch by array length keeps the butterfly inline even for
@@ -28,7 +28,7 @@ butterflies!(impl_transforms, at);
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
 // Choose the closest supported pair with the smaller butterfly first.
-// This reproduces the original nine shapes without a length table.
+// The second pass requires at least four columns.
 const fn height(n: usize) -> Option<usize> {
     let mut i = RADICES.len();
     while i > 0 {

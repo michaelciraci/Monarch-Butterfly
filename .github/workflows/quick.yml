@@ -30,7 +30,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {check: x86-const-schedule, runner: ubuntu-24.04}
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-rader-inner, runner: ubuntu-24.04}
           - {check: x86-sse2-columns, runner: ubuntu-24.04}
@@ -58,12 +57,7 @@ jobs:
             grep -Fx 'target_feature="avx"' target-cfg.txt
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
-          if [[ "$CHECK" == x86-const-schedule ]]; then
-            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.CONST_SCHEDULE), sep=",")')
-            export FFT_SIZES
-            cargo test --release --features planner-audit-const --lib --test accuracy
-            python3 -B crates/benches/quick.py --const-schedule --sizes "$FFT_SIZES" --trials 6 --output quick.json | tee results.txt
-          elif [[ "$CHECK" == x86-sse2-columns ]]; then
+          if [[ "$CHECK" == x86-sse2-columns ]]; then
             FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.SSE2_COLUMNS), sep=",")')
             export FFT_SIZES
             for features in simd-audit-sse2 planner-audit-columns \
@@ -99,54 +93,4 @@ jobs:
             results.txt
             target-cfg.txt
             cpu.txt
-          if-no-files-found: error
-
-  const-sweep:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6]
-    env:
-      CARGO_BUILD_JOBS: '1'
-      RUSTFLAGS: '-C target-cpu=native'
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check and time all three x86 backends
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          mkdir measurements
-          LC_ALL=C lscpu > measurements/cpu.txt
-          rustc -C target-cpu=native --print cfg > measurements/target-cfg.txt
-          grep -Fx 'target_feature="avx"' measurements/target-cfg.txt
-          grep -Fx 'target_feature="fma"' measurements/target-cfg.txt
-          python3 -B crates/benches/const_sweep.py measurements --shard ${{ matrix.shard }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: const-shard-${{ matrix.shard }}
-          path: measurements/
-          if-no-files-found: error
-
-  const-report:
-    needs: const-sweep
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: const-shard-*
-          path: shards
-      - name: Compare paired trials by backend, precision and shape
-        shell: bash
-        run: |
-          python3 -B crates/benches/const_sweep.py shards | tee schedule.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: const-report
-          path: |
-            schedule-cases.csv
-            schedule.md
           if-no-files-found: error

@@ -22,9 +22,6 @@ planner-audit-outline = []
 # Extend the standalone SSE2 f64 column schedule to Rader inner FFTs.
 planner-audit-columns = ["simd-audit-sse2"]
 
-# Experimental const-generic interleaved schedule.
-planner-audit-const = []
-
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }
 num-traits = { version = "0.2", default-features = false, features = ["libm"] }

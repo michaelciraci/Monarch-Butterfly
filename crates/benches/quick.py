@@ -9,8 +9,6 @@ from tempfile import TemporaryDirectory
 
 from sweep import HARNESS, ROOT, build, measure, reusable_trials, sizes_from_spec
 
-# Nine const-generic schedules followed by three production controls.
-CONST_SCHEDULE = '24,27,36,48,54,81,108,135,162,32,109,191'
 # Small, prime, power of two, four-row, and pressure-sensitive transforms.
 SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
 RADER_INNER = '96,97,108,109,138,139,180,181,190,191,192,193'
@@ -64,7 +62,6 @@ def report(rows, variants, trials):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--const-schedule', action='store_true', help='compare the const-generic short-first schedule with production')
     mode.add_argument('--sse2-columns', action='store_true', help='compare SSE2 Rader inner column schedules with and without outlining')
     mode.add_argument('--rader-inner', action='store_true', help='measure Rader and its inner FFTs, comparing outlining on x86-64')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
@@ -75,14 +72,10 @@ def main():
     sample = RADER_INNER if args.rader_inner else SAMPLE
     if args.sse2_columns:
         sample = SSE2_COLUMNS
-    if args.const_schedule:
-        sample = CONST_SCHEDULE
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
     features = {'default': []}
-    if args.const_schedule:
-        features['const'] = ['planner-audit-const']
     if args.sse2_columns:
         if machine != 'x86_64':
             parser.error('--sse2-columns requires x86-64')

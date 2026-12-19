@@ -45,7 +45,11 @@ macro_rules! butterflies {
     };
 }
 
-#[cfg(feature = "planner-audit-const")]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx",
+    not(feature = "simd-audit-sse2")
+))]
 mod short_first;
 
 macro_rules! sizes {
@@ -366,7 +370,11 @@ pub(super) fn apply<
     }
     let kernel = const {
         let default = butterflies!(select_height, at);
-        #[cfg(feature = "planner-audit-const")]
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_feature = "avx",
+            not(feature = "simd-audit-sse2")
+        ))]
         let default = match (RADER_INNER, short_first::select::<T, N, INVERSE>()) {
             (false, Some(schedule)) => schedule,
             _ => default,
