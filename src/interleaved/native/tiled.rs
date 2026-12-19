@@ -121,13 +121,37 @@ pub(crate) fn transform<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) -> bool {
-    if const { H < W || C < W || !prefer_split(H, C, W, W < T::Simd::LANES) } {
+    // After factor selection, pad a three-row NEON f32 fallback only
+    // when the two radices share a factor and cannot use coprime permutations.
+    if const { cfg!(target_arch = "aarch64") && H == 3 && W == 4 && C >= W && C.is_multiple_of(H) }
+    {
+        passes::<T, B, N, INVERSE, H, C, W, W>(input, output);
+    } else if const { H >= W && C >= W && prefer_split(H, C, W, W < T::Simd::LANES) } {
+        passes::<T, B, N, INVERSE, H, C, W, H>(input, output);
+    } else {
         return false;
     }
+    true
+}
+
+#[inline(always)]
+fn passes<
+    T: FftRoots<N>,
+    B: Tile<T, W>,
+    const N: usize,
+    const INVERSE: bool,
+    const H: usize,
+    const C: usize,
+    const W: usize,
+    const STRIDE: usize,
+>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
     assert_eq!(B::LANES, W);
     assert_eq!(H * C, N);
-    let mut re = [[T::zero(); H]; C];
-    let mut im = [[T::zero(); H]; C];
+    let mut re = [[T::zero(); STRIDE]; C];
+    let mut im = [[T::zero(); STRIDE]; C];
     let (wr, wi) = &const {
         let mut re = [[T::ROOT_RE[0]; C]; H];
         let mut im = [[T::ROOT_IM[0]; C]; H];
@@ -159,7 +183,8 @@ pub(crate) fn transform<
             // Finish one tile before starting the next. Only its W products
             // must be available together for the register transpose.
             let tile: [_; W] = from_fn(|i| {
-                let k = r + i;
+                // Duplicate the untwiddled bin in the unused lane.
+                let k = if H < W && i >= H { 0 } else { r + i };
                 let x = bins[k];
                 if k == 0 {
                     return x;
@@ -193,10 +218,15 @@ pub(crate) fn transform<
             im: load(&im[r], c),
         });
         for (r, x) in bins.into_iter().enumerate() {
-            B::join(x.re, x.im, output[r * H + c..].first_chunk_mut().unwrap());
+            if H < W {
+                let mut row = [Complex::new(T::zero(), T::zero()); W];
+                B::join(x.re, x.im, &mut row);
+                output[r * H..][..H].copy_from_slice(&row[..H]);
+            } else {
+                B::join(x.re, x.im, output[r * H + c..].first_chunk_mut().unwrap());
+            }
         }
     }
-    true
 }
 
 #[cfg(test)]
@@ -233,6 +263,29 @@ mod tests {
         assert!(prefer_split(7, 23, 4, true));
         assert!(prefer_split(6, 23, 4, false));
         assert!(prefer_split(7, 28, 4, true));
+    }
+
+    #[test]
+    fn three_row_padding_requires_shared_radix_on_neon_f32() {
+        let mut input = [Complex::new(0.0f32, 0.0); 27];
+        input[0].re = 1.0;
+        let mut output = [Complex::new(0.0, 0.0); 27];
+        let used = f32::try_tiles::<false, 3, 9>(&input, &mut output);
+        assert_eq!(used, cfg!(target_arch = "aarch64"));
+        if used {
+            assert_eq!(output, [input[0]; 27]);
+        }
+
+        let coprime = [Complex::new(0.0f32, 0.0); 15];
+        assert!(!f32::try_tiles::<false, 3, 5>(
+            &coprime,
+            &mut [coprime[0]; 15]
+        ));
+        let double = [Complex::new(0.0f64, 0.0); 27];
+        assert!(!f64::try_tiles::<false, 3, 9>(
+            &double,
+            &mut [double[0]; 27]
+        ));
     }
 
     #[test]
