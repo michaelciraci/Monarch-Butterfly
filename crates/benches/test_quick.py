@@ -43,18 +43,36 @@ class FocusedBenchmarks(unittest.TestCase):
                 list(quick.compare(rows[:-1], doc['variants'], 3))
 
     def test_sse2_columns_pairs_the_same_backend(self):
+        times = {'default': [100] * 4, 'single': [100, 200, 400, 800],
+                 'outlined': [50] * 4, 'both': [100, 100, 200, 800]}
+
+        def measure(binary, name, trial):
+            for n in (112, 113):
+                for precision in ('f32', 'f64'):
+                    for direction in ('forward', 'inverse'):
+                        yield dict(implementation=name, size=n, precision=precision, direction=direction,
+                                   trial=trial + 1, monarch_ns=times[name][trial], rustfft_ns=100)
+
         with TemporaryDirectory() as tmp:
             out = Path(tmp) / 'quick.json'
-            args = ['quick.py', '--sse2-columns', '--sizes', '60,61', '--output', str(out)]
+            args = ['quick.py', '--sse2-columns', '--sizes', '112,113', '--output', str(out)]
             with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
-                    patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]) as measure, \
-                    patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
+                    patch.object(quick, 'build') as build, patch.object(quick, 'measure', side_effect=measure) as run, \
+                    redirect_stdout(io.StringIO()) as output:
                 quick.main()
             self.assertEqual([call.args[-2:] for call in build.call_args_list], [
-                ([60, 61], ['simd-audit-sse2']), ([60, 61], ['planner-audit-columns'])])
-            self.assertEqual([call.args[1] for call in measure.call_args_list],
-                             ['default', 'single', 'single', 'default'] * 2)
-            self.assertEqual(list(json.loads(out.read_text())['variants']), ['default', 'single'])
+                ([112, 113], ['simd-audit-sse2']), ([112, 113], ['planner-audit-columns']),
+                ([112, 113], ['simd-audit-sse2', 'planner-audit-outline']),
+                ([112, 113], ['planner-audit-columns', 'planner-audit-outline'])])
+            launches = [call.args[1] for call in run.call_args_list]
+            self.assertEqual(len(launches), 16)
+            for position in range(4):
+                self.assertCountEqual(launches[position::4], list(times))
+            doc = json.loads(out.read_text())
+            self.assertEqual(list(doc['variants']), list(times))
+            self.assertIn('both/single  both/outlined', output.getvalue())
+            cases = dict(quick.compare(doc['references']['auto'][::-1], doc['variants'], 4))
+            self.assertEqual(cases[113, 'f64', 'forward'], [1, 3, 3, .5, .5, 1.5, 1.5, .75, 3])
 
     def test_sse2_columns_rejects_arm_and_conflicting_modes(self):
         for extra in ([], ['--rader-inner']):

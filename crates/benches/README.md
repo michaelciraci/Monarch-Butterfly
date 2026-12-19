@@ -41,20 +41,31 @@ use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
 ### SSE2 column experiment
 
-Run a paired sample on x86-64 with the following command.
+Compare the standalone 112 FFT and its Rader caller at 113 on x86-64.
 
 ```sh
-python3 -B crates/benches/quick.py --sse2-columns --sizes 27,60,61,63,77,90,96,97 --trials 6
+python3 -B crates/benches/quick.py --sse2-columns --sizes 112,113 --trials 8
 ```
 
-Both binaries force Monarch SSE2. The candidate feature `planner-audit-columns`
-enables `simd-audit-sse2` and tries one column at a time for f64 when the
-ordinary four-column fallback would run. Native tiles and coprime permutations
-retain priority. RustFFT still plans automatically on the host CPU.
-The focused workflow covers 33 mixed lengths and seven Rader callers in two
-batches on one runner. Each batch saves its own JSON. Check `single/default`
-for f64 and use f32 to gauge timing variation. Values below one favor single.
-Normal builds keep the existing planner.
+All four binaries force Monarch SSE2. RustFFT selects its backend automatically.
+`planner-audit-columns` enables `simd-audit-sse2` and tries a single column
+for the ordinary f64 four-column fallback. Native tiles and coprime
+permutations retain priority. Normal builds keep the existing planner.
+
+| Variant | Column schedule | Rader inner FFTs |
+| --- | --- | --- |
+| default | Current | Inline |
+| single | Single column | Inline |
+| outlined | Current | Separate calls |
+| both | Single column | Separate calls |
+
+The focused workflow runs eight trials per batch on one runner. Each variant
+occupies each launch position twice. With no size override the two batches
+cover 33 mixed lengths and seven Rader callers, with one JSON file per batch.
+Each ratio is the median of per-trial ratios. Values below one favor the
+numerator. Check `both/single` for the effect of outlining with single columns,
+`both/outlined` for the effect of changing columns with outlining, and
+`both/default` for the overall change. Use `single/default` on f32 as a control.
 
 ## Full CI reports
 
