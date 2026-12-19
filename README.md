@@ -12,7 +12,10 @@ composes smaller butterflies.
 On SIMD targets, the planner searches for [compatible factor pairs](crates/benches/README.md#public-interleaved-plans)
 in a shared set of butterflies. It estimates the work for both passes,
 including partially filled SIMD tiles, register pressure and transpose
-costs. It falls back to the original factorization when no native tile qualifies.
+costs. On x86, measured factor preferences can override the cost estimate.
+Once the factors are fixed, the planner chooses a tile width and decides
+whether to pad short transposed rows. The same transform handles every
+shape selected for that width.
 For example, the same eight-point first pass works with 17-, 19- and
 23-point second passes. The scalar backend keeps its existing plans.
 

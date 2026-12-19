@@ -64,9 +64,9 @@ const fn work(n: usize) -> usize {
     n * crate::radix_sum(crate::factorize(n)) + 2 * (2 * n).saturating_sub(registers)
 }
 
-// Score the width that try_tiles will use for this orientation. AVX
-// falls back to 128 bits when a full tile cannot fit both dimensions.
-pub(crate) const fn estimate(h: usize, c: usize, lanes: usize, original: bool) -> usize {
+// Rank factors with complete tiles first. Allowing padding in this
+// search could replace a good pair with a short first pass.
+const fn unpadded_width(h: usize, c: usize, lanes: usize) -> Option<usize> {
     let narrow = cfg!(all(
         target_arch = "x86_64",
         target_feature = "avx",
@@ -74,8 +74,33 @@ pub(crate) const fn estimate(h: usize, c: usize, lanes: usize, original: bool) -
     )) && (h < lanes || c < lanes);
     let w = if narrow { lanes / 2 } else { lanes };
     if h < w || c < w || !prefer_split(h, c, w, narrow) {
-        return usize::MAX;
+        return None;
     }
+    Some(w)
+}
+
+// Refine the schedule only after the factor pair is fixed. A short
+// transposed row can repeat bin zero, but input loads must fit in full.
+pub(crate) const fn tile_width(h: usize, c: usize, lanes: usize) -> Option<usize> {
+    // Shared factors rule out the cheap three-row coprime permutation.
+    // Keep two-lane doubles on their existing schedule.
+    if h == 3 && c >= lanes && lanes >= 4 && c.is_multiple_of(h) {
+        return Some(lanes);
+    }
+    let width = unpadded_width(h, c, lanes);
+    // AVX f32 can replace two four-lane groups with one padded group.
+    // A four-row butterfly already fits a single narrow group.
+    #[cfg(target_arch = "x86_64")]
+    if lanes == 8 && h > lanes / 2 && h < lanes && c >= lanes && width.is_some() {
+        return Some(lanes);
+    }
+    width
+}
+
+pub(crate) const fn estimate(h: usize, c: usize, lanes: usize, original: bool) -> usize {
+    let Some(w) = unpadded_width(h, c, lanes) else {
+        return usize::MAX;
+    };
     let rows = h.div_ceil(w);
     let columns = c.div_ceil(w);
     let repeated = rows * columns * w * w - h * c;
@@ -120,24 +145,12 @@ pub(crate) fn transform<
 >(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
-) -> bool {
-    // Hold the factors fixed. The x86 audit uses the widest split tile
-    // that can load a complete input vector, padding short transposed rows.
-    const WIDE: bool = cfg!(all(target_arch = "x86_64", feature = "planner-audit-wide"));
-    // After factor selection, pad a three-row NEON f32 fallback only
-    // when the two radices share a factor and cannot use coprime permutations.
-    if const {
-        C >= W
-            && H < W
-            && (WIDE || (cfg!(target_arch = "aarch64") && H == 3 && W == 4 && C.is_multiple_of(H)))
-    } {
+) {
+    if const { H < W } {
         passes::<T, B, N, INVERSE, H, C, W, W>(input, output);
-    } else if const { H >= W && C >= W && (WIDE || prefer_split(H, C, W, W < T::Simd::LANES)) } {
-        passes::<T, B, N, INVERSE, H, C, W, H>(input, output);
     } else {
-        return false;
+        passes::<T, B, N, INVERSE, H, C, W, H>(input, output);
     }
-    true
 }
 
 #[inline(always)]
@@ -271,27 +284,38 @@ mod tests {
         assert!(prefer_split(7, 28, 4, true));
     }
 
+    #[cfg(target_arch = "x86_64")]
+    const _: () = {
+        let single = <f32 as FftScalar>::Simd::LANES;
+        let double = <f64 as FftScalar>::Simd::LANES;
+        assert!(tile_width(3, 4, single).is_none());
+        assert!(matches!(tile_width(3, 9, single), Some(w) if w == single));
+        assert!(matches!(tile_width(3, 15, double), Some(4)) == (double == 4));
+        assert!(matches!(tile_width(4, 9, single), Some(4)));
+        assert!(matches!(tile_width(5, 7, single), Some(4)));
+        assert!(matches!(tile_width(5, 11, single), Some(w) if w == single));
+        assert!(matches!(tile_width(6, 9, single), Some(w) if w == single));
+        assert!(matches!(tile_width(7, 18, single), Some(w) if w == single));
+    };
+
     #[test]
-    fn three_row_tile_eligibility() {
-        let wide = cfg!(all(target_arch = "x86_64", feature = "planner-audit-wide"));
+    fn three_row_padding_requires_shared_radix() {
         let mut input = [Complex::new(0.0f32, 0.0); 27];
         input[0].re = 1.0;
         let mut output = [Complex::new(0.0, 0.0); 27];
         let used = f32::try_tiles::<false, 3, 9>(&input, &mut output);
-        assert_eq!(used, wide || cfg!(target_arch = "aarch64"));
-        if used {
-            assert_eq!(output, [input[0]; 27]);
-        }
+        assert!(used);
+        assert_eq!(output, [input[0]; 27]);
 
         let coprime = [Complex::new(0.0f32, 0.0); 15];
-        assert_eq!(
-            wide,
-            f32::try_tiles::<false, 3, 5>(&coprime, &mut [coprime[0]; 15])
-        );
+        assert!(!f32::try_tiles::<false, 3, 5>(
+            &coprime,
+            &mut [coprime[0]; 15]
+        ));
         let double = [Complex::new(0.0f64, 0.0); 27];
         assert_eq!(
-            wide,
-            f64::try_tiles::<false, 3, 9>(&double, &mut [double[0]; 27])
+            f64::try_tiles::<false, 3, 9>(&double, &mut [double[0]; 27]),
+            <f64 as FftScalar>::Simd::LANES == 4
         );
     }
 

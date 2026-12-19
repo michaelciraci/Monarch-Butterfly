@@ -849,18 +849,19 @@ macro_rules! impl_fft_roots {
                 input: &[Complex<Self>; N],
                 output: &mut [Complex<Self>; N],
             ) -> bool {
-                use interleaved::native::tiled::transform;
-                // Use 128-bit tiles when a full AVX tile cannot fit.
+                use interleaved::native::tiled::{tile_width, transform};
+                let Some(width) =
+                    (const { tile_width(H, C, <Self::Simd as SimdBackend<Self>>::LANES) })
+                else {
+                    return false;
+                };
                 #[cfg(all(
                     target_arch = "x86_64",
                     target_feature = "avx",
                     not(feature = "simd-audit-sse2")
                 ))]
-                if C < <Self::Simd as SimdBackend<Self>>::LANES
-                    || (!cfg!(feature = "planner-audit-wide")
-                        && H < <Self::Simd as SimdBackend<Self>>::LANES)
-                {
-                    return transform::<
+                if width < <Self::Simd as SimdBackend<Self>>::LANES {
+                    transform::<
                         Self,
                         sse_backend::$narrow,
                         N,
@@ -869,7 +870,9 @@ macro_rules! impl_fft_roots {
                         C,
                         { <sse_backend::$narrow as SimdBackend<Self>>::LANES },
                     >(input, output);
+                    return true;
                 }
+                debug_assert_eq!(width, <Self::Simd as SimdBackend<Self>>::LANES);
                 transform::<
                     Self,
                     Self::Simd,
@@ -878,7 +881,8 @@ macro_rules! impl_fft_roots {
                     H,
                     C,
                     { <Self::Simd as SimdBackend<Self>>::LANES },
-                >(input, output)
+                >(input, output);
+                true
             }
 
             #[inline(always)]
