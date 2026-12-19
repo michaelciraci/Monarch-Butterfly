@@ -52,6 +52,48 @@ The [117-length experiment](https://github.com/michaelciraci/Monarch-Butterfly/a
 compared this schedule with the previous planner. To reproduce the paired
 analysis, use the scripts and instructions at commit `b85b2c6`.
 
+### Standalone SSE2 schedules and AVX regression checks
+
+On push, **Focused FFT benchmarks** shards 0–6 compare four schedules
+with one shared production SSE2 baseline. Each uses the closest supported
+factor pair. The experiment covers all 117 standalone mixed lengths.
+Each shard also runs 32, 109 and 191 as controls. Rader inner transforms
+keep their production schedule.
+
+| Variant | First pass | Intermediate layout |
+|---|---|---|
+| four | Smaller butterfly | Four live columns per full tile |
+| two | Smaller butterfly | Two live columns per full tile |
+| single | Smaller butterfly | One column at a time in the output buffer |
+| reverse | Larger butterfly | Same single-column layout |
+
+Both single-column variants unroll the final stores. Shape groups use the
+smaller and larger factors as height and width even for reverse. Groups
+overlap. Compare each variant separately against production.
+
+Shards 7–9 each compare current AVX against the pre-promotion planner
+using the same source and harness with FMA disabled. Each runner builds
+171–190 together, then builds just 186 and 187. Compare the two batches
+within each runner and check the CPU models before pooling evidence.
+Runner models may repeat.
+
+Each batch checks accuracy and compiles all binaries before six trials
+with alternating launch order. Time changes use geometric means of
+median paired Monarch ratios. Wins compare each binary to RustFFT auto.
+The report separates controls and flags slowdowns above 5% in every trial.
+The production scorecard runs without the experimental schedule features.
+
+Run a shard on Linux x86-64 with AVX and regenerate the report at the
+measured commit after collecting all ten artifact directories.
+
+```sh
+CARGO_BUILD_JOBS=1 RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/schedule_sweep.py shards/schedule-shard-0 --shard 0
+python3 -B crates/benches/schedule_sweep.py shards > schedule.md
+```
+
+The `schedule-report` artifact contains `schedule.md` and `schedule-cases.csv`.
+Each `schedule-shard-*` artifact includes raw samples in `paired.json`.
+
 ### SSE2 Rader column experiment
 
 Compare the standalone 112 FFT and its Rader caller at 113 on x86-64.

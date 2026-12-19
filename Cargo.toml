@@ -22,6 +22,13 @@ planner-audit-outline = []
 # Extend the standalone SSE2 f64 column schedule to Rader inner FFTs.
 planner-audit-columns = ["simd-audit-sse2"]
 
+# Standalone mixed-radix scheduling experiments.
+planner-audit-four = ["simd-audit-sse2"]
+planner-audit-two = ["planner-audit-four"]
+planner-audit-single = ["planner-audit-four"]
+planner-audit-reverse = ["planner-audit-single"]
+planner-audit-legacy = ["simd-audit-avx"]
+
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }
 num-traits = { version = "0.2", default-features = false, features = ["libm"] }

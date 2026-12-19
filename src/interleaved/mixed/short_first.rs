@@ -1,6 +1,13 @@
 //! Standalone AVX interleaved schedule with the short input group first.
 use super::*;
 
+// Only the live prefix of each Row reaches the transpose or final store.
+const TILE: usize = if cfg!(feature = "planner-audit-two") {
+    2
+} else {
+    4
+};
+
 // Static dispatch by array length keeps the butterfly inline even for
 // large transforms where LLVM outlines a function-pointer call.
 trait Transform: Sized {
@@ -56,7 +63,7 @@ pub(super) const fn select<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     macro_rules! select_height {
         ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
             match height(N) {
-                $(Some($h) => Some(select_width::<T, N, INVERSE, $h, { ($h as usize).div_ceil(4) }>()),)+
+                $(Some($h) => Some(select_width::<T, N, INVERSE, $h, { ($h as usize).div_ceil(TILE) }>()),)+
                 _ => None,
             }
         };
@@ -77,7 +84,15 @@ where
     macro_rules! select {
         ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
             match N / H {
-                $($w => apply::<T, N, INVERSE, H, $w, { ($w as usize).div_ceil(4) }, GROUPS>,)+
+                $($w => {
+                    if cfg!(feature = "planner-audit-reverse") {
+                        single::apply::<T, N, INVERSE, $w, H, true>
+                    } else if cfg!(feature = "planner-audit-single") {
+                        single::apply::<T, N, INVERSE, H, $w, true>
+                    } else {
+                        apply::<T, N, INVERSE, H, $w, { ($w as usize).div_ceil(TILE) }, GROUPS>
+                    }
+                },)+
                 _ => unreachable!(),
             }
         };
@@ -132,16 +147,16 @@ fn apply<
 {
     const {
         assert!(N == H * W && W >= 4);
-        assert!(TILES == W.div_ceil(4) && GROUPS == H.div_ceil(4));
+        assert!(TILES == W.div_ceil(TILE) && GROUPS == H.div_ceil(TILE));
     }
-    let head = (W - 1) % 4 + 1;
+    let head = (W - 1) % TILE + 1;
     let tiles: [[Row<T>; H]; TILES] = unrolled(
         #[inline(always)]
         |tile| {
             let (start, count) = if tile == 0 {
                 (0, head)
             } else {
-                (head + 4 * (tile - 1), 4)
+                (head + TILE * (tile - 1), TILE)
             };
             let rows: [_; H] = unrolled(
                 #[inline(always)]
@@ -166,15 +181,15 @@ fn apply<
     unrolled::<(), GROUPS>(
         #[inline(always)]
         |group| {
-            let start = 4 * group;
-            let count = (H - start).min(4);
+            let start = TILE * group;
+            let count = (H - start).min(TILE);
             let rows: [_; W] = unrolled(
                 #[inline(always)]
                 |c| {
                     let (tile, lane) = if c < head {
                         (0, c)
                     } else {
-                        (1 + (c - head) / 4, (c - head) % 4)
+                        (1 + (c - head) / TILE, (c - head) % TILE)
                     };
                     Row(unrolled(|j| tiles[tile][start + j.min(count - 1)].0[lane]))
                 },
