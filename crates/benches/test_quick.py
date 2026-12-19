@@ -1,7 +1,7 @@
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -41,6 +41,27 @@ class FocusedBenchmarks(unittest.TestCase):
             self.assertEqual(cases[191, 'f64', 'forward'], [2, 1.05, 1.05])
             with self.assertRaisesRegex(ValueError, 'missing'):
                 list(quick.compare(rows[:-1], doc['variants'], 3))
+
+    def test_sse2_columns_pairs_the_same_backend(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'quick.json'
+            args = ['quick.py', '--sse2-columns', '--sizes', '60,61', '--output', str(out)]
+            with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                    patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]) as measure, \
+                    patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
+                quick.main()
+            self.assertEqual([call.args[-2:] for call in build.call_args_list], [
+                ([60, 61], ['simd-audit-sse2']), ([60, 61], ['planner-audit-columns'])])
+            self.assertEqual([call.args[1] for call in measure.call_args_list],
+                             ['default', 'single', 'single', 'default'] * 2)
+            self.assertEqual(list(json.loads(out.read_text())['variants']), ['default', 'single'])
+
+    def test_sse2_columns_rejects_arm_and_conflicting_modes(self):
+        for extra in ([], ['--rader-inner']):
+            with patch('sys.argv', ['quick.py', '--sse2-columns', *extra]), \
+                    patch('platform.machine', return_value='arm64' if not extra else 'x86_64'), \
+                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                quick.main()
 
     def test_rader_inner_uses_production_build_on_arm(self):
         for machine in ('arm64', 'aarch64'):

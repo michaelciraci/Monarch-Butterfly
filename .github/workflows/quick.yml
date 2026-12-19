@@ -32,6 +32,7 @@ jobs:
         include:
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-rader-inner, runner: ubuntu-24.04}
+          - {check: x86-sse2-columns, runner: ubuntu-24.04}
           - {check: arm-rader-inner, runner: ubuntu-24.04-arm}
           - {check: arm-auto, runner: ubuntu-24.04-arm}
     env:
@@ -56,17 +57,32 @@ jobs:
             grep -Fx 'target_feature="avx"' target-cfg.txt
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
-          args=()
-          if [[ "$CHECK" == *-rader-inner ]]; then
-            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.RADER_INNER), sep=",")')
-            export FFT_SIZES
-            features=()
-            if [[ "$CHECK" == x86-* ]]; then features+=(--features planner-audit-outline); fi
-            cargo test --release "${features[@]}" --lib --test accuracy
-            args+=(--rader-inner)
+          if [[ "$CHECK" == x86-sse2-columns ]]; then
+            batches=(
+              '18,27,44,45,50,52,54,55,60,61,63,65,66,68,70,71,72,73,75,76'
+              '77,78,79,80,84,88,89,90,91,92,96,97,98,104,105,112,113,116,120,124'
+            )
+            if [[ -n "$SIZES" ]]; then batches=("$SIZES"); fi
+            for i in "${!batches[@]}"; do
+              sizes="${batches[i]}"
+              FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import quick, sys; print(*quick.sizes_from_spec(sys.argv[1]), sep=",")' "$sizes")
+              export FFT_SIZES
+              cargo test --release --features planner-audit-columns --lib --test accuracy
+              python3 -B crates/benches/quick.py --sse2-columns --sizes "$sizes" --trials 6 --output "quick-$i.json" | tee -a results.txt
+            done
+          else
+            args=()
+            if [[ "$CHECK" == *-rader-inner ]]; then
+              FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.RADER_INNER), sep=",")')
+              export FFT_SIZES
+              features=()
+              if [[ "$CHECK" == x86-* ]]; then features+=(--features planner-audit-outline); fi
+              cargo test --release "${features[@]}" --lib --test accuracy
+              args+=(--rader-inner)
+            fi
+            if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
+            python3 -B crates/benches/quick.py "${args[@]}" --output quick.json | tee results.txt
           fi
-          if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
-          python3 -B crates/benches/quick.py "${args[@]}" --output quick.json | tee results.txt
           {
             echo "### $CHECK"
             echo 'Ratios below 1 favor the numerator. Timing is informational.'
@@ -78,7 +94,7 @@ jobs:
         with:
           name: quick-${{ matrix.check }}
           path: |
-            quick.json
+            quick*.json
             results.txt
             target-cfg.txt
             cpu.txt

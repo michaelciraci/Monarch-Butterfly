@@ -12,6 +12,16 @@ pub(super) const fn preferred(n: usize, lanes: usize) -> bool {
     }
     let Some(height) = radix(n) else { return false };
     let width = n / height;
+    // Native tiles have already had first refusal. Preserve the Good-Thomas
+    // permutation so this experiment isolates the ordinary row schedule.
+    if cfg!(all(
+        target_arch = "x86_64",
+        feature = "planner-audit-columns"
+    )) && height >= 3
+        && !super::use_coprime(height, width, lanes)
+    {
+        return true;
+    }
     if height <= 4 {
         return false;
     }
@@ -63,14 +73,20 @@ pub(super) fn apply<
 
 #[test]
 fn column_schedule_tracks_vector_width() {
+    let audit = cfg!(all(
+        target_arch = "x86_64",
+        feature = "planner-audit-columns"
+    ));
     for n in 1..=crate::MAX_LEN {
         assert!(!preferred(n, 4) && !preferred(n, 8));
         if preferred(n, 2) {
             let h = radix(n).unwrap();
-            assert!(h > 4);
+            assert!(h > 4 || (audit && h >= 3 && !super::use_coprime(h, n / h, 2)));
         }
     }
-    assert!(!preferred(4 * 17, 2));
+    assert!(!preferred(3 * 5, 2));
+    assert_eq!(preferred(3 * 9, 2), audit);
+    assert_eq!(preferred(4 * 17, 2), audit);
     assert!(preferred(10 * 17, 2));
-    assert!(!preferred(7 * 11, 2));
+    assert_eq!(preferred(7 * 11, 2), audit);
 }

@@ -34,8 +34,9 @@ def compare(rows, variants, trials):
 def report(rows, variants, trials):
     cases = list(compare(rows, variants, trials))
     header = 'default/ref'
-    if 'outlined' in variants:
-        header += '  outlined/ref  outlined/default'
+    for name in variants:
+        if name != 'default':
+            header += f'  {name}/ref  {name}/default'
     print('length type direction  ' + header)
     for (n, precision, direction), ratios in cases:
         print(f'{n:6} {precision}  {direction:9}', *(f'{x:11.3f}' for x in ratios))
@@ -47,7 +48,9 @@ def report(rows, variants, trials):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--rader-inner', action='store_true', help='measure Rader and its inner FFTs, comparing outlining on x86-64')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--sse2-columns', action='store_true', help='compare SSE2 f64 column schedules on x86-64')
+    mode.add_argument('--rader-inner', action='store_true', help='measure Rader and its inner FFTs, comparing outlining on x86-64')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
     parser.add_argument('--trials', type=int, default=4, help='default 4')
     parser.add_argument('--output', type=Path, default=ROOT / 'target/quick.json')
@@ -58,6 +61,10 @@ def main():
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
     features = {'default': []}
+    if args.sse2_columns:
+        if machine != 'x86_64':
+            parser.error('--sse2-columns requires x86-64')
+        features = {'default': ['simd-audit-sse2'], 'single': ['planner-audit-columns']}
     if args.rader_inner and machine == 'x86_64':
         features['outlined'] = ['planner-audit-outline']
     variants = {k: dict(sizes=sizes, features=v) for k, v in features.items()}

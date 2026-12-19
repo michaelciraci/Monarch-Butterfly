@@ -15,7 +15,7 @@ Planning, allocation and output checks are outside the timer. A ratio of
 
 The **Focused FFT benchmarks** workflow runs on Linux x86 and ARM.
 It measures the production planner against RustFFT and runs a separate
-Rader experiment. Each job records raw trials, CPU details and target
+Rader experiment. An x86 job also compares SSE2 column schedules. Each job records raw trials, CPU details and target
 features. Use Python 3.9 or later to run the same checks locally.
 
 ```sh
@@ -38,6 +38,23 @@ On x86-64, use `simd-audit-sse2`, `simd-audit-avx` or `simd-audit-fma`
 to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
+
+### SSE2 column experiment
+
+Run a paired sample on x86-64 with the following command.
+
+```sh
+python3 -B crates/benches/quick.py --sse2-columns --sizes 27,60,61,63,77,90,96,97 --trials 6
+```
+
+Both binaries force Monarch SSE2. The candidate feature `planner-audit-columns`
+enables `simd-audit-sse2` and tries one column at a time for f64 when the
+ordinary four-column fallback would run. Native tiles and coprime permutations
+retain priority. RustFFT still plans automatically on the host CPU.
+The focused workflow covers 33 mixed lengths and seven Rader callers in two
+batches on one runner. Each batch saves its own JSON. Check `single/default`
+for f64 and use f32 to gauge timing variation. Values below one favor single.
+Normal builds keep the existing planner.
 
 ## Full CI reports
 
