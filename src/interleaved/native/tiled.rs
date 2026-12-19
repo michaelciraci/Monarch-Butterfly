@@ -85,9 +85,6 @@ pub(crate) const fn tile_width(h: usize, c: usize, lanes: usize) -> Option<usize
     // Shared factors rule out the cheap three-row coprime permutation.
     // Keep two-lane doubles on their existing schedule.
     if h == 3 && c >= lanes && lanes >= 4 && c.is_multiple_of(h) {
-        #[cfg(all(target_arch = "x86_64", feature = "planner-audit-narrow"))]
-        return Some(4);
-        #[cfg(not(all(target_arch = "x86_64", feature = "planner-audit-narrow")))]
         return Some(lanes);
     }
     let width = unpadded_width(h, c, lanes);
@@ -136,29 +133,20 @@ fn start<const D: usize, const W: usize>(g: usize) -> usize {
     (g * W).min(D.saturating_sub(W))
 }
 
-const fn trim_overlap(c: usize, w: usize) -> bool {
-    cfg!(any(
-        feature = "planner-audit-head",
-        feature = "planner-audit-tail"
-    )) && w == 8
-        && c > w
-        && c < 2 * w
+// With one padded row group and two overlapping AVX f32 tiles,
+// expand the first pass so LLVM can discard redundant columns.
+const fn trim_overlap(h: usize, c: usize, w: usize) -> bool {
+    w == 8 && h < w && c > w && c < 2 * w
 }
 
-// For two overlapping input tiles, let either the first or last tile
-// write just its unique columns. Both loads remain full and in bounds.
+// Only the first tile's unique prefix is needed. Keep both loads full.
 #[inline(always)]
-fn first_tiles<const C: usize, const W: usize>(
+fn first_tiles<const H: usize, const C: usize, const W: usize>(
     mut visit: impl FnMut(usize, core::ops::Range<usize>),
 ) {
-    if trim_overlap(C, W) {
-        if cfg!(feature = "planner-audit-head") {
-            visit(0, 0..C - W);
-            visit(C - W, 0..W);
-        } else {
-            visit(0, 0..W);
-            visit(C - W, 2 * W - C..W);
-        }
+    if trim_overlap(H, C, W) {
+        visit(0, 0..C - W);
+        visit(C - W, 0..W);
     } else {
         for g in 0..C.div_ceil(W) {
             visit(start::<C, W>(g), 0..W);
@@ -224,7 +212,7 @@ fn passes<
         // SAFETY: W equals the backend width and the whole chunk is initialized.
         unsafe { B::load(lanes.as_ptr()) }
     };
-    first_tiles::<C, W>(
+    first_tiles::<H, C, W>(
         #[inline(always)]
         |c, columns| {
             let bins = butterfly::<Pack<T, B>, N, INVERSE, H, _>(|r| {
@@ -251,8 +239,8 @@ fn passes<
                         im: B::mul_add(x.im, a, B::mul(x.re, sin)),
                     }
                 };
-                // Keep both tiles inline when the benchmark expands the loop.
-                let tile: [_; W] = if trim_overlap(C, W) {
+                // Keep both tiles inline when expanding the loop.
+                let tile: [_; W] = if trim_overlap(H, C, W) {
                     super::super::mixed::unrolled(product)
                 } else {
                     from_fn(product)
@@ -330,12 +318,7 @@ mod tests {
         let single = <f32 as FftScalar>::Simd::LANES;
         let double = <f64 as FftScalar>::Simd::LANES;
         assert!(tile_width(3, 4, single).is_none());
-        let padded = if cfg!(feature = "planner-audit-narrow") {
-            4
-        } else {
-            single
-        };
-        assert!(matches!(tile_width(3, 9, single), Some(w) if w == padded));
+        assert!(matches!(tile_width(3, 9, single), Some(w) if w == single));
         assert!(matches!(tile_width(3, 15, double), Some(4)) == (double == 4));
         assert!(matches!(tile_width(4, 9, single), Some(4)));
         assert!(matches!(tile_width(5, 7, single), Some(4)));
@@ -404,29 +387,30 @@ mod tests {
 
     #[test]
     fn first_pass_writes_every_column() {
-        fn check<const C: usize>() {
+        fn check<const H: usize, const C: usize>(trim: bool) {
             let mut visits = [0; C];
-            first_tiles::<C, 8>(|offset, lanes| {
+            first_tiles::<H, C, 8>(|offset, lanes| {
                 assert!(offset + 8 <= C && lanes.end <= 8);
                 for lane in lanes {
                     visits[offset + lane] += 1;
                 }
             });
             assert!(visits.iter().all(|&n| n > 0));
-            if cfg!(any(
-                feature = "planner-audit-head",
-                feature = "planner-audit-tail"
-            )) && C < 16
-            {
-                assert_eq!(visits, [1; C]);
-            }
+            let expected = if trim { C } else { C.next_multiple_of(8) };
+            assert_eq!(visits.iter().sum::<usize>(), expected);
         }
-        check::<8>();
-        check::<9>();
-        check::<11>();
-        check::<15>();
-        check::<16>();
-        check::<17>();
+        check::<5, 8>(false);
+        check::<3, 9>(true);
+        check::<5, 10>(true);
+        check::<7, 11>(true);
+        check::<6, 12>(true);
+        check::<5, 13>(true);
+        check::<7, 14>(true);
+        check::<3, 15>(true);
+        check::<6, 16>(false);
+        check::<7, 17>(false);
+        check::<8, 9>(false);
+        check::<9, 11>(false);
     }
 
     #[test]

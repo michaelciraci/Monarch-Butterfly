@@ -40,21 +40,6 @@ to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
-### Mixed-radix tile experiments
-
-Two x86 jobs compare four builds per backend with eight paired trials
-over 20 lengths. Run either job on a compatible x86-64 CPU with
-`CARGO_BUILD_JOBS=1 python3 -B crates/benches/quick.py --mixed avx --trials 8`
-or replace `avx` with `fma`.
-
-For two overlapping eight-lane input tiles, `head` writes only unique
-columns from the first tile and `tail` does so from the last. Both expand
-the first-pass loop, keep full input loads and write each column once.
-Check 6×9 and 7×11 against default. The independent `narrow` build
-uses four lanes for padded three-row tiles, including 3×9 and 3×15.
-Compare each variant to its own job's default. The f64 cases serve as
-controls. RustFFT selects its backend automatically.
-
 ### SSE2 Rader column experiment
 
 Compare the standalone 112 FFT and its Rader caller at 113 on x86-64.
@@ -149,6 +134,10 @@ scores eligible native tiles with the smaller butterfly first. It accounts
 for vector width, register pressure, transpose work and overlapping tiles.
 AVX can use a 128-bit tile when the full width does not fit. If no native
 tile qualifies, the planner keeps the fallback factorization.
+
+For padded AVX and AVX+FMA f32 tiles with 9–15 columns, the first
+pass loads two full eight-lane tiles. It writes only the unique prefix
+of the first tile and all of the second, so each column is stored once.
 
 ### Column schedule and layouts
 
