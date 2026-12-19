@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 
 from sweep import HARNESS, ROOT, build, measure, reusable_trials, sizes_from_spec
 
-# Nine generated schedules followed by three production controls.
-GENERATED = '24,27,36,48,54,81,108,135,162,32,77,109'
+# Nine const-generic schedules followed by three production controls.
+CONST_SCHEDULE = '24,27,36,48,54,81,108,135,162,32,77,109'
 # Small, prime, power of two, four-row, and pressure-sensitive transforms.
 SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
 RADER_INNER = '96,97,108,109,138,139,180,181,190,191,192,193'
@@ -64,7 +64,7 @@ def report(rows, variants, trials):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--generated', action='store_true', help='compare generated schedules in both factor orders')
+    mode.add_argument('--const-schedule', action='store_true', help='compare the const-generic short-first schedule with production')
     mode.add_argument('--sse2-columns', action='store_true', help='compare SSE2 Rader inner column schedules with and without outlining')
     mode.add_argument('--rader-inner', action='store_true', help='measure Rader and its inner FFTs, comparing outlining on x86-64')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
@@ -75,14 +75,14 @@ def main():
     sample = RADER_INNER if args.rader_inner else SAMPLE
     if args.sse2_columns:
         sample = SSE2_COLUMNS
-    if args.generated:
-        sample = GENERATED
+    if args.const_schedule:
+        sample = CONST_SCHEDULE
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
     features = {'default': []}
-    if args.generated:
-        features.update(generated=['planner-audit-generated'], reverse=['planner-audit-reverse'])
+    if args.const_schedule:
+        features['const'] = ['planner-audit-const']
     if args.sse2_columns:
         if machine != 'x86_64':
             parser.error('--sse2-columns requires x86-64')
@@ -100,12 +100,6 @@ def main():
             if args.sse2_columns:
                 # Balance positions and immediate predecessors over four trials.
                 order = [order[(trial + offset) % 4] for offset in (0, 1, 3, 2)]
-            elif args.generated:
-                # Cycle through all six permutations in each six-trial block.
-                shift = (trial // 2) % 3
-                order = order[shift:] + order[:shift]
-                if trial % 2:
-                    order.reverse()
             elif trial % 2:
                 order.reverse()
             for name in order:

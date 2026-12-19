@@ -5,14 +5,11 @@ use core::array::from_fn;
 mod coprime;
 mod single;
 
-#[cfg(feature = "planner-audit-generated")]
-include!(concat!(env!("OUT_DIR"), "/schedules.rs"));
-
 // One catalogue for both passes. Stable Rust needs literal array sizes at
 // each call site, so expand it for planning and for kernel selection.
 macro_rules! butterflies {
     ($visit:ident, $at:ident) => {
-        $visit!($at,
+        $visit! {$at,
             2 => {
                 let (a, b) = ($at(0), $at(1));
                 [a.add(b), a.sub(b)]
@@ -44,9 +41,12 @@ macro_rules! butterflies {
             28 => coprime::finish::<_, N, INVERSE, 28>($at),
             29 => odd::<_, N, INVERSE, 29, 14>($at),
             31 => odd::<_, N, INVERSE, 31, 15>($at),
-        )
+        }
     };
 }
+
+#[cfg(feature = "planner-audit-const")]
+mod short_first;
 
 macro_rules! sizes {
     ($at:ident, $($size:literal => $bins:expr),+ $(,)?) => { &[$($size),+] };
@@ -364,7 +364,15 @@ pub(super) fn apply<
             }
         };
     }
-    let kernel = butterflies!(select_height, at);
+    let kernel = const {
+        let default = butterflies!(select_height, at);
+        #[cfg(feature = "planner-audit-const")]
+        let default = match (RADER_INNER, short_first::select::<T, N, INVERSE>()) {
+            (false, Some(schedule)) => schedule,
+            _ => default,
+        };
+        default
+    };
     kernel(input, output)
 }
 
