@@ -58,21 +58,13 @@ jobs:
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
           if [[ "$CHECK" == x86-sse2-columns ]]; then
-            batches=(
-              '18,27,44,45,50,52,54,55,60,61,63,65,66,68,70,71,72,73,75,76'
-              '77,78,79,80,84,88,89,90,91,92,96,97,98,104,105,112,113,116,120,124'
-            )
-            if [[ -n "$SIZES" ]]; then batches=("$SIZES"); fi
-            for i in "${!batches[@]}"; do
-              sizes="${batches[i]}"
-              FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import quick, sys; print(*quick.sizes_from_spec(sys.argv[1]), sep=",")' "$sizes")
-              export FFT_SIZES
-              for features in simd-audit-sse2 planner-audit-columns \
-                  simd-audit-sse2,planner-audit-outline planner-audit-columns,planner-audit-outline; do
-                cargo test --release --features "$features" --lib --test accuracy
-              done
-              python3 -B crates/benches/quick.py --sse2-columns --sizes "$sizes" --trials 8 --output "quick-$i.json" | tee -a results.txt
+            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.SSE2_COLUMNS), sep=",")')
+            export FFT_SIZES
+            for features in simd-audit-sse2 planner-audit-columns \
+                simd-audit-sse2,planner-audit-outline planner-audit-columns,planner-audit-outline; do
+              cargo test --release --features "$features" --lib --test accuracy
             done
+            python3 -B crates/benches/quick.py --sse2-columns --sizes "$FFT_SIZES" --trials 8 --output quick.json | tee results.txt
           else
             args=()
             if [[ "$CHECK" == *-rader-inner ]]; then

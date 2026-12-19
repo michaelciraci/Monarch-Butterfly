@@ -53,7 +53,7 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
             Algorithm::Interleaved
         )
     } {
-        interleaved::apply::<T, N, INVERSE>(input, output);
+        interleaved::apply::<T, N, INVERSE, false>(input, output);
         return;
     }
     if const { prefer_interleaved_rader(N, T::Simd::LANES) }
@@ -1578,15 +1578,19 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         let mut spectrum = [Complex::new(T::zero(), T::zero()); M];
         // On AArch64, keeping the two FFTs out of the convolution improves
         // throughput without changing how standalone transforms are inlined.
-        #[cfg(not(any(target_arch = "aarch64", feature = "planner-audit-outline")))]
-        use interleaved::apply as inner;
-        #[cfg(any(target_arch = "aarch64", feature = "planner-audit-outline"))]
-        #[inline(never)]
+        #[cfg_attr(
+            any(target_arch = "aarch64", feature = "planner-audit-outline"),
+            inline(never)
+        )]
+        #[cfg_attr(
+            not(any(target_arch = "aarch64", feature = "planner-audit-outline")),
+            inline(always)
+        )]
         fn inner<T: FftRoots<M>, const M: usize, const INVERSE: bool>(
             input: &[Complex<T>; M],
             output: &mut [Complex<T>; M],
         ) {
-            interleaved::apply::<T, M, INVERSE>(input, output);
+            interleaved::apply::<T, M, INVERSE, true>(input, output);
         }
         inner::<T, M, false>(&values, &mut spectrum);
         // The inner DC bin already sums every sample except input[0].

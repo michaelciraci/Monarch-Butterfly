@@ -74,6 +74,14 @@ class FocusedBenchmarks(unittest.TestCase):
             cases = dict(quick.compare(doc['references']['auto'][::-1], doc['variants'], 4))
             self.assertEqual(cases[113, 'f64', 'forward'], [1, 3, 3, .5, .5, 1.5, 1.5, .75, 3])
 
+    def test_sse2_sample_pairs_each_rader_prime_with_its_inner_fft(self):
+        sizes = quick.sizes_from_spec(quick.SSE2_COLUMNS)
+        self.assertEqual(sizes[1::2], [61, 71, 73, 79, 89, 97, 113])
+        self.assertEqual(sizes[::2], [n - 1 for n in sizes[1::2]])
+        for n in sizes[1::2]:
+            self.assertEqual(planner(n, 'f64', True), 'interleaved-rader')
+            self.assertEqual(planner(n - 1, 'f64', True), 'interleaved-mixed')
+
     def test_sse2_columns_rejects_arm_and_conflicting_modes(self):
         for extra in ([], ['--rader-inner']):
             with patch('sys.argv', ['quick.py', '--sse2-columns', *extra]), \

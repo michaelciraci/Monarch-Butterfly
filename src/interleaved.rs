@@ -13,7 +13,12 @@ pub(super) const fn supports(n: usize) -> bool {
 }
 
 #[inline(always)]
-pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+pub(super) fn apply<
+    T: FftRoots<N>,
+    const N: usize,
+    const INVERSE: bool,
+    const RADER_INNER: bool,
+>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
@@ -27,7 +32,9 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         16 | 64 => square::<_, N, INVERSE>(input),
         32 | 128 => rectangle::<_, N, INVERSE>(input),
         8 => two_by_four::<_, N, INVERSE>(input),
-        _ if const { mixed::supports(N) } => return mixed::apply::<_, N, INVERSE>(input, output),
+        _ if const { mixed::supports(N) } => {
+            return mixed::apply::<_, N, INVERSE, RADER_INNER>(input, output)
+        }
         _ => unreachable!("unsupported interleaved length"),
     };
 }

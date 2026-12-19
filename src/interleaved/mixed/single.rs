@@ -6,18 +6,18 @@ use super::{butterfly, radix, Complex, FftRoots, Row};
 // Four columns need four registers per row when each vector holds one
 // complex value. Estimate pressure from the two pass dimensions, keeping
 // short first passes tiled so they can use the packed transpose.
-pub(super) const fn preferred(n: usize, lanes: usize) -> bool {
+pub(super) const fn preferred(n: usize, lanes: usize, rader_inner: bool) -> bool {
     if lanes != 2 {
         return false;
     }
     let Some(height) = radix(n) else { return false };
     let width = n / height;
-    // Native tiles have already had first refusal. Preserve the Good-Thomas
-    // permutation so this experiment isolates the ordinary row schedule.
-    if cfg!(all(
-        target_arch = "x86_64",
-        feature = "planner-audit-columns"
-    )) && height >= 3
+    // Native tiles have first refusal. For standalone SSE2 f64 transforms,
+    // avoid spilling four columns while retaining Good-Thomas permutations.
+    // Inside Rader the same switch can slow the enclosing convolution.
+    if cfg!(target_arch = "x86_64")
+        && (!rader_inner || cfg!(feature = "planner-audit-columns"))
+        && height >= 3
         && !super::use_coprime(height, width, lanes)
     {
         return true;
@@ -73,20 +73,22 @@ pub(super) fn apply<
 
 #[test]
 fn column_schedule_tracks_vector_width() {
-    let audit = cfg!(all(
-        target_arch = "x86_64",
-        feature = "planner-audit-columns"
-    ));
-    for n in 1..=crate::MAX_LEN {
-        assert!(!preferred(n, 4) && !preferred(n, 8));
-        if preferred(n, 2) {
-            let h = radix(n).unwrap();
-            assert!(h > 4 || (audit && h >= 3 && !super::use_coprime(h, n / h, 2)));
+    for rader_inner in [false, true] {
+        let standalone_schedule = cfg!(target_arch = "x86_64")
+            && (!rader_inner || cfg!(feature = "planner-audit-columns"));
+        for n in 1..=crate::MAX_LEN {
+            assert!(!preferred(n, 4, rader_inner) && !preferred(n, 8, rader_inner));
+            if preferred(n, 2, rader_inner) {
+                let h = radix(n).unwrap();
+                assert!(
+                    h > 4 || (standalone_schedule && h >= 3 && !super::use_coprime(h, n / h, 2))
+                );
+            }
+        }
+        assert!(!preferred(3 * 5, 2, rader_inner));
+        assert!(preferred(10 * 17, 2, rader_inner));
+        for n in [27, 68, 77, 112] {
+            assert_eq!(preferred(n, 2, rader_inner), standalone_schedule);
         }
     }
-    assert!(!preferred(3 * 5, 2));
-    assert_eq!(preferred(3 * 9, 2), audit);
-    assert_eq!(preferred(4 * 17, 2), audit);
-    assert!(preferred(10 * 17, 2));
-    assert_eq!(preferred(7 * 11, 2), audit);
 }

@@ -19,7 +19,7 @@ simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]
 # Benchmark separate Rader inner FFTs on x86. AArch64 already uses them.
 planner-audit-outline = []
-# Compare one complex column with the four-column SSE2 f64 fallback.
+# Extend the standalone SSE2 f64 column schedule to Rader inner FFTs.
 planner-audit-columns = ["simd-audit-sse2"]
 
 [dependencies]

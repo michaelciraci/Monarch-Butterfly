@@ -15,8 +15,9 @@ Planning, allocation and output checks are outside the timer. A ratio of
 
 The **Focused FFT benchmarks** workflow runs on Linux x86 and ARM.
 It measures the production planner against RustFFT and runs a separate
-Rader experiment. An x86 job also compares SSE2 column schedules. Each job records raw trials, CPU details and target
-features. Use Python 3.9 or later to run the same checks locally.
+Rader experiment. An x86 job also compares SSE2 column schedules inside Rader.
+Each job records raw trials, CPU details and target features. Use Python
+3.9 or later to run the same checks locally.
 
 ```sh
 python3 -B crates/benches/quick.py
@@ -39,7 +40,7 @@ to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
-### SSE2 column experiment
+### SSE2 Rader column experiment
 
 Compare the standalone 112 FFT and its Rader caller at 113 on x86-64.
 
@@ -48,20 +49,21 @@ python3 -B crates/benches/quick.py --sse2-columns --sizes 112,113 --trials 8
 ```
 
 All four binaries force Monarch SSE2. RustFFT selects its backend automatically.
-`planner-audit-columns` enables `simd-audit-sse2` and tries a single column
-for the ordinary f64 four-column fallback. Native tiles and coprime
-permutations retain priority. Normal builds keep the existing planner.
+Standalone FFTs use the production schedule in every build. The experimental
+`planner-audit-columns` feature enables `simd-audit-sse2` and extends the
+standalone f64 column schedule to Rader's inner FFTs.
 
-| Variant | Column schedule | Rader inner FFTs |
+| Variant | Rader column schedule | Rader inner FFTs |
 | --- | --- | --- |
 | default | Current | Inline |
-| single | Single column | Inline |
+| single | Standalone | Inline |
 | outlined | Current | Separate calls |
-| both | Single column | Separate calls |
+| both | Standalone | Separate calls |
 
-The focused workflow runs eight trials per batch on one runner. Each variant
-occupies each launch position twice. With no size override the two batches
-cover 33 mixed lengths and seven Rader callers, with one JSON file per batch.
+The focused workflow runs eight trials on one runner. Each variant occupies
+each launch position twice. With no size override it covers seven Rader
+primes and their seven standalone inner lengths in one build per variant.
+Use the standalone lengths to check timing variation across builds.
 Each ratio is the median of per-trial ratios. Values below one favor the
 numerator. Check `both/single` for the effect of outlining with single columns,
 `both/outlined` for the effect of changing columns with outlining, and
@@ -136,7 +138,11 @@ tile qualifies, the planner keeps the fallback factorization.
 With two scalar lanes per vector, four simultaneous complex columns
 consume four registers per row. The planner uses a single column for
 heights above four when the height exceeds eight or the width exceeds
-sixteen. Both schedules use the same butterflies. The single-column
+sixteen. For standalone SSE2 f64 transforms, it also uses a single column
+for ordinary fallback passes with at least three rows. Native tiles and
+Good-Thomas permutations retain priority. Rader keeps the original pressure
+rule because its inner FFTs can behave differently in the convolution.
+Both schedules use the same butterflies. The single-column
 schedule gives LLVM independent lanes with only lane zero observable.
 The tiled schedule transposes groups of four before the second pass.
 

@@ -12,7 +12,7 @@ from sweep import HARNESS, ROOT, build, measure, reusable_trials, sizes_from_spe
 # Small, prime, power of two, four-row, and pressure-sensitive transforms.
 SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
 RADER_INNER = '96,97,108,109,138,139,180,181,190,191,192,193'
-
+SSE2_COLUMNS = '60,61,70,71,72,73,78,79,88,89,96,97,112,113'
 
 SSE2_VARIANTS = {
     'default': ['simd-audit-sse2'],
@@ -62,7 +62,7 @@ def report(rows, variants, trials):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--sse2-columns', action='store_true', help='compare SSE2 column schedules with and without Rader outlining')
+    mode.add_argument('--sse2-columns', action='store_true', help='compare SSE2 Rader inner column schedules with and without outlining')
     mode.add_argument('--rader-inner', action='store_true', help='measure Rader and its inner FFTs, comparing outlining on x86-64')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
     parser.add_argument('--trials', type=int, default=4, help='default 4')
@@ -70,6 +70,8 @@ def main():
     args = parser.parse_args()
     machine = platform.machine()
     sample = RADER_INNER if args.rader_inner else SAMPLE
+    if args.sse2_columns:
+        sample = SSE2_COLUMNS
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')

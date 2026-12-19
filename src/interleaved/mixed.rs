@@ -334,7 +334,12 @@ fn columns<
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+pub(super) fn apply<
+    T: FftRoots<N>,
+    const N: usize,
+    const INVERSE: bool,
+    const RADER_INNER: bool,
+>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
@@ -342,7 +347,7 @@ pub(super) fn apply<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
             const {
                 let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match scheduled_radix(N, T::Simd::LANES) {
-                    $(Some($h) => plan::<T, N, INVERSE, $h, { ($h as usize).div_ceil(4) }>,)+
+                    $(Some($h) => plan::<T, N, INVERSE, RADER_INNER, $h, { ($h as usize).div_ceil(4) }>,)+
                     _ => |_, _| unreachable!(),
                 };
                 kernel
@@ -358,6 +363,7 @@ fn plan<
     T: FftRoots<N>,
     const N: usize,
     const INVERSE: bool,
+    const RADER_INNER: bool,
     const HEIGHT: usize,
     const GROUPS: usize,
 >(
@@ -387,7 +393,7 @@ fn plan<
         ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
             const {
                 let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match N / HEIGHT {
-                    $($w => if single::preferred(N, T::Simd::LANES) {
+                    $($w => if single::preferred(N, T::Simd::LANES, RADER_INNER) {
                         single::apply::<T, N, INVERSE, HEIGHT, $w>
                     } else {
                         compose::<T, N, INVERSE, HEIGHT, $w, GROUPS, { ($w as usize).div_ceil(4) }>
