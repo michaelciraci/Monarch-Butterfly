@@ -394,7 +394,11 @@ fn plan<
             const {
                 let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match N / HEIGHT {
                     $($w => if single::preferred(N, T::Simd::LANES, RADER_INNER) {
-                        single::apply::<T, N, INVERSE, HEIGHT, $w>
+                        if RADER_INNER && cfg!(all(target_arch = "x86_64", feature = "planner-audit-columns")) {
+                            single::apply::<T, N, INVERSE, HEIGHT, $w, true>
+                        } else {
+                            single::apply::<T, N, INVERSE, HEIGHT, $w, false>
+                        }
                     } else {
                         compose::<T, N, INVERSE, HEIGHT, $w, GROUPS, { ($w as usize).div_ceil(4) }>
                     },)+

@@ -51,14 +51,16 @@ python3 -B crates/benches/quick.py --sse2-columns --sizes 112,113 --trials 8
 All four binaries force Monarch SSE2. RustFFT selects its backend automatically.
 Standalone FFTs use the production schedule in every build. The experimental
 `planner-audit-columns` feature enables `simd-audit-sse2` and extends the
-standalone f64 column schedule to Rader's inner FFTs.
+standalone f64 column schedule to Rader's inner FFTs. The experiment also
+unrolls the second-pass stores inside Rader to avoid copying full rows and
+gathering lane zero at width 28.
 
 | Variant | Rader column schedule | Rader inner FFTs |
 | --- | --- | --- |
 | default | Current | Inline |
-| single | Standalone | Inline |
+| single | Single, unrolled stores | Inline |
 | outlined | Current | Separate calls |
-| both | Standalone | Separate calls |
+| both | Single, unrolled stores | Separate calls |
 
 The focused workflow runs eight trials on one runner. Each variant occupies
 each launch position twice. With no size override it covers seven Rader

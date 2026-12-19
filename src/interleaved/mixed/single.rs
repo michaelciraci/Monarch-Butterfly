@@ -35,6 +35,7 @@ pub(super) fn apply<
     const INVERSE: bool,
     const HEIGHT: usize,
     const WIDTH: usize,
+    const UNROLL_STORES: bool,
 >(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
@@ -65,8 +66,16 @@ pub(super) fn apply<
     // to disjoint residues modulo HEIGHT.
     for bin in 0..HEIGHT {
         let bins = butterfly::<_, N, INVERSE, WIDTH, _>(|i| Row([output[i * HEIGHT + bin]; 4]));
-        for (i, value) in bins.into_iter().enumerate() {
-            output[i * HEIGHT + bin] = value.0[0];
+        // In Rader, LLVM can copy the full Row array and gather/scatter
+        // lane zero. Expose the fixed offsets in the column experiment.
+        if UNROLL_STORES {
+            super::unrolled::<_, WIDTH>(|i| {
+                output[i * HEIGHT + bin] = bins[i].0[0];
+            });
+        } else {
+            for (i, value) in bins.into_iter().enumerate() {
+                output[i * HEIGHT + bin] = value.0[0];
+            }
         }
     }
 }
