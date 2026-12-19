@@ -1576,11 +1576,11 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         assert_eq!(M + 1, N);
         let mut values = core::array::from_fn(|i| input[Self::POWERS[i]]);
         let mut spectrum = [Complex::new(T::zero(), T::zero()); M];
-        // Keep the standalone transform unchanged when measuring the effect
-        // of inlining both inner transforms into the convolution.
-        #[cfg(not(feature = "planner-audit-outline"))]
+        // On AArch64, keeping the two FFTs out of the convolution improves
+        // throughput without changing how standalone transforms are inlined.
+        #[cfg(not(any(target_arch = "aarch64", feature = "planner-audit-outline")))]
         use interleaved::apply as inner;
-        #[cfg(feature = "planner-audit-outline")]
+        #[cfg(any(target_arch = "aarch64", feature = "planner-audit-outline"))]
         #[inline(never)]
         fn inner<T: FftRoots<M>, const M: usize, const INVERSE: bool>(
             input: &[Complex<T>; M],

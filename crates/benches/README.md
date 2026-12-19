@@ -26,9 +26,11 @@ python3 -B crates/benches/quick.py --rader-inner --output target/rader-inner.jso
 
 Each build covers up to 20 lengths. The default is four trials.
 The Rader check pairs primes with their standalone inner FFTs.
-Only the outlined build enables `planner-audit-outline`, which puts
-the inner forward and inverse FFTs in separate functions. Launch order
-alternates each trial. The median paired `outlined/default` ratio measures
+On AArch64, the production Rader convolution calls separate functions for
+its inner forward and inverse FFTs. The focused check measures that build once
+per trial. On x86-64 it also builds with `planner-audit-outline` to test
+separate calls. Launch order alternates each trial on x86-64.
+The median paired `outlined/default` ratio measures
 the change, with values below one favoring separate calls.
 Compare CPU models before interpreting differences across runs.
 

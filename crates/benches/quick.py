@@ -47,7 +47,7 @@ def report(rows, variants, trials):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--rader-inner', action='store_true', help='compare inline and outlined inner FFTs in Rader')
+    parser.add_argument('--rader-inner', action='store_true', help='measure Rader and its inner FFTs, comparing outlining on x86-64')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
     parser.add_argument('--trials', type=int, default=4, help='default 4')
     parser.add_argument('--output', type=Path, default=ROOT / 'target/quick.json')
@@ -58,7 +58,7 @@ def main():
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
     features = {'default': []}
-    if args.rader_inner:
+    if args.rader_inner and machine == 'x86_64':
         features['outlined'] = ['planner-audit-outline']
     variants = {k: dict(sizes=sizes, features=v) for k, v in features.items()}
     result = dict(machine=machine, trials=args.trials, variants=variants, references={})

@@ -60,7 +60,9 @@ jobs:
           if [[ "$CHECK" == *-rader-inner ]]; then
             FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.RADER_INNER), sep=",")')
             export FFT_SIZES
-            cargo test --release --features planner-audit-outline --lib --test accuracy
+            features=()
+            if [[ "$CHECK" == x86-* ]]; then features+=(--features planner-audit-outline); fi
+            cargo test --release "${features[@]}" --lib --test accuracy
             args+=(--rader-inner)
           fi
           if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi

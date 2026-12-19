@@ -17,7 +17,7 @@ std = ["num-traits/std"]
 simd-audit-sse2 = []
 simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]
-# Isolate the two inner FFTs from the Rader caller during benchmarking.
+# Benchmark separate Rader inner FFTs on x86. AArch64 already uses them.
 planner-audit-outline = []
 
 [dependencies]

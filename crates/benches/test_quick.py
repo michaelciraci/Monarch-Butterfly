@@ -42,6 +42,19 @@ class FocusedBenchmarks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'missing'):
                 list(quick.compare(rows[:-1], doc['variants'], 3))
 
+    def test_rader_inner_uses_production_build_on_arm(self):
+        for machine in ('arm64', 'aarch64'):
+            with self.subTest(machine=machine), TemporaryDirectory() as tmp:
+                out = Path(tmp) / 'quick.json'
+                args = ['quick.py', '--rader-inner', '--output', str(out)]
+                with patch('sys.argv', args), patch('platform.machine', return_value=machine), \
+                        patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]), \
+                        patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
+                    quick.main()
+                self.assertEqual(build.call_count, 1)
+                self.assertEqual(build.call_args.args[-2:], (quick.sizes_from_spec(quick.RADER_INNER), []))
+                self.assertEqual(list(json.loads(out.read_text())['variants']), ['default'])
+
     def test_planner_families(self):
         for n in (136, 152, 184):
             self.assertEqual(planner(n, 'f32', True), 'interleaved-mixed')
