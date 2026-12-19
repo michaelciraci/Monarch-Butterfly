@@ -30,6 +30,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {check: x86-mixed-avx, runner: ubuntu-24.04}
+          - {check: x86-mixed-fma, runner: ubuntu-24.04}
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-rader-inner, runner: ubuntu-24.04}
           - {check: x86-sse2-columns, runner: ubuntu-24.04}
@@ -57,7 +59,15 @@ jobs:
             grep -Fx 'target_feature="avx"' target-cfg.txt
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
-          if [[ "$CHECK" == x86-sse2-columns ]]; then
+          if [[ "$CHECK" == x86-mixed-* ]]; then
+            backend=${CHECK#x86-mixed-}
+            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.MIXED), sep=",")')
+            export FFT_SIZES
+            for audit in "" ,planner-audit-head ,planner-audit-tail ,planner-audit-narrow; do
+              cargo test --release --features "simd-audit-$backend$audit" --lib --test accuracy
+            done
+            python3 -B crates/benches/quick.py --mixed "$backend" --sizes "$FFT_SIZES" --trials 8 --output quick.json | tee results.txt
+          elif [[ "$CHECK" == x86-sse2-columns ]]; then
             FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.SSE2_COLUMNS), sep=",")')
             export FFT_SIZES
             for features in simd-audit-sse2 planner-audit-columns \

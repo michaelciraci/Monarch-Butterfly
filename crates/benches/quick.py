@@ -12,6 +12,8 @@ from sweep import HARNESS, ROOT, build, measure, reusable_trials, sizes_from_spe
 # Small, prime, power of two, four-row, and pressure-sensitive transforms.
 SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
 RADER_INNER = '96,97,108,109,138,139,180,181,190,191,192,193'
+MIXED = '18,27,36,45,50,54,55,63,65,66,70,75,77,78,90,91,98,105,119,126'
+MIXED_AUDITS = ('head', 'tail', 'narrow')
 SSE2_COLUMNS = '60,61,70,71,72,73,78,79,88,89,96,97,112,113'
 
 SSE2_VARIANTS = {
@@ -62,6 +64,8 @@ def report(rows, variants, trials):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--mixed', choices=('avx', 'fma'),
+                      help='compare mixed-radix tile schedules on x86-64')
     mode.add_argument('--sse2-columns', action='store_true', help='compare SSE2 Rader inner column schedules with and without outlining')
     mode.add_argument('--rader-inner', action='store_true', help='measure Rader and its inner FFTs, comparing outlining on x86-64')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
@@ -72,6 +76,8 @@ def main():
     sample = RADER_INNER if args.rader_inner else SAMPLE
     if args.sse2_columns:
         sample = SSE2_COLUMNS
+    if args.mixed:
+        sample = MIXED
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
@@ -80,6 +86,13 @@ def main():
         if machine != 'x86_64':
             parser.error('--sse2-columns requires x86-64')
         features = SSE2_VARIANTS
+    if args.mixed:
+        if machine != 'x86_64':
+            parser.error('--mixed requires x86-64')
+        backend = 'simd-audit-' + args.mixed
+        features['default'] = [backend]
+        for name in MIXED_AUDITS:
+            features[name] = [backend, 'planner-audit-' + name]
     if args.rader_inner and machine == 'x86_64':
         features['outlined'] = ['planner-audit-outline']
     variants = {k: dict(sizes=sizes, features=v) for k, v in features.items()}
@@ -90,7 +103,7 @@ def main():
         rows = []
         for trial in range(args.trials):
             order = list(variants)
-            if args.sse2_columns:
+            if len(order) == 4:
                 # Balance positions and immediate predecessors over four trials.
                 order = [order[(trial + offset) % 4] for offset in (0, 1, 3, 2)]
             elif trial % 2:

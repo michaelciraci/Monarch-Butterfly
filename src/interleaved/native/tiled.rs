@@ -85,6 +85,9 @@ pub(crate) const fn tile_width(h: usize, c: usize, lanes: usize) -> Option<usize
     // Shared factors rule out the cheap three-row coprime permutation.
     // Keep two-lane doubles on their existing schedule.
     if h == 3 && c >= lanes && lanes >= 4 && c.is_multiple_of(h) {
+        #[cfg(all(target_arch = "x86_64", feature = "planner-audit-narrow"))]
+        return Some(4);
+        #[cfg(not(all(target_arch = "x86_64", feature = "planner-audit-narrow")))]
         return Some(lanes);
     }
     let width = unpadded_width(h, c, lanes);
@@ -131,6 +134,36 @@ pub(crate) const fn estimate(h: usize, c: usize, lanes: usize, original: bool) -
 #[inline(always)]
 fn start<const D: usize, const W: usize>(g: usize) -> usize {
     (g * W).min(D.saturating_sub(W))
+}
+
+const fn trim_overlap(c: usize, w: usize) -> bool {
+    cfg!(any(
+        feature = "planner-audit-head",
+        feature = "planner-audit-tail"
+    )) && w == 8
+        && c > w
+        && c < 2 * w
+}
+
+// For two overlapping input tiles, let either the first or last tile
+// write just its unique columns. Both loads remain full and in bounds.
+#[inline(always)]
+fn first_tiles<const C: usize, const W: usize>(
+    mut visit: impl FnMut(usize, core::ops::Range<usize>),
+) {
+    if trim_overlap(C, W) {
+        if cfg!(feature = "planner-audit-head") {
+            visit(0, 0..C - W);
+            visit(C - W, 0..W);
+        } else {
+            visit(0, 0..W);
+            visit(C - W, 2 * W - C..W);
+        }
+    } else {
+        for g in 0..C.div_ceil(W) {
+            visit(start::<C, W>(g), 0..W);
+        }
+    }
 }
 
 #[inline(always)]
@@ -191,45 +224,53 @@ fn passes<
         // SAFETY: W equals the backend width and the whole chunk is initialized.
         unsafe { B::load(lanes.as_ptr()) }
     };
-    for g in 0..C.div_ceil(W) {
-        let c = start::<C, W>(g);
-        let bins = butterfly::<Pack<T, B>, N, INVERSE, H, _>(|r| {
-            let (re, im) = B::split(input[r * C + c..].first_chunk().unwrap());
-            Pack { re, im }
-        });
-        for h in 0..H.div_ceil(W) {
-            let r = start::<H, W>(h);
-            // Finish one tile before starting the next. Only its W products
-            // must be available together for the register transpose.
-            let tile: [_; W] = from_fn(|i| {
-                // Duplicate the untwiddled bin in the unused lane.
-                let k = if H < W && i >= H { 0 } else { r + i };
-                let x = bins[k];
-                if k == 0 {
-                    return x;
-                }
-                let a = load(&wr[k], c);
-                let b = load(&wi[k], c);
-                let neg_b = B::sub(B::splat(-T::zero()), b);
-                let (minus_sin, sin) = if INVERSE { (neg_b, b) } else { (b, neg_b) };
-                Pack::<T, B> {
-                    re: B::mul_add(x.re, a, B::mul(x.im, minus_sin)),
-                    im: B::mul_add(x.im, a, B::mul(x.re, sin)),
-                }
+    first_tiles::<C, W>(
+        #[inline(always)]
+        |c, columns| {
+            let bins = butterfly::<Pack<T, B>, N, INVERSE, H, _>(|r| {
+                let (re, im) = B::split(input[r * C + c..].first_chunk().unwrap());
+                Pack { re, im }
             });
-            let real = B::transpose(tile.map(|x| x.re));
-            let imag = B::transpose(tile.map(|x| x.im));
-            for j in 0..W {
-                let dst_re = re[c + j][r..].first_chunk_mut::<W>().unwrap();
-                let dst_im = im[c + j][r..].first_chunk_mut::<W>().unwrap();
-                // SAFETY: Each destination is a complete writable vector.
-                unsafe {
-                    B::store(dst_re.as_mut_ptr(), real[j]);
-                    B::store(dst_im.as_mut_ptr(), imag[j]);
+            for h in 0..H.div_ceil(W) {
+                let r = start::<H, W>(h);
+                // Finish one tile before starting the next. Only its W products
+                // must be available together for the register transpose.
+                let product = |i: usize| {
+                    // Duplicate the untwiddled bin in the unused lane.
+                    let k = if H < W && i >= H { 0 } else { r + i };
+                    let x = bins[k];
+                    if k == 0 {
+                        return x;
+                    }
+                    let a = load(&wr[k], c);
+                    let b = load(&wi[k], c);
+                    let neg_b = B::sub(B::splat(-T::zero()), b);
+                    let (minus_sin, sin) = if INVERSE { (neg_b, b) } else { (b, neg_b) };
+                    Pack::<T, B> {
+                        re: B::mul_add(x.re, a, B::mul(x.im, minus_sin)),
+                        im: B::mul_add(x.im, a, B::mul(x.re, sin)),
+                    }
+                };
+                // Keep both tiles inline when the benchmark expands the loop.
+                let tile: [_; W] = if trim_overlap(C, W) {
+                    super::super::mixed::unrolled(product)
+                } else {
+                    from_fn(product)
+                };
+                let real = B::transpose(tile.map(|x| x.re));
+                let imag = B::transpose(tile.map(|x| x.im));
+                for j in columns.clone() {
+                    let dst_re = re[c + j][r..].first_chunk_mut::<W>().unwrap();
+                    let dst_im = im[c + j][r..].first_chunk_mut::<W>().unwrap();
+                    // SAFETY: Each destination is a complete writable vector.
+                    unsafe {
+                        B::store(dst_re.as_mut_ptr(), real[j]);
+                        B::store(dst_im.as_mut_ptr(), imag[j]);
+                    }
                 }
             }
-        }
-    }
+        },
+    );
     for g in 0..H.div_ceil(W) {
         let c = start::<H, W>(g);
         let bins = butterfly::<Pack<T, B>, N, INVERSE, C, _>(|r| Pack {
@@ -289,7 +330,12 @@ mod tests {
         let single = <f32 as FftScalar>::Simd::LANES;
         let double = <f64 as FftScalar>::Simd::LANES;
         assert!(tile_width(3, 4, single).is_none());
-        assert!(matches!(tile_width(3, 9, single), Some(w) if w == single));
+        let padded = if cfg!(feature = "planner-audit-narrow") {
+            4
+        } else {
+            single
+        };
+        assert!(matches!(tile_width(3, 9, single), Some(w) if w == padded));
         assert!(matches!(tile_width(3, 15, double), Some(4)) == (double == 4));
         assert!(matches!(tile_width(4, 9, single), Some(4)));
         assert!(matches!(tile_width(5, 7, single), Some(4)));
@@ -354,6 +400,33 @@ mod tests {
         check::<f32, crate::sse_backend::F32, 4>();
         check::<f32, <f32 as FftScalar>::Simd, { <f32 as FftScalar>::Simd::LANES }>();
         check::<f64, <f64 as FftScalar>::Simd, { <f64 as FftScalar>::Simd::LANES }>();
+    }
+
+    #[test]
+    fn first_pass_writes_every_column() {
+        fn check<const C: usize>() {
+            let mut visits = [0; C];
+            first_tiles::<C, 8>(|offset, lanes| {
+                assert!(offset + 8 <= C && lanes.end <= 8);
+                for lane in lanes {
+                    visits[offset + lane] += 1;
+                }
+            });
+            assert!(visits.iter().all(|&n| n > 0));
+            if cfg!(any(
+                feature = "planner-audit-head",
+                feature = "planner-audit-tail"
+            )) && C < 16
+            {
+                assert_eq!(visits, [1; C]);
+            }
+        }
+        check::<8>();
+        check::<9>();
+        check::<11>();
+        check::<15>();
+        check::<16>();
+        check::<17>();
     }
 
     #[test]

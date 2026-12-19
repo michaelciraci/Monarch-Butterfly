@@ -42,6 +42,35 @@ class FocusedBenchmarks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'missing'):
                 list(quick.compare(rows[:-1], doc['variants'], 3))
 
+    def test_mixed_balances_four_builds_on_one_backend(self):
+        sizes = quick.sizes_from_spec(quick.MIXED)
+        self.assertEqual(len(set(sizes)), 20)
+        for n in sizes:
+            self.assertEqual(planner(n, 'f32', True), 'interleaved-mixed')
+        for backend in ('avx', 'fma'):
+            with self.subTest(backend=backend), TemporaryDirectory() as tmp:
+                out = Path(tmp) / 'quick.json'
+                args = ['quick.py', '--mixed', backend, '--trials', '8', '--output', str(out)]
+                with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                        patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]) as run, \
+                        patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
+                    quick.main()
+                flags = ['simd-audit-' + backend]
+                self.assertEqual([call.args[-2:] for call in build.call_args_list], [
+                    (sizes, flags), (sizes, flags + ['planner-audit-head']),
+                    (sizes, flags + ['planner-audit-tail']), (sizes, flags + ['planner-audit-narrow'])])
+                names = list(json.loads(out.read_text())['variants'])
+                self.assertEqual(names, ['default', 'head', 'tail', 'narrow'])
+                launches = [call.args[1] for call in run.call_args_list]
+                for position in range(4):
+                    self.assertCountEqual(launches[position::4], names * 2)
+
+    def test_mixed_rejects_arm(self):
+        with patch('sys.argv', ['quick.py', '--mixed', 'avx']), \
+                patch('platform.machine', return_value='arm64'), \
+                redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            quick.main()
+
     def test_sse2_columns_pairs_the_same_backend(self):
         times = {'default': [100] * 4, 'single': [100, 200, 400, 800],
                  'outlined': [50] * 4, 'both': [100, 100, 200, 800]}
