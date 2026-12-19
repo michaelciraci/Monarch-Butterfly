@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from sweep import HARNESS, ROOT, build, measure, reusable_trials, sizes_from_spec
 
 # Nine const-generic schedules followed by three production controls.
-CONST_SCHEDULE = '24,27,36,48,54,81,108,135,162,32,77,109'
+CONST_SCHEDULE = '24,27,36,48,54,81,108,135,162,32,109,191'
 # Small, prime, power of two, four-row, and pressure-sensitive transforms.
 SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
 RADER_INNER = '96,97,108,109,138,139,180,181,190,191,192,193'

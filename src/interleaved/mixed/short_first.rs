@@ -27,20 +27,79 @@ butterflies!(impl_transforms, at);
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
-// Hold the factor pairs fixed for the experiment. Resolve the function
-// pointer in const evaluation so only the requested shape is instantiated.
+// Choose the closest supported pair with the smaller butterfly first.
+// This reproduces the original nine shapes without a length table.
+const fn height(n: usize) -> Option<usize> {
+    let mut i = RADICES.len();
+    while i > 0 {
+        i -= 1;
+        let h = RADICES[i];
+        let w = n / h;
+        if h > w || w < 4 || !n.is_multiple_of(h) {
+            continue;
+        }
+        let mut j = i;
+        while j < RADICES.len() {
+            if RADICES[j] == w {
+                return Some(h);
+            }
+            j += 1;
+        }
+    }
+    None
+}
+
+// Resolve both dimensions in const evaluation. Only the selected pair
+// reaches the runtime kernel, even in a build using just one length.
 pub(super) const fn select<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 ) -> Option<Kernel<T, N>> {
-    macro_rules! shapes {
-        ($(($h:literal, $w:literal)),+) => {
-            match N {
-                $(n if n == $h * $w => Some(apply::<T, N, INVERSE, $h, $w,
-                    { ($w as usize).div_ceil(4) }, { ($h as usize).div_ceil(4) }>),)+
+    macro_rules! select_height {
+        ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
+            match height(N) {
+                $(Some($h) => Some(select_width::<T, N, INVERSE, $h, { ($h as usize).div_ceil(4) }>()),)+
                 _ => None,
             }
         };
     }
-    shapes!(
+    butterflies!(select_height, at)
+}
+
+const fn select_width<
+    T: FftRoots<N>,
+    const N: usize,
+    const INVERSE: bool,
+    const H: usize,
+    const GROUPS: usize,
+>() -> Kernel<T, N>
+where
+    [Row<T>; H]: Transform<Scalar = T>,
+{
+    macro_rules! select {
+        ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
+            match N / H {
+                $($w => apply::<T, N, INVERSE, H, $w, { ($w as usize).div_ceil(4) }, GROUPS>,)+
+                _ => unreachable!(),
+            }
+        };
+    }
+    butterflies!(select, at)
+}
+
+#[test]
+fn covers_every_mixed_shape() {
+    let mut count = 0;
+    for n in 1..=crate::MAX_LEN {
+        let chosen = height(n);
+        assert_eq!(chosen.is_some(), super::supports(n), "{n}");
+        if let Some(h) = chosen {
+            count += usize::from(!n.is_power_of_two());
+            let w = n / h;
+            assert!(h <= w && w >= 4 && h * w == n);
+            assert!(RADICES.contains(&h) && RADICES.contains(&w));
+        }
+    }
+    assert_eq!(count, 117);
+    for (h, w) in [
         (4, 6),
         (3, 9),
         (6, 6),
@@ -49,8 +108,10 @@ pub(super) const fn select<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         (9, 9),
         (9, 12),
         (9, 15),
-        (9, 18)
-    )
+        (9, 18),
+    ] {
+        assert_eq!(height(h * w), Some(h));
+    }
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]

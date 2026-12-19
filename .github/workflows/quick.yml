@@ -100,3 +100,53 @@ jobs:
             target-cfg.txt
             cpu.txt
           if-no-files-found: error
+
+  const-sweep:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6]
+    env:
+      CARGO_BUILD_JOBS: '1'
+      RUSTFLAGS: '-C target-cpu=native'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check and time all three x86 backends
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          mkdir measurements
+          LC_ALL=C lscpu > measurements/cpu.txt
+          rustc -C target-cpu=native --print cfg > measurements/target-cfg.txt
+          grep -Fx 'target_feature="avx"' measurements/target-cfg.txt
+          grep -Fx 'target_feature="fma"' measurements/target-cfg.txt
+          python3 -B crates/benches/const_sweep.py measurements --shard ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: const-shard-${{ matrix.shard }}
+          path: measurements/
+          if-no-files-found: error
+
+  const-report:
+    needs: const-sweep
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: const-shard-*
+          path: shards
+      - name: Compare paired trials by backend, precision and shape
+        shell: bash
+        run: |
+          python3 -B crates/benches/const_sweep.py shards | tee schedule.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: const-report
+          path: |
+            schedule-cases.csv
+            schedule.md
+          if-no-files-found: error

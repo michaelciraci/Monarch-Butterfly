@@ -46,22 +46,48 @@ Run the x86-const-schedule experiment on the current CPU.
 
 ```sh
 export CARGO_BUILD_JOBS=1
-export FFT_SIZES=24,27,36,48,54,81,108,135,162,32,77,109
+export FFT_SIZES=24,27,36,48,54,81,108,135,162,32,109,191
 cargo test --release --features planner-audit-const --lib --test accuracy
 python3 -B crates/benches/quick.py --const-schedule --trials 6 --output target/const-schedule.json
 ```
 
-The first nine lengths use the smaller radix first in the experimental
+The experimental schedule covers all 117 standalone mixed-radix lengths.
+It uses the closest supported factor pair, smaller radix first, in the
 [const-generic kernel](../../src/interleaved/mixed/short_first.rs).
 Each row has four interleaved complex samples. Any short input group
 comes first, and the second pass reads transposed operands directly.
 A const expression selects the kernel for the requested length.
-Lengths 32, 77 and 109 are unchanged controls. Rader inner transforms
+Lengths 32, 109 and 191 are unchanged controls. Rader inner transforms
 always use the production schedule.
 
 The harness alternates launch order. Values below one in const/default
 mean the experiment was faster. The combined summary includes controls.
 Compare the per-length rows on the same CPU before selecting a schedule.
+
+On branch pushes the focused workflow also runs seven x86 shards. Each
+runner tests SSE2, AVX and AVX+FMA in separate builds, checks accuracy,
+then times both implementations on that runner for six paired trials.
+Every shard includes the same three controls and up to 17 target lengths.
+The overrides select Monarch's backend. RustFFT plans automatically.
+Runner CPUs can vary between shards. Each shard records the CPU, compiler,
+target features and raw timings. To reproduce one shard on Linux x86-64
+with AVX and FMA, run from the root with stable Rust.
+
+```sh
+CARGO_BUILD_JOBS=1 RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/const_sweep.py target/const-shard-0 --shard 0
+```
+
+The const-report artifact contains schedule-cases.csv and schedule.md.
+To regenerate it at the measured commit, pass the directory containing
+the seven downloaded shard folders to `python3 -B crates/benches/const_sweep.py`.
+The report lists median paired time ratios by case and geometric mean
+changes by group. Wins use each binary's median ratio against RustFFT.
+The pilot group contains the original nine lengths. New covers the other
+108. Short rows have height below four. Aligned shapes have both axes
+divisible by four. Partial covers the remaining shapes. Width and
+divisibility groups overlap these categories. Controls stay separate.
+Check the worst regressions, reference drift and new lengths before
+applying any group result to production.
 
 ### SSE2 Rader column experiment
 
