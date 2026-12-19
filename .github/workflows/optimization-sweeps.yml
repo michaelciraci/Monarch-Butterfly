@@ -1,0 +1,42 @@
+name: Optimization sweeps
+
+on:
+  push:
+    branches: [convert-proc-macro-to-const-generics]
+
+permissions:
+  contents: read
+
+jobs:
+  revisions:
+    runs-on: ubuntu-24.04
+    if: ${{ !github.event.deleted }}
+    outputs:
+      commits: ${{ steps.select.outputs.commits }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: select
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # Compare each library change to its first parent, even in a batch.
+          # On branch creation or rewritten history, only audit the new tip.
+          range=HEAD^1..HEAD
+          if git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null; then
+            range="$BEFORE..HEAD"
+          fi
+          commits=$(git rev-list --first-parent --reverse "$range" -- src/ Cargo.toml | jq -Rsc 'split("\n") | map(select(length > 0))')
+          echo "commits=$commits" >> "$GITHUB_OUTPUT"
+
+  benchmark:
+    needs: revisions
+    if: needs.revisions.outputs.commits != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: ${{ fromJSON(needs.revisions.outputs.commits) }}
+    uses: ./.github/workflows/backend-audit.yml
+    with:
+      revision: ${{ matrix.revision }}

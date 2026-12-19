@@ -71,9 +71,15 @@ def runner(meta):
 def check_schedule(meta, scheduled, cost=False):
     expected = 'simd-audit-scheduled' if scheduled else None
     if cost:
-        expected = 'planner-audit-cost'
-        if 'control_feature' not in meta or meta['control_feature'] is not None:
+        # Archived sweeps enabled the cost search on the candidate.
+        if meta.get('candidate_feature') == 'planner-audit-cost' and meta.get('control_feature', '') is None:
+            return
+        if meta.get('control_feature') != 'planner-audit-standard':
             raise ValueError('expected the standard scheduler as the cost control')
+        if 'candidate_feature' not in meta:
+            raise ValueError('missing candidate feature for this scorecard')
+    elif not scheduled and meta.get('control_feature') is not None:
+        raise ValueError('unexpected control feature for this scorecard')
     if meta.get('candidate_feature') != expected:
         raise ValueError('unexpected candidate feature for this scorecard')
 

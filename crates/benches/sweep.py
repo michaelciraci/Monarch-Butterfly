@@ -116,8 +116,8 @@ def main():
     elif args.scheduled or args.cost:
         meta['regression'] = dict(revision=meta['revision'], dirty_checkout=meta['dirty_checkout'],
                                   plan_changes=[], declared_sizes=[])
-        meta['candidate_feature'] = 'planner-audit-cost' if args.cost else 'simd-audit-scheduled'
-        meta['control_feature'] = None if args.cost else 'simd-audit-interleaved'
+        meta['candidate_feature'] = None if args.cost else 'simd-audit-scheduled'
+        meta['control_feature'] = 'planner-audit-standard' if args.cost else 'simd-audit-interleaved'
     else:
         meta['candidate_feature'] = 'planner-audit-coprime'
         meta['control_feature'] = 'planner-audit-twiddled'
@@ -133,7 +133,8 @@ def main():
         for name, feature in variants.items():
             features = [feature] if feature else []
             if not args.baseline:
-                builds[name] = new, features + [meta['candidate_feature']]
+                candidate_feature = meta['candidate_feature']
+                builds[name] = new, features + ([candidate_feature] if candidate_feature else [])
                 prefix = 'twiddled_' if args.twiddled else 'previous_'
                 control_feature = meta['control_feature']
                 builds[prefix + name] = new, features + ([control_feature] if control_feature else [])

@@ -24,7 +24,9 @@ simd-audit-twiddle-rows = ["simd-audit-portable-loop"]
 simd-audit-interleaved = []
 simd-audit-scheduled = []
 # Compare architecture-aware factorization with the standard schedule.
-planner-audit-cost = []
+planner-audit-standard = []
+# Isolate the two inner FFTs from the Rader caller during benchmarking.
+planner-audit-outline = []
 simd-audit-tiles = ["simd-audit-scheduled"]
 simd-audit-native-split = ["simd-audit-split"]
 simd-audit-split = ["simd-audit-twiddle-rows"]

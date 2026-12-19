@@ -109,8 +109,8 @@ class RegressionReport(unittest.TestCase):
                         self.assertTrue((path / 'bin' / control).exists())
                     elif mode == 'cost':
                         backend = [regressions.IMPLEMENTATIONS[name]]
-                        self.assertEqual(features, backend + ['planner-audit-cost'])
-                        self.assertEqual(builds[control], (source, backend))
+                        self.assertEqual(features, backend)
+                        self.assertEqual(builds[control], (source, backend + ['planner-audit-standard']))
                         scorecard.check_schedule(doc['metadata'], False, cost=True)
                     elif mode == 'scheduled':
                         backend = [regressions.IMPLEMENTATIONS[name]]
@@ -211,6 +211,15 @@ class RegressionReport(unittest.TestCase):
         del doc['metadata']['automatic_x86']
         self.assertEqual(len(list(regressions.paired_cases(doc, 'new', 'old'))), 24)
 
+    def test_cost_metadata_requires_an_explicit_pair(self):
+        scorecard.check_schedule(dict(candidate_feature='planner-audit-cost', control_feature=None),
+                                 False, cost=True)
+        for meta in [dict(control_feature='planner-audit-standard'),
+                     dict(candidate_feature='planner-audit-cost', control_feature='planner-audit-standard'),
+                     dict(candidate_feature=None, control_feature=None)]:
+            with self.assertRaises(ValueError):
+                scorecard.check_schedule(meta, False, cost=True)
+
     def test_cost_scorecard_requires_standard_control_on_same_commit(self):
         cases = {(n, p, d) for n in (8, 17) for p in ('f32', 'f64') for d in ('forward', 'inverse')}
         with TemporaryDirectory() as tmp, patch.object(regressions, 'CASES', cases), patch.object(scorecard, 'CASES', cases):
@@ -220,7 +229,7 @@ class RegressionReport(unittest.TestCase):
                 path.mkdir()
                 doc = shard(system, cpu)
                 doc['metadata']['regression']['revision'] = 'new'
-                doc['metadata'].update(candidate_feature='planner-audit-cost', control_feature=None)
+                doc['metadata'].update(candidate_feature=None, control_feature='planner-audit-standard')
                 (path / 'results.json').write_text(json.dumps(doc))
             self.assertEqual(len(scorecard.collect(root, 'new', cost=True)), 5)
             rows, _, _ = regressions.collect(root, 'new', 'new', cost=True)
@@ -229,6 +238,8 @@ class RegressionReport(unittest.TestCase):
                 regressions.collect(root, 'new', 'old', cost=True)
             with self.assertRaisesRegex(ValueError, 'candidate feature'):
                 scorecard.collect(root, 'new', scheduled=True)
+            with self.assertRaisesRegex(ValueError, 'control feature'):
+                scorecard.collect(root, 'new')
             doc['metadata']['control_feature'] = 'simd-audit-interleaved'
             (path / 'results.json').write_text(json.dumps(doc))
             with self.assertRaisesRegex(ValueError, 'standard scheduler'):

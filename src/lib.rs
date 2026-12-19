@@ -1579,7 +1579,19 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         assert_eq!(M + 1, N);
         let mut values = core::array::from_fn(|i| input[Self::POWERS[i]]);
         let mut spectrum = [Complex::new(T::zero(), T::zero()); M];
-        interleaved::apply::<T, M, false>(&values, &mut spectrum);
+        // Keep the standalone transform unchanged when measuring the effect
+        // of inlining both inner transforms into the convolution.
+        #[cfg(not(feature = "planner-audit-outline"))]
+        use interleaved::apply as inner;
+        #[cfg(feature = "planner-audit-outline")]
+        #[inline(never)]
+        fn inner<T: FftRoots<M>, const M: usize, const INVERSE: bool>(
+            input: &[Complex<T>; M],
+            output: &mut [Complex<T>; M],
+        ) {
+            interleaved::apply::<T, M, INVERSE>(input, output);
+        }
+        inner::<T, M, false>(&values, &mut spectrum);
         // The inner DC bin already sums every sample except input[0].
         output[0] = input[0] + spectrum[0];
         let kernel = const {
@@ -1593,7 +1605,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             k
         };
         interleaved::multiply_spectrum(&mut spectrum, &kernel[..M]);
-        interleaved::apply::<T, M, true>(&spectrum, &mut values);
+        inner::<T, M, true>(&spectrum, &mut values);
         output[1] = input[0] + values[0];
         for i in 1..M {
             output[Self::POWERS[M - i]] = input[0] + values[i];

@@ -1,6 +1,11 @@
 name: Full backend scorecard
 
 on:
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       cost:
@@ -24,6 +29,7 @@ permissions:
   contents: read
 
 env:
+  ARTIFACT_PREFIX: ${{ inputs.revision && format('{0}-', inputs.revision) || '' }}
   BENCHMARK_BASELINE: ${{ (inputs.cost || inputs.scheduled) && github.sha || inputs.baseline_sha || 'HEAD^1' }}
   COMPARISON_FLAG: ${{ inputs.cost && '--cost' || inputs.scheduled && '--scheduled' || '' }}
 
@@ -54,6 +60,7 @@ jobs:
           exit 1
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.revision || github.sha }}
           fetch-depth: 0
       - name: Check out the baseline for same-run comparisons
         if: ${{ !inputs.scheduled && !inputs.cost }}
@@ -97,7 +104,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.host.name }}-backend-audit-${{ matrix.sizes }}
+          name: ${{ env.ARTIFACT_PREFIX }}${{ matrix.host.name }}-backend-audit-${{ matrix.sizes }}
           path: ${{ runner.temp }}/backend-audit/
           if-no-files-found: warn
           retention-days: 7
@@ -108,12 +115,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.revision || github.sha }}
           fetch-depth: 0
       - name: Check paired scoring
         run: python3 -B -m unittest discover -s crates/benches -p 'test_*.py'
       - uses: actions/download-artifact@v4
         with:
-          pattern: '*-backend-audit-*'
+          pattern: "${{ env.ARTIFACT_PREFIX }}*-backend-audit-*"
           path: ${{ runner.temp }}/shards
       - name: Publish RustFFT scorecards and Monarch regressions
         shell: bash
@@ -121,15 +129,15 @@ jobs:
           AFFECTED_SIZES: ${{ inputs.affected_sizes }}
         run: |
           set -o pipefail
-          python3 -B crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" $COMPARISON_FLAG \
+          python3 -B crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$(git rev-parse HEAD)" $COMPARISON_FLAG \
             --csv reusable.csv --cases-csv reusable-cases.csv \
             | tee reusable.md >> "$GITHUB_STEP_SUMMARY"
-          python3 -B crates/benches/regressions.py "$RUNNER_TEMP/shards" --revision "$GITHUB_SHA" $COMPARISON_FLAG \
+          python3 -B crates/benches/regressions.py "$RUNNER_TEMP/shards" --revision "$(git rev-parse HEAD)" $COMPARISON_FLAG \
             --baseline "$(git rev-parse "$BENCHMARK_BASELINE")" --affected-sizes "$AFFECTED_SIZES" \
             | tee regressions.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: backend-scorecard
+          name: ${{ env.ARTIFACT_PREFIX }}backend-scorecard
           path: |
             reusable.md
             reusable.csv

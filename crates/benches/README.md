@@ -13,11 +13,12 @@ Planning, allocation and output checks are outside the timer. A ratio of
 
 ## Focused checks
 
-The **Focused FFT benchmarks** workflow runs eight jobs per architecture
+The **Focused FFT benchmarks** workflow runs
 on Linux x86 and ARM for kernel or benchmark pushes to the development
 branch. The jobs compare automatic selection against RustFFT, column
 schedules, prime plans, portable kernels, square layouts, split blocks,
-split butterfly arithmetic and native SIMD tiles.
+split butterfly arithmetic, native SIMD tiles, Rader inner transforms and
+factor costs. Linux x86 also checks forced SSE2 factor costs.
 Each publishes its summary, raw trials,
 CPU details (`cpu.txt`) and Rust target features (`target-cfg.txt`).
 Check the CPU model before comparing jobs or runs.
@@ -61,16 +62,17 @@ emulate an SSE2-only processor. To use this reference alone, run
 `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2` on x86-64.
 On ARM the column test compares NEON against automatic RustFFT.
 
-### SIMD factor selection experiment
+### SIMD factor selection
 
 Run `python3 -B crates/benches/quick.py --cost native` to compare the
-standard scheduler with `planner-audit-cost`. The focused workflow records
+standard scheduler (`planner-audit-standard`) with the default cost planner.
+The focused workflow records
 `quick-arm-cost` and `quick-x86-cost`. On x86-64, `--cost sse2` forces SSE2
 in both builds and runs the automatic and SSE RustFFT references separately
 (`quick-x86-sse2-cost`). Each sample includes unchanged controls.
 The final column is the median of paired candidate/control times.
 
-The experiment keeps the regular four-column plan as a fallback. It
+The default planner keeps the regular four-column plan as a fallback. It
 searches the same factor pairs for a split layout accepted by the native
 scheduler. Each pair uses the widest supported vector that fits both
 dimensions, including the existing 128-bit fallback on AVX. The smaller
@@ -211,13 +213,31 @@ different change. The final columns show paired median tiles/overlap and
 scheduled/tiles time ratios. Values below 1 favor the numerator.
 No audit feature is enabled by default.
 
+### Rader inner transforms
+
+Run `python3 -B crates/benches/quick.py --rader-inner` or inspect
+`quick-x86-rader-inner` and `quick-arm-rader-inner`. Compare primes with their standalone inner FFTs
+on the same CPU. The control uses interleaved kernels and `scheduled`
+uses the default planner. The two outlined builds enable
+`planner-audit-outline` to keep the inner forward and inverse FFTs in
+separate functions. This leaves standalone transforms unchanged.
+Compare `outlined/scheduled` to measure the effect on the default plan
+and `outlined/interleaved_outlined` to compare layouts with the same
+call boundaries. Group results by CPU model before drawing conclusions.
+
 ## Full CI reports
 
-The manual **Full backend scorecard** workflow runs the same benchmark on Apple
+On normal pushes to `convert-proc-macro-to-const-generics`, **Optimization
+sweeps** runs a full comparison against the first parent for each first-parent
+commit changing `src/` or `Cargo.toml`. Automatic runs prefix artifacts with
+the commit SHA. On branch creation or a history rewrite, only the tip is
+checked for library changes.
+
+The **Full backend scorecard** workflow also runs manually on Apple
 Silicon, Linux ARM and Linux x86. Open the job summary for results or
 download the `backend-scorecard` artifact.
 
-To benchmark the experimental factor planner across all 4,000 cases,
+To benchmark the default factor planner across all 4,000 cases,
 check only `cost` in **Run workflow** or run this from the pushed branch.
 
 ```sh
@@ -225,7 +245,7 @@ gh workflow run backend-audit.yml --ref "$(git branch --show-current)" -f cost=t
 ```
 
 Both builds use the selected commit and identical backend settings.
-Only the candidate enables `planner-audit-cost`. The reusable scorecard
+Only the control enables `planner-audit-standard`. The reusable scorecard
 compares that candidate with RustFFT. In the regression files,
 `current_ns` measures the candidate and `previous_ns` measures the standard
 scheduler. Ratios below 1 favor the candidate. This mode ignores

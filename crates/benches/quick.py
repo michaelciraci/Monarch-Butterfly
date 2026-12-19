@@ -17,6 +17,7 @@ COLUMNS = '28,55,77,81,88,95,108,120,136,145,153,155,161,170,171,187,190,192'
 PORTABLE = '8,16,25,32,49,55,64,68,81,96,100,109,121,136,144,153,169,181'
 NATIVE = '10,12,14,15,18,21,55,64,92,114,116,124,138,139,145,155,161,186,190,191'
 SQUARES = '16,25,49,64,81,100,121,144,169'
+RADER_INNER = '96,97,108,109,138,139,180,181,190,191,192,193'
 PRIMES = '17,29,41,53,59,61,67,71,73,79,97,103,109,137,163,181,193,199'
 
 
@@ -32,6 +33,9 @@ def cost_sizes(machine, backend):
 def paired_columns(variants):
     if 'arithmetic' in variants:
         yield 'arithmetic', 'split4'
+    if 'outlined' in variants:
+        yield 'outlined', 'scheduled'
+        yield 'outlined', 'interleaved_outlined'
     if 'tiles' in variants:
         yield 'tiles', 'overlap'
         yield 'scheduled', 'tiles'
@@ -83,6 +87,7 @@ def main():
     mode.add_argument('--split-blocks', action='store_true', help='compare split rows with full and four-column loops')
     mode.add_argument('--native-split', action='store_true', help='compare intrinsics, overlapping columns, native tiles and scheduled tiles')
     mode.add_argument('--split-arithmetic', action='store_true', help='compare split butterfly arithmetic with intrinsics, loop and Split4')
+    mode.add_argument('--rader-inner', action='store_true', help='compare inline and outlined inner FFTs in Rader')
     mode.add_argument('--rader', action='store_true', help='pair interleaved Rader with the previous prime plans')
     mode.add_argument('--columns', action='store_true', help='pair narrow f64 with four columns on SSE2 or NEON')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
@@ -93,9 +98,11 @@ def main():
     sample = PRIMES if args.rader else COLUMNS if args.columns else SAMPLE
     if args.portable:
         sample = PORTABLE
-    layout_mode = args.square_layouts or args.split_blocks or args.split_arithmetic or args.native_split
+    layout_mode = args.square_layouts or args.split_blocks or args.split_arithmetic or args.native_split or args.rader_inner
     if layout_mode:
         sample = NATIVE if args.native_split else SQUARES
+    if args.rader_inner:
+        sample = RADER_INNER
     if args.cost:
         if machine not in ('arm64', 'aarch64', 'x86_64') or (args.cost == 'sse2' and machine != 'x86_64'):
             parser.error('cost comparison requires native ARM or x86_64, or SSE2 on x86_64')
@@ -109,7 +116,8 @@ def main():
         if args.cost == 'sse2':
             features['default'] = ['simd-audit-sse2']
             references.append('sse')
-        features['cost'] = features['default'] + ['planner-audit-cost']
+        features['cost'] = features['default'].copy()
+        features['default'].append('planner-audit-standard')
     if args.portable or layout_mode:
         if machine not in ('arm64', 'aarch64', 'x86_64'):
             parser.error('portable comparison requires the interleaved planner on x86_64 or aarch64')
@@ -117,6 +125,10 @@ def main():
     if args.square_layouts or args.split_blocks:
         features['default'] = ['simd-audit-portable-loop']
         features['roots'] = ['simd-audit-twiddle-rows']
+    if args.rader_inner:
+        features['scheduled'] = []
+        features['interleaved_outlined'] = ['simd-audit-interleaved', 'planner-audit-outline']
+        features['outlined'] = ['planner-audit-outline']
     if args.native_split:
         features['overlap'] = ['simd-audit-native-split']
         features['tiles'] = ['simd-audit-tiles']

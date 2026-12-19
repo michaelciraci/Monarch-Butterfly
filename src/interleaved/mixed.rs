@@ -60,7 +60,7 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
 const fn scheduled_radix(n: usize, lanes: usize) -> Option<usize> {
     let original = radix(n);
     if cfg!(all(
-        feature = "planner-audit-cost",
+        not(feature = "planner-audit-standard"),
         any(target_arch = "aarch64", target_arch = "x86_64"),
         not(any(
             feature = "simd-audit-interleaved",
@@ -594,7 +594,7 @@ fn scheduled_factors_preserve_support() {
                 assert!(n.is_multiple_of(h) && n / h >= 4);
                 assert!(RADICES.contains(&h) && RADICES.contains(&(n / h)));
             }
-            if !cfg!(feature = "planner-audit-cost")
+            if cfg!(feature = "planner-audit-standard")
                 || cfg!(any(
                     feature = "simd-audit-interleaved",
                     feature = "simd-audit-tiles"
@@ -607,7 +607,7 @@ fn scheduled_factors_preserve_support() {
 }
 
 #[cfg(all(
-    feature = "planner-audit-cost",
+    not(feature = "planner-audit-standard"),
     any(target_arch = "aarch64", target_arch = "x86_64"),
     not(any(feature = "simd-audit-interleaved", feature = "simd-audit-tiles"))
 ))]
@@ -626,7 +626,7 @@ fn native_factors_avoid_excess_overlap() {
 
 #[cfg(all(
     target_arch = "x86_64",
-    feature = "planner-audit-cost",
+    not(feature = "planner-audit-standard"),
     not(any(feature = "simd-audit-interleaved", feature = "simd-audit-tiles"))
 ))]
 #[test]

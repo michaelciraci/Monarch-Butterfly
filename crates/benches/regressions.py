@@ -155,7 +155,7 @@ def write_csv(path, rows):
 def report(directory, revision, baseline, rows, affected, trials, cost=False):
     if cost:
         print(f'## SIMD factor costs vs standard scheduler at `{revision[:7]}`\n')
-        print('Current enables `planner-audit-cost`. Previous uses the standard scheduler.\n')
+        print('Current uses the cost planner. Previous uses the standard scheduler.\n')
     elif revision == baseline:
         print(f'## Scheduled vs interleaved Monarch at `{revision[:7]}`\n')
         print('Current is scheduled. Previous uses interleaved kernels.\n')

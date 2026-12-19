@@ -11,9 +11,10 @@ composes smaller butterflies.
 
 On SIMD targets, the planner searches for [compatible factor pairs](crates/benches/README.md#public-interleaved-plans)
 in a shared set of butterflies. It estimates the work for both passes,
-including partially filled SIMD tiles. For example, the same eight-point
-first pass works with 17-, 19- and 23-point second passes. The scalar
-backend keeps its existing plans.
+including partially filled SIMD tiles, register pressure and transpose
+costs. It falls back to the original factorization when no native tile qualifies.
+For example, the same eight-point first pass works with 17-, 19- and
+23-point second passes. The scalar backend keeps its existing plans.
 
 For a prime length `N`, the planner can use Rader's algorithm when an
 interleaved FFT of length `N - 1` is available. It compares the estimated
