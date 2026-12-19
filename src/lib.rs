@@ -100,7 +100,7 @@ pub trait FftScalar: Float + FloatConst {
 
 impl FftScalar for f32 {
     const HALF: Self = 0.5;
-    const SQRT3_OVER_2: Self = 0.866_025_4;
+    const SQRT3_OVER_2: Self = (trig_const::sqrt(3.0) / 2.0) as f32;
     type Simd = F32Backend;
 
     #[inline(always)]
@@ -111,7 +111,7 @@ impl FftScalar for f32 {
 
 impl FftScalar for f64 {
     const HALF: Self = 0.5;
-    const SQRT3_OVER_2: Self = 0.866_025_403_784_438_6;
+    const SQRT3_OVER_2: Self = trig_const::sqrt(3.0) / 2.0;
     const PREFER_LARGE_RADER: bool = true;
     type Simd = F64Backend;
 

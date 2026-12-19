@@ -85,7 +85,12 @@ fn column_schedule_tracks_vector_width() {
                 );
             }
         }
-        assert!(!preferred(3 * 5, 2, rader_inner));
+        // AVX-512 can disable the three-row Good-Thomas permutation even
+        // when this test probes a hypothetical two-lane schedule.
+        assert_eq!(
+            preferred(3 * 5, 2, rader_inner),
+            standalone_schedule && !super::use_coprime(3, 5, 2)
+        );
         assert!(preferred(10 * 17, 2, rader_inner));
         for n in [27, 68, 77, 112] {
             assert_eq!(preferred(n, 2, rader_inner), standalone_schedule);
