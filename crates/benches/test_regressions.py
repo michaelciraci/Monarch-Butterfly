@@ -130,6 +130,13 @@ class RegressionReport(unittest.TestCase):
             changed = {n for n in current if prior[n] != current[n]}
             self.assertEqual(changed, {116})
 
+    def test_good_thomas_pair_targets(self):
+        plans = regressions.plans(sweep.ROOT)
+        selected = {n: {i for i, label in enumerate(labels) if label == 'good-thomas-pair'}
+                    for n, labels in plans.items() if 'good-thomas-pair' in labels}
+        lengths = (74, 82, 86, 94, 106, 118, 122, 134, 142, 146, 158, 166, 178, 194)
+        self.assertEqual(selected, {n: set(range(2, 8)) for n in lengths})
+
     def test_large_prime_composite_targets(self):
         plans = regressions.plans(sweep.ROOT)
         selected = {n: {i for i, label in enumerate(labels) if label == 'interleaved-composite'}

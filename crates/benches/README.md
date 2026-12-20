@@ -52,43 +52,23 @@ The [117-length experiment](https://github.com/michaelciraci/Monarch-Butterfly/a
 compared this schedule with the previous planner. To reproduce the paired
 analysis, use the scripts and instructions at commit `b85b2c6`.
 
-### Large prime factors and the Good-Thomas experiment
+### Large prime factors on x86-64
 
-For a prime `p > 31`, the [packed composite kernel](../../src/interleaved/mixed/composite.rs)
+For a prime `p > 31`, all three x86-64 backends use
+[Good-Thomas](../../src/lib.rs) at `N = 2p`. A radix-2 butterfly pairs
+inputs at `2j` and `(2j + p) mod N`. Two p-point transforms process their
+sums and differences. Bin `k` selects branch `k mod 2` at frequency
+`k mod p`, avoiding inter-stage twiddles.
+
+The [packed composite kernel](../../src/interleaved/mixed/composite.rs)
 handles `4 × p` on all x86-64 backends and `3 × p` on SSE2 f64.
-The production sweep compares these rules against the same-run parent.
-Its planner changes are tracked by length. Only the relevant backend and
-precision combinations change within those lengths.
+The production sweep flags planner changes by length. For the Good-Thomas
+promotion, compare the 14 lengths on SSE2, AVX and AVX+FMA in both
+precisions and directions (168 cases). Treat ARM as a control.
 
-On push, four **Focused FFT benchmarks** runners independently test
-`planner-audit-twice-prime` against production. For `N = 2p`, Good-Thomas
-pairs inputs at `2j` and `(2j + p) mod N`. Two p-point transforms process
-their sums and differences. The parity of the output bin selects the branch.
-This feature is disabled in the production sweep.
-
-Every runner tests all 14 eligible lengths on SSE2, AVX and AVX+FMA in
-both precisions and directions. Controls are 32, 62, 109, 111, 148 and
-191. They include a smaller twice-prime length and examples of both
-promoted rules. Each backend checks accuracy and builds both binaries
-before six trials with alternating launch order.
-
-Time changes use geometric means of median paired ratios. Wins compare
-each binary with RustFFT auto. The report splits primes at 53, where
-the existing prime butterfly begins batching two vectors. Check runner
-CPU models, reference drift, lost wins and consistent slowdowns before
-selecting a rule. Count repeated cases only once across runners.
-
-Run one shard on Linux x86-64 with AVX and FMA. Regenerate the report
-at the measured commit after collecting all four shard directories.
-
-```sh
-CARGO_BUILD_JOBS=1 RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/schedule_sweep.py shards/schedule-shard-0 --shard 0
-python3 -B crates/benches/schedule_sweep.py shards > schedule.md
-```
-
-The `schedule-report` artifact contains `schedule.md` and `schedule-cases.csv`.
-Each `schedule-shard-*` artifact includes raw samples in `paired.json`.
-Use commit `ae19414` for the previous composite and SSE2 validation study.
+To reproduce the [paired Good-Thomas experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50567120099),
+use the scripts and instructions at commit `60ec484`. Use `ae19414` for
+the previous composite and SSE2 validation study.
 
 ### SSE2 Rader column experiment
 

@@ -27,6 +27,8 @@ def planner(n, precision, interleaved, backend=None):
     fs = factors(n)
     if interleaved and backend in ('SSE2', 'AVX', 'AVX+FMA') and fs and fs[-1] > 31:
         h = n // fs[-1]
+        if h == 2:
+            return 'good-thomas-pair'
         if h == 4 or (h == 3 and backend == 'SSE2' and precision == 'f64'):
             return 'interleaved-composite'
     prime = len(fs) == 1
