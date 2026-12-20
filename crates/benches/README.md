@@ -70,33 +70,6 @@ To reproduce the [paired Good-Thomas experiment](https://github.com/michaelcirac
 use the scripts and instructions at commit `60ec484`. Use `ae19414` for
 the previous composite and SSE2 validation study.
 
-### Rader with planned inner transforms
-
-The production planner keeps its existing Rader selection. The
-`planner-audit-rader-plan` feature additionally tests primes whose
-`N - 1` is twice or four times a prime above 31. The planner selects
-Good-Thomas or the packed four-row kernel for the two inner FFTs.
-Both use the same convolution, permutation and normalization. Inner
-plans cannot select Rader recursively.
-
-Run six paired trials locally with the native backend. On x86-64,
-replace `native` with `sse2`, `avx` or `fma` to force the same backend
-in both builds.
-
-```sh
-CARGO_BUILD_JOBS=1 python3 -B crates/benches/quick.py --rader-plan native --trials 6 --output target/rader-plan.json
-```
-
-The focused workflow runs twice per backend on Linux x86-64 and native
-ARM. CPU models may repeat. Each job checks accuracy before timing.
-The report separates candidates (83, 107, 149, 167, 173, 179) from
-controls (their standalone inner lengths and the existing 112/113 and
-190/191 pairs). On ARM the experiment changes only the inner plans,
-leaving standalone transforms on their production kernels. Compare
-`expanded/default` paired medians by shape, precision and CPU. Check the
-raw trials in each `quick-*-plan-*` artifact for consistent regressions
-and RustFFT drift before changing production selection.
-
 ### SSE2 Rader column experiment
 
 Compare the standalone 112 FFT and its Rader caller at 113 on x86-64.
@@ -217,10 +190,21 @@ internally.
 
 ### Prime selection
 
-For primes at least 17 with a supported inner length `m = N - 1`, the
+For primes at least 17 with an interleaved inner length `m = N - 1`, the
 planner chooses interleaved Rader when `m / 2 > 2 * S(m) + 1`. The left
 side counts symmetric pairs in the direct odd kernel. The right side
 estimates two FFTs plus a pointwise product per bin. Stable Rust cannot
 pass an expression involving generic `N` as a const array size, so a
 compile-time table maps eligible primes to concrete inner sizes.
 The scalar fallback and generic split Rader retain their original rules.
+
+On x86-64 and AArch64 SIMD backends, the f64 planner also selects Rader
+when `N` is prime and `N - 1 = 4p` for a prime `p > 31`. Both inner FFTs
+use the packed four-row kernel. Within the supported range this changes
+149 and 173 in both directions (20 cases across five backends). Compare
+these separately from the unchanged f32 controls in the production sweep.
+The shared convolution never selects Rader recursively. Standalone
+Good-Thomas selection is unchanged.
+
+To reproduce the [paired inner FFT experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50572854095),
+use the scripts and instructions at commit `d53b950`.

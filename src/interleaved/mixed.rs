@@ -2,7 +2,7 @@
 use super::{eight, four, scalar_twiddle, sixteen, Complex, FftRoots, FftScalar, Row, SimdBackend};
 use core::array::from_fn;
 
-#[cfg(any(target_arch = "x86_64", test, feature = "planner-audit-rader-plan"))]
+#[cfg(any(target_arch = "x86_64", test, target_arch = "aarch64"))]
 pub(crate) mod composite;
 mod coprime;
 mod single;

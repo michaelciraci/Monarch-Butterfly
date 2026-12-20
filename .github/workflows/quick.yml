@@ -34,14 +34,6 @@ jobs:
           - {check: x86-rader-inner, runner: ubuntu-24.04}
           - {check: x86-sse2-columns, runner: ubuntu-24.04}
           - {check: arm-rader-inner, runner: ubuntu-24.04-arm}
-          - {check: x86-plan-sse2-1, runner: ubuntu-24.04, plan: sse2}
-          - {check: x86-plan-sse2-2, runner: ubuntu-24.04, plan: sse2}
-          - {check: x86-plan-avx-1, runner: ubuntu-24.04, plan: avx}
-          - {check: x86-plan-avx-2, runner: ubuntu-24.04, plan: avx}
-          - {check: x86-plan-fma-1, runner: ubuntu-24.04, plan: fma}
-          - {check: x86-plan-fma-2, runner: ubuntu-24.04, plan: fma}
-          - {check: arm-plan-native-1, runner: ubuntu-24.04-arm, plan: native}
-          - {check: arm-plan-native-2, runner: ubuntu-24.04-arm, plan: native}
           - {check: arm-auto, runner: ubuntu-24.04-arm}
     env:
       RUSTFLAGS: '-C target-cpu=native'
@@ -53,7 +45,6 @@ jobs:
       - name: Compare with RustFFT
         env:
           SIZES: ${{ inputs.sizes }}
-          PLAN: ${{ matrix.plan }}
           CHECK: ${{ matrix.check }}
         shell: bash
         run: |
@@ -66,14 +57,7 @@ jobs:
             grep -Fx 'target_feature="avx"' target-cfg.txt
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
-          if [[ -n "$PLAN" ]]; then
-            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.RADER_PLAN), sep=",")')
-            export FFT_SIZES
-            features=planner-audit-rader-plan
-            if [[ "$PLAN" != native ]]; then features+=",simd-audit-$PLAN"; fi
-            cargo test --release --features "$features" --lib --test accuracy
-            python3 -B crates/benches/quick.py --rader-plan "$PLAN" --sizes "$FFT_SIZES" --trials 6 --output quick.json | tee results.txt
-          elif [[ "$CHECK" == x86-sse2-columns ]]; then
+          if [[ "$CHECK" == x86-sse2-columns ]]; then
             FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.SSE2_COLUMNS), sep=",")')
             export FFT_SIZES
             for features in simd-audit-sse2 planner-audit-columns \

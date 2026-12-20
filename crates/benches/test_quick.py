@@ -11,36 +11,6 @@ from analyze_families import planner
 
 
 class FocusedBenchmarks(unittest.TestCase):
-    def test_rader_plan_pairs_same_backend_and_separates_controls(self):
-        self.assertEqual(quick.RADER_TARGETS, [83, 107, 149, 167, 173, 179])
-        sizes = quick.sizes_from_spec(quick.RADER_PLAN)
-        self.assertEqual(sizes[::2], [n - 1 for n in sizes[1::2]])
-        self.assertEqual(set(sizes[1::2]), set(quick.RADER_TARGETS) | {113, 191})
-
-        def measure(binary, name, trial):
-            for n in (82, 83):
-                for precision in ('f32', 'f64'):
-                    for direction in ('forward', 'inverse'):
-                        yield dict(implementation=name, size=n, precision=precision, direction=direction,
-                                   trial=trial + 1, monarch_ns=100 if name == 'default' else n, rustfft_ns=90)
-
-        for machine, backend, flags in [('arm64', 'native', []), ('x86_64', 'avx', ['simd-audit-avx'])]:
-            with self.subTest(backend=backend), TemporaryDirectory() as tmp:
-                args = ['quick.py', '--rader-plan', backend, '--sizes', '82,83', '--trials', '2',
-                        '--output', str(Path(tmp) / 'quick.json')]
-                with patch('sys.argv', args), patch('platform.machine', return_value=machine), \
-                        patch.object(quick, 'build') as build, patch.object(quick, 'measure', side_effect=measure) as run, \
-                        redirect_stdout(io.StringIO()) as output:
-                    quick.main()
-                self.assertEqual([call.args[-1] for call in build.call_args_list],
-                                 [flags, flags + ['planner-audit-rader-plan']])
-                self.assertEqual([call.args[1] for call in run.call_args_list],
-                                 ['default', 'expanded', 'expanded', 'default'])
-                summary = output.getvalue().split('Rader candidates')[1]
-                targets, controls = summary.split('Controls')
-                self.assertIn('0.830', targets)
-                self.assertIn('0.820', controls)
-
     def test_rader_inner_pairs_by_trial_and_alternates_order(self):
         launches = []
 

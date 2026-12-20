@@ -32,6 +32,10 @@ def planner(n, precision, interleaved, backend=None):
         if h == 4 or (h == 3 and backend == 'SSE2' and precision == 'f64'):
             return 'interleaved-composite'
     prime = len(fs) == 1
+    if interleaved and prime and precision == 'f64' and (n - 1) % 4 == 0:
+        width = (n - 1) // 4
+        if width > 31 and factors(width) == [width]:
+            return 'packed-rader'
     if interleaved and prime and n >= 17 and n - 1 in INTERLEAVED_SIZES:
         if (n - 1) // 2 > 2 * sum(factors(n - 1)) + 1:
             return 'interleaved-rader'

@@ -56,7 +56,7 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         interleaved::apply::<T, N, INVERSE, false>(input, output);
         return;
     }
-    if const { prefer_interleaved_rader(N, T::Simd::LANES) }
+    if const { prefer_interleaved_rader::<T>(N, T::Simd::LANES) }
         && T::try_interleaved_rader::<INVERSE>(input, output)
     {
         return;
@@ -1365,9 +1365,7 @@ const fn prefer_direct_odd<const N: usize>() -> bool {
 // separate from the cost model that selects Rader for the outer prime.
 enum RaderInner {
     Interleaved,
-    #[cfg(feature = "planner-audit-rader-plan")]
-    GoodThomas,
-    #[cfg(feature = "planner-audit-rader-plan")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     Packed,
 }
 
@@ -1375,14 +1373,9 @@ const fn rader_inner(m: usize) -> Option<RaderInner> {
     if interleaved::supports(m) {
         return Some(RaderInner::Interleaved);
     }
-    #[cfg(feature = "planner-audit-rader-plan")]
-    {
-        if twice_prime(m) {
-            return Some(RaderInner::GoodThomas);
-        }
-        if interleaved::composite::supports_four(m) {
-            return Some(RaderInner::Packed);
-        }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if interleaved::composite::supports_four(m) {
+        return Some(RaderInner::Packed);
     }
     None
 }
@@ -1412,14 +1405,15 @@ const RADER_PLANS: RaderPlans = {
     plans
 };
 
-const fn prefer_interleaved_rader(n: usize, lanes: usize) -> bool {
+const fn prefer_interleaved_rader<T: FftScalar>(n: usize, lanes: usize) -> bool {
     if !matches!(lanes, 2 | 4 | 8) || RADER_PLANS.slot[n] == usize::MAX {
         return false;
     }
-    // Measure every newly supported shape before setting a cost threshold.
-    #[cfg(feature = "planner-audit-rader-plan")]
-    if !matches!(rader_inner(n - 1), Some(RaderInner::Interleaved)) {
-        return true;
+    // Four packed prime transforms improved both directions consistently
+    // for f64. Keep f32 on the direct butterfly.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if matches!(rader_inner(n - 1), Some(RaderInner::Packed)) {
+        return T::PREFER_LARGE_RADER;
     }
     // The direct odd kernel pairs symmetric
     // samples. Rader pays for two FFTs and a pointwise product.
@@ -1528,9 +1522,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             Some(RaderInner::Interleaved) => {
                 interleaved::apply::<T, N, INVERSE, true>(input, output)
             }
-            #[cfg(feature = "planner-audit-rader-plan")]
-            Some(RaderInner::GoodThomas) => good_thomas_pair::<T, N, INVERSE>(input, output),
-            #[cfg(feature = "planner-audit-rader-plan")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             Some(RaderInner::Packed) => {
                 let run = const { interleaved::composite::kernel::<T, N, INVERSE>() }
                     .expect("packed Rader inner");
@@ -1568,7 +1560,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     }
 }
 
-#[cfg(any(test, target_arch = "x86_64", feature = "planner-audit-rader-plan"))]
+#[cfg(any(test, target_arch = "x86_64"))]
 const fn twice_prime(n: usize) -> bool {
     n.is_multiple_of(2) && n / 2 > 31 && is_prime(n / 2)
 }
@@ -1576,7 +1568,7 @@ const fn twice_prime(n: usize) -> bool {
 // For N = 2p, index the input by (2j + pa) mod N. The two radix-2
 // outputs feed independent p-point transforms. Bin k then reads the
 // branch k mod 2 at frequency k mod p, with no inter-stage twiddles.
-#[cfg(any(test, target_arch = "x86_64", feature = "planner-audit-rader-plan"))]
+#[cfg(any(test, target_arch = "x86_64"))]
 fn good_thomas_pair<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
@@ -4406,27 +4398,30 @@ mod rader_planner_tests {
     fn interleaved_rader_scope() {
         for n in 1..=super::MAX_LEN {
             let slot = super::RADER_PLANS.slot[n];
-            let expanded = cfg!(feature = "planner-audit-rader-plan")
-                && matches!(n, 83 | 107 | 149 | 167 | 173 | 179);
+            let packed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+                && matches!(n, 149 | 173);
             let eligible =
-                expanded || (n >= 17 && super::is_prime(n) && super::interleaved::supports(n - 1));
+                packed || (n >= 17 && super::is_prime(n) && super::interleaved::supports(n - 1));
             assert_eq!(slot != usize::MAX, eligible);
             if eligible {
                 assert_eq!(super::RADER_PLANS.inner[slot] + 1, n);
             }
-            assert!(!super::prefer_interleaved_rader(n, 1));
-            for lanes in [2, 4, 8] {
-                if expanded {
-                    assert!(super::prefer_interleaved_rader(n, lanes));
-                } else if !eligible {
-                    assert!(!super::prefer_interleaved_rader(n, lanes));
+            for lanes in [1, 2, 4, 8] {
+                let single = super::prefer_interleaved_rader::<f32>(n, lanes);
+                let double = super::prefer_interleaved_rader::<f64>(n, lanes);
+                if lanes == 1 || !eligible {
+                    assert!(!single && !double);
+                } else if packed {
+                    assert!(!single && double);
+                } else {
+                    assert_eq!(single, double);
                 }
             }
         }
         for n in [61, 73, 109, 137, 181, 199] {
-            assert!(super::prefer_interleaved_rader(n, 4));
+            assert!(super::prefer_interleaved_rader::<f32>(n, 4));
         }
-        assert!(!super::prefer_interleaved_rader(17, 4));
+        assert!(!super::prefer_interleaved_rader::<f64>(17, 4));
     }
 
     #[test]
