@@ -9,8 +9,22 @@ mod single;
 
 // One catalogue for both passes. Stable Rust needs literal array sizes at
 // each call site, so expand it for planning and for kernel selection.
+#[cfg(not(feature = "planner-audit-radix25"))]
 macro_rules! butterflies {
     ($visit:ident, $at:ident) => {
+        catalogue! { $visit, $at, }
+    };
+}
+
+#[cfg(feature = "planner-audit-radix25")]
+macro_rules! butterflies {
+    ($visit:ident, $at:ident) => {
+        catalogue! { $visit, $at, 25 => twenty_five::<_, N, INVERSE>($at), }
+    };
+}
+
+macro_rules! catalogue {
+    ($visit:ident, $at:ident, $($extra:tt)*) => {
         $visit! {$at,
             2 => {
                 let (a, b) = ($at(0), $at(1));
@@ -40,6 +54,7 @@ macro_rules! butterflies {
             21 => coprime::finish::<_, N, INVERSE, 21>($at),
             23 => odd::<_, N, INVERSE, 23, 11>($at),
             24 => coprime::finish::<_, N, INVERSE, 24>($at),
+            $($extra)*
             28 => coprime::finish::<_, N, INVERSE, 28>($at),
             29 => odd::<_, N, INVERSE, 29, 14>($at),
             31 => odd::<_, N, INVERSE, 31, 15>($at),
@@ -59,6 +74,40 @@ macro_rules! sizes {
 }
 const RADICES: &[usize] = butterflies!(sizes, at);
 
+const fn has_butterfly(radix: usize) -> bool {
+    let mut i = 0;
+    while i < RADICES.len() {
+        if RADICES[i] == radix {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+// Use the new radix only to fill gaps. Replacing an existing pair can
+// also change a Rader caller that uses the same length for convolution.
+const fn allow_pair(h: usize, w: usize) -> bool {
+    if cfg!(feature = "planner-audit-radix25") && (h == 25 || w == 25) {
+        let n = h * w;
+        let mut i = 0;
+        while i < RADICES.len() {
+            let other = RADICES[i];
+            let width = n / other;
+            if other != 25
+                && width != 25
+                && width >= 4
+                && n.is_multiple_of(other)
+                && has_butterfly(width)
+            {
+                return false;
+            }
+            i += 1;
+        }
+    }
+    true
+}
+
 // Estimate work in units of row operations. Each factor contributes a
 // stage, and a partial tile costs as much as a full tile. Break ties by
 // keeping the smaller first pass, reducing the number of live input rows.
@@ -73,6 +122,73 @@ const fn scheduled_radix(n: usize, lanes: usize) -> Option<usize> {
     } else {
         original
     }
+}
+
+// Experimental standalone schedules. Keep Rader inner FFTs and the
+// catalogue used by the production cost model independent of these choices.
+struct Schedule {
+    height: usize,
+    unrolled_column: bool,
+}
+
+const fn schedule(n: usize, lanes: usize, inner: bool) -> Option<Schedule> {
+    let Some(height) = scheduled_radix(n, lanes) else {
+        return None;
+    };
+    if !inner
+        && cfg!(any(
+            feature = "planner-audit-smooth",
+            feature = "planner-audit-eleven"
+        ))
+    {
+        let factors = crate::factorize(n);
+        let largest = factors.factors[factors.len - 1];
+        // A column at a time avoids padding the eleven-point first pass.
+        if cfg!(feature = "planner-audit-eleven") && largest == 11 && has_butterfly(n / 11) {
+            return Some(Schedule {
+                height: 11,
+                unrolled_column: true,
+            });
+        }
+        if cfg!(feature = "planner-audit-smooth") && largest == 3 {
+            // Try the closest other supported factor pair, including a
+            // reversed pass order. Prefer the shorter first pass on ties.
+            let mut best = height;
+            let mut distance = usize::MAX;
+            let mut i = 0;
+            while i < RADICES.len() {
+                let h = RADICES[i];
+                i += 1;
+                let w = n / h;
+                if h == height || w < 4 || !n.is_multiple_of(h) || h.abs_diff(w) >= distance {
+                    continue;
+                }
+                if has_butterfly(w) {
+                    best = h;
+                    distance = h.abs_diff(w);
+                }
+            }
+            // A unique tiled shape can still use the column kernel.
+            return Some(Schedule {
+                height: best,
+                unrolled_column: best == height,
+            });
+        }
+    }
+    Some(Schedule {
+        height,
+        unrolled_column: false,
+    })
+}
+
+const fn use_unrolled_column(n: usize, lanes: usize, inner: bool) -> bool {
+    matches!(
+        schedule(n, lanes, inner),
+        Some(Schedule {
+            unrolled_column: true,
+            ..
+        })
+    )
 }
 
 // A zero lane count selects the original four-column model used for
@@ -93,11 +209,7 @@ const fn select(n: usize, lanes: usize, original: Option<usize>) -> Option<usize
         if w < 4 {
             continue;
         }
-        let mut j = 0;
-        while j < RADICES.len() && RADICES[j] != w {
-            j += 1;
-        }
-        if j == RADICES.len() {
+        if !has_butterfly(w) || !allow_pair(h, w) {
             continue;
         }
         let score = if lanes == 0 {
@@ -233,6 +345,27 @@ fn five<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>
         c2.sub(s2_rot),
         c1.sub(s1_rot),
     ]
+}
+
+// Two shared radix-5 passes. The first frequency is the low base-5
+// digit of the final bin. Only the inner 4 by 4 block needs twiddles.
+#[cfg(feature = "planner-audit-radix25")]
+#[inline(always)]
+fn twenty_five<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+    at: impl Fn(usize) -> V,
+) -> [V; 25] {
+    let columns: [_; 5] = unrolled(|j| five::<_, N, INVERSE>(unrolled(|i| at(5 * i + j))));
+    let rows: [_; 5] = unrolled(|k| {
+        five::<_, N, INVERSE>(unrolled(|j| {
+            let x = columns[j][k];
+            if j * k == 0 {
+                x
+            } else {
+                x.mul_root(scalar_twiddle::<N, INVERSE, V::Scalar>(j * k * (N / 25)))
+            }
+        }))
+    });
+    unrolled(|k| rows[k % 5][k / 5])
 }
 
 // Good-Thomas with n = 5a + 2b (mod 10). Bin k uses (k mod 2, k mod 5).
@@ -372,8 +505,8 @@ pub(super) fn apply<
     macro_rules! select_height {
         ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
             const {
-                let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match scheduled_radix(N, T::Simd::LANES) {
-                    $(Some($h) => plan::<T, N, INVERSE, RADER_INNER, $h, { ($h as usize).div_ceil(4) }>,)+
+                let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match schedule(N, T::Simd::LANES, RADER_INNER) {
+                    $(Some(Schedule {height: $h, ..}) => plan::<T, N, INVERSE, RADER_INNER, $h, { ($h as usize).div_ceil(4) }>,)+
                     _ => |_, _| unreachable!(),
                 };
                 kernel
@@ -423,7 +556,9 @@ fn plan<
             };
         }
         let try_tiles = butterflies!(select_tiles, at);
-        if try_tiles(input, output) {
+        if !const { use_unrolled_column(N, T::Simd::LANES, RADER_INNER) }
+            && try_tiles(input, output)
+        {
             return;
         }
     }
@@ -431,7 +566,9 @@ fn plan<
         ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
             const {
                 let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match N / HEIGHT {
-                    $($w => if single::preferred(N, T::Simd::LANES, RADER_INNER) {
+                    $($w => if use_unrolled_column(N, T::Simd::LANES, RADER_INNER) {
+                        single::apply::<T, N, INVERSE, HEIGHT, $w, true>
+                    } else if single::preferred(N, T::Simd::LANES, RADER_INNER) {
                         if RADER_INNER && cfg!(all(target_arch = "x86_64", feature = "planner-audit-columns")) {
                             single::apply::<T, N, INVERSE, HEIGHT, $w, true>
                         } else {
@@ -665,3 +802,50 @@ const _: () = {
     assert!(matches!(scheduled_radix(12, single), Some(3)));
     assert!(matches!(scheduled_radix(54, single), Some(6)));
 };
+
+#[test]
+fn standalone_schedules_preserve_inner_plans() {
+    for n in 1..=crate::MAX_LEN {
+        for lanes in [2, 4, 8] {
+            let baseline = scheduled_radix(n, lanes);
+            let inner = schedule(n, lanes, true);
+            assert_eq!(inner.as_ref().map(|s| s.height), baseline);
+            assert!(!use_unrolled_column(n, lanes, true));
+            let Some(plan) = schedule(n, lanes, false) else {
+                assert!(baseline.is_none());
+                continue;
+            };
+            assert!(n.is_multiple_of(plan.height));
+            assert!(has_butterfly(plan.height) && has_butterfly(n / plan.height));
+            assert!(plan.unrolled_column || n / plan.height >= 4);
+            let changed = Some(plan.height) != baseline || plan.unrolled_column;
+            let smooth = matches!(
+                n,
+                12 | 18 | 24 | 27 | 36 | 48 | 54 | 72 | 81 | 96 | 108 | 144 | 162 | 192
+            );
+            let eleven = matches!(
+                n,
+                22 | 33 | 44 | 55 | 66 | 77 | 88 | 99 | 110 | 121 | 132 | 154 | 165 | 176 | 198
+            );
+            assert_eq!(
+                changed,
+                (smooth && cfg!(feature = "planner-audit-smooth"))
+                    || (eleven && cfg!(feature = "planner-audit-eleven")),
+                "length {n}, lanes {lanes}"
+            );
+        }
+    }
+}
+
+#[test]
+fn radix25_catalogue_scope() {
+    for n in [50, 75, 100, 150, 200] {
+        for lanes in [2, 4, 8] {
+            let h = scheduled_radix(n, lanes).unwrap();
+            assert!(h != 25 && n / h != 25);
+        }
+    }
+    for n in [125, 175] {
+        assert_eq!(supports(n), cfg!(feature = "planner-audit-radix25"));
+    }
+}

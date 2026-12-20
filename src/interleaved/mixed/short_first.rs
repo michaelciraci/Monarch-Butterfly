@@ -40,7 +40,7 @@ const fn height(n: usize) -> Option<usize> {
         }
         let mut j = i;
         while j < RADICES.len() {
-            if RADICES[j] == w {
+            if RADICES[j] == w && allow_pair(h, w) {
                 return Some(h);
             }
             j += 1;
@@ -98,7 +98,14 @@ fn covers_every_mixed_shape() {
             assert!(RADICES.contains(&h) && RADICES.contains(&w));
         }
     }
-    assert_eq!(count, 117);
+    assert_eq!(
+        count,
+        if cfg!(feature = "planner-audit-radix25") {
+            119
+        } else {
+            117
+        }
+    );
     for (h, w) in [
         (4, 6),
         (3, 9),

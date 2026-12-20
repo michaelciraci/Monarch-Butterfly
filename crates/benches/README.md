@@ -40,6 +40,52 @@ to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
+### Paired planner experiments
+
+On a matching branch push, **Focused FFT benchmarks** runs five opt-in
+comparisons. Production sweeps leave all five off. Each feature name is
+`planner-audit-` followed by the study name.
+
+| Study | Candidate | Targets |
+| --- | --- | --- |
+| `radix25` | Use a shared 5 × 5 butterfly with inter-stage twiddles only when no existing factor pair works | 125 and 175 |
+| `smooth` | Choose the closest other supported pair of factors, allowing reversed passes. Use a single column with unrolled stores if the tiled shape is unique | 14 SSE2 mixed lengths with largest prime factor 3 |
+| `prime` | Accumulate one SIMD vector of output frequencies at a time instead of two | Standalone direct primes from 53 through 200 |
+| `small` | Invoke the existing row butterfly directly with identical lanes, keeping lane zero | 5, 6, 7, 11 and 12 |
+| `eleven` | Run the 11-point butterfly first, a column at a time, with unrolled final stores | 15 SSE2 mixed lengths with largest prime factor 11 |
+
+Each study runs on two x86 runners, which can have the same CPU model.
+The SSE2 studies force that backend for both builds and leave Rader inner
+schedules alone. The others run on SSE2, AVX and AVX+FMA on each x86 host
+and on one native Linux ARM runner. Run the same checks on Apple Silicon
+with `native`. Use a machine that supports the selected instructions.
+
+```sh
+export CARGO_BUILD_JOBS=1
+export RUSTFLAGS="-C target-cpu=native"
+python3 -B crates/benches/family_audit.py radix25 native target/radix25
+python3 -B crates/benches/family_audit.py smooth sse2 target/smooth
+```
+
+The harness checks candidate accuracy against RustFFT, builds both binaries,
+then alternates launch order over six paired trials. It checks both precisions
+and directions. Each `family-<study>-<host>-<replica>` artifact records the
+CPU and Rust target features. Backend directories contain `samples.json`,
+`cases.csv` and `report.md`. To regenerate the CSV and summary from a
+downloaded artifact at the measured revision, run e.g.
+
+```sh
+python3 -B crates/benches/family_audit.py prime avx family-prime-x86-1/avx --replay
+```
+
+Time changes are geometric means of per-case median candidate/default
+ratios. Wins compare each build with its own RustFFT auto timings. Check
+reference drift, losses and consistent slowdowns separately from controls.
+The radix-25 report separates other multiples of 25 and potential Rader
+callers from the two targets. Packed Rader at 149 and 173 f64 is a control
+in the direct-prime study. Compare repeated runs separately and keep
+experimental wins out of the production scorecard.
+
 ### Const-generic mixed-radix schedule
 
 Standalone AVX and AVX+FMA mixed transforms use the

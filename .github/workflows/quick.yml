@@ -94,3 +94,59 @@ jobs:
             target-cfg.txt
             cpu.txt
           if-no-files-found: error
+
+  family-audit:
+    if: github.event_name == 'push'
+    name: ${{ matrix.study }} / ${{ matrix.host }}-${{ matrix.replica }}
+    runs-on: ${{ matrix.host == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        study: [radix25, smooth, prime, small, eleven]
+        host: [x86, arm]
+        replica: [1, 2]
+        exclude:
+          - {host: arm, study: smooth}
+          - {host: arm, study: eleven}
+          - {host: arm, replica: 2}
+    env:
+      CARGO_BUILD_JOBS: '1'
+      RUSTFLAGS: '-C target-cpu=native'
+      STUDY: ${{ matrix.study }}
+      HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare each candidate with the same production backend
+        shell: bash
+        run: |
+          set -eo pipefail
+          rustup update stable --no-self-update
+          rustup default stable
+          mkdir measurements
+          LC_ALL=C lscpu > measurements/cpu.txt
+          rustc -C target-cpu=native --print cfg > measurements/target-cfg.txt
+          backends=(native)
+          if [[ "$HOST" == x86 ]]; then
+            grep -Fx 'target_feature="avx"' measurements/target-cfg.txt
+            grep -Fx 'target_feature="fma"' measurements/target-cfg.txt
+            backends=(sse2 avx fma)
+            if [[ "$STUDY" == smooth || "$STUDY" == eleven ]]; then backends=(sse2); fi
+          fi
+          for backend in "${backends[@]}"; do
+            dir="measurements/$backend"
+            mkdir "$dir"
+            python3 -B crates/benches/family_audit.py "$STUDY" "$backend" "$dir" | tee "$dir/report.md"
+            {
+              echo "### $STUDY / $backend"
+              grep 'Model name:' measurements/cpu.txt
+              echo
+              cat "$dir/report.md"
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: family-${{ matrix.study }}-${{ matrix.host }}-${{ matrix.replica }}
+          path: measurements/
+          if-no-files-found: error

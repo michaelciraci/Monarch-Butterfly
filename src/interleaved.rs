@@ -10,6 +10,18 @@ pub(crate) use mixed::composite;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) mod native;
 
+// A single transform can reuse a row butterfly. Every lane is identical,
+// so the optimizer can discard all but the first result.
+#[cfg(feature = "planner-audit-small")]
+#[inline(always)]
+pub(super) fn direct<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    let bins = mixed::butterfly::<_, N, INVERSE, N, _>(|i| Row([input[i]; 4]));
+    *output = bins.map(|row| row.0[0]);
+}
+
 pub(super) const fn supports(n: usize) -> bool {
     matches!(n, 8 | 16 | 32 | 64 | 128) || mixed::supports(n)
 }

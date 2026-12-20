@@ -46,6 +46,18 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         .try_into()
         .expect("output length must match FFT size");
 
+    #[cfg(feature = "planner-audit-small")]
+    if let Some(run) = const {
+        if FftPlan::<N, INVERSE>::DIRECT_ROW {
+            type Kernel<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
+            Some(interleaved::direct::<T, N, INVERSE> as Kernel<T, N>)
+        } else {
+            None
+        }
+    } {
+        return run(input, output);
+    }
+
     // Keep interleaved passes inlined through the caller's final stores.
     if const {
         matches!(
@@ -1456,6 +1468,13 @@ enum Algorithm {
 struct FftPlan<const N: usize, const INVERSE: bool>;
 
 impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
+    #[cfg(feature = "planner-audit-small")]
+    const DIRECT_ROW: bool = matches!(N, 5 | 6 | 7 | 11 | 12);
+
+    // Only change standalone direct primes. Composite stages retain batching.
+    const BATCH_DIRECT: bool =
+        !cfg!(feature = "planner-audit-prime") && N >= MIN_BATCHED_PRIME_RADIX;
+
     const ALGORITHM: Algorithm = if N == 1 {
         Algorithm::Identity
     } else if N.is_power_of_two() {
@@ -3501,7 +3520,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         let output_im = output.im.as_mut_ptr().cast::<T>();
 
         let mut k = 0;
-        while radix >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
+        while FftPlan::<N, INVERSE>::BATCH_DIRECT && k + 2 * lanes <= half {
             let mut er0 = B::splat(x0_re);
             let mut ei0 = B::splat(x0_im);
             let mut or0 = zero;
