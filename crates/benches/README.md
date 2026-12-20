@@ -70,6 +70,33 @@ To reproduce the [paired Good-Thomas experiment](https://github.com/michaelcirac
 use the scripts and instructions at commit `60ec484`. Use `ae19414` for
 the previous composite and SSE2 validation study.
 
+### Rader with planned inner transforms
+
+The production planner keeps its existing Rader selection. The
+`planner-audit-rader-plan` feature additionally tests primes whose
+`N - 1` is twice or four times a prime above 31. The planner selects
+Good-Thomas or the packed four-row kernel for the two inner FFTs.
+Both use the same convolution, permutation and normalization. Inner
+plans cannot select Rader recursively.
+
+Run six paired trials locally with the native backend. On x86-64,
+replace `native` with `sse2`, `avx` or `fma` to force the same backend
+in both builds.
+
+```sh
+CARGO_BUILD_JOBS=1 python3 -B crates/benches/quick.py --rader-plan native --trials 6 --output target/rader-plan.json
+```
+
+The focused workflow runs twice per backend on Linux x86-64 and native
+ARM. CPU models may repeat. Each job checks accuracy before timing.
+The report separates candidates (83, 107, 149, 167, 173, 179) from
+controls (their standalone inner lengths and the existing 112/113 and
+190/191 pairs). On ARM the experiment changes only the inner plans,
+leaving standalone transforms on their production kernels. Compare
+`expanded/default` paired medians by shape, precision and CPU. Check the
+raw trials in each `quick-*-plan-*` artifact for consistent regressions
+and RustFFT drift before changing production selection.
+
 ### SSE2 Rader column experiment
 
 Compare the standalone 112 FFT and its Rader caller at 113 on x86-64.

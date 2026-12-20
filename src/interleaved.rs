@@ -5,7 +5,7 @@ use super::{scalar_twiddle, Complex, FftRoots, FftScalar, SimdBackend};
 use core::array::from_fn;
 
 mod mixed;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", feature = "planner-audit-rader-plan"))]
 pub(crate) use mixed::composite;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) mod native;

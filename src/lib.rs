@@ -833,7 +833,7 @@ macro_rules! rader_kernel {
         const {
             type Kernel<T, const P: usize> = fn(&[Complex<T>; P], &mut [Complex<T>; P]);
             match RADER_PLANS.slot[N] {
-                $($slot => Some(Rader::<N, INVERSE>::interleaved::<Self, { RADER_PLANS.inner[$slot] }> as Kernel<Self, N>),)*
+                $($slot => Some(Rader::<N, INVERSE>::convolve::<Self, { RADER_PLANS.inner[$slot] }> as Kernel<Self, N>),)*
                 _ => None,
             }
         }
@@ -1361,6 +1361,32 @@ const fn prefer_direct_odd<const N: usize>() -> bool {
     N * N <= N * radix_sum(plan) + 32 * plan.len
 }
 
+// Only non-recursive kernels can serve as inner FFTs. Keep availability
+// separate from the cost model that selects Rader for the outer prime.
+enum RaderInner {
+    Interleaved,
+    #[cfg(feature = "planner-audit-rader-plan")]
+    GoodThomas,
+    #[cfg(feature = "planner-audit-rader-plan")]
+    Packed,
+}
+
+const fn rader_inner(m: usize) -> Option<RaderInner> {
+    if interleaved::supports(m) {
+        return Some(RaderInner::Interleaved);
+    }
+    #[cfg(feature = "planner-audit-rader-plan")]
+    {
+        if twice_prime(m) {
+            return Some(RaderInner::GoodThomas);
+        }
+        if interleaved::composite::supports_four(m) {
+            return Some(RaderInner::Packed);
+        }
+    }
+    None
+}
+
 // There are 40 primes in 17..=200. Reserve a slot for each so extending
 // the butterfly catalog never requires adding a dispatch case.
 struct RaderPlans {
@@ -1376,7 +1402,7 @@ const RADER_PLANS: RaderPlans = {
     let mut count = 0;
     let mut n = 17;
     while n <= MAX_LEN {
-        if is_prime(n) && interleaved::supports(n - 1) {
+        if is_prime(n) && rader_inner(n - 1).is_some() {
             plans.slot[n] = count;
             plans.inner[count] = n - 1;
             count += 1;
@@ -1389,6 +1415,11 @@ const RADER_PLANS: RaderPlans = {
 const fn prefer_interleaved_rader(n: usize, lanes: usize) -> bool {
     if !matches!(lanes, 2 | 4 | 8) || RADER_PLANS.slot[n] == usize::MAX {
         return false;
+    }
+    // Measure every newly supported shape before setting a cost threshold.
+    #[cfg(feature = "planner-audit-rader-plan")]
+    if !matches!(rader_inner(n - 1), Some(RaderInner::Interleaved)) {
+        return true;
     }
     // The direct odd kernel pairs symmetric
     // samples. Rader pays for two FFTs and a pointwise product.
@@ -1482,6 +1513,33 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         }
     }
 
+    // On AArch64, keeping the two FFTs out of the convolution improves
+    // throughput without changing how standalone transforms are inlined.
+    #[cfg_attr(
+        any(target_arch = "aarch64", feature = "planner-audit-outline"),
+        inline(never)
+    )]
+    #[cfg_attr(
+        not(any(target_arch = "aarch64", feature = "planner-audit-outline")),
+        inline(always)
+    )]
+    fn apply_rader_inner<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+        match const { rader_inner(N) } {
+            Some(RaderInner::Interleaved) => {
+                interleaved::apply::<T, N, INVERSE, true>(input, output)
+            }
+            #[cfg(feature = "planner-audit-rader-plan")]
+            Some(RaderInner::GoodThomas) => good_thomas_pair::<T, N, INVERSE>(input, output),
+            #[cfg(feature = "planner-audit-rader-plan")]
+            Some(RaderInner::Packed) => {
+                let run = const { interleaved::composite::kernel::<T, N, INVERSE>() }
+                    .expect("packed Rader inner");
+                run(input, output);
+            }
+            None => unreachable!("unsupported Rader inner length"),
+        }
+    }
+
     fn apply_complex<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         #[cfg(target_arch = "x86_64")]
         if const { twice_prime(N) } {
@@ -1510,7 +1568,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     }
 }
 
-#[cfg(any(test, target_arch = "x86_64"))]
+#[cfg(any(test, target_arch = "x86_64", feature = "planner-audit-rader-plan"))]
 const fn twice_prime(n: usize) -> bool {
     n.is_multiple_of(2) && n / 2 > 31 && is_prime(n / 2)
 }
@@ -1518,7 +1576,7 @@ const fn twice_prime(n: usize) -> bool {
 // For N = 2p, index the input by (2j + pa) mod N. The two radix-2
 // outputs feed independent p-point transforms. Bin k then reads the
 // branch k mod 2 at frequency k mod p, with no inter-stage twiddles.
-#[cfg(any(test, target_arch = "x86_64"))]
+#[cfg(any(test, target_arch = "x86_64", feature = "planner-audit-rader-plan"))]
 fn good_thomas_pair<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
@@ -1650,32 +1708,16 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         spectrum
     };
 
-    // The inner length has a two-pass SIMD FFT. Fold normalization into
+    // Fold normalization into
     // the fixed spectrum so the final permutation only adds the DC offset.
-    fn interleaved<T: FftRoots<M>, const M: usize>(
+    fn convolve<T: FftRoots<M>, const M: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
     ) {
         assert_eq!(M + 1, N);
         let mut values = core::array::from_fn(|i| input[Self::POWERS[i]]);
         let mut spectrum = [Complex::new(T::zero(), T::zero()); M];
-        // On AArch64, keeping the two FFTs out of the convolution improves
-        // throughput without changing how standalone transforms are inlined.
-        #[cfg_attr(
-            any(target_arch = "aarch64", feature = "planner-audit-outline"),
-            inline(never)
-        )]
-        #[cfg_attr(
-            not(any(target_arch = "aarch64", feature = "planner-audit-outline")),
-            inline(always)
-        )]
-        fn inner<T: FftRoots<M>, const M: usize, const INVERSE: bool>(
-            input: &[Complex<T>; M],
-            output: &mut [Complex<T>; M],
-        ) {
-            interleaved::apply::<T, M, INVERSE, true>(input, output);
-        }
-        inner::<T, M, false>(&values, &mut spectrum);
+        FftPlan::<M, false>::apply_rader_inner::<T>(&values, &mut spectrum);
         // The inner DC bin already sums every sample except input[0].
         output[0] = input[0] + spectrum[0];
         let kernel = const {
@@ -1689,7 +1731,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             k
         };
         interleaved::multiply_spectrum(&mut spectrum, &kernel[..M]);
-        inner::<T, M, true>(&spectrum, &mut values);
+        FftPlan::<M, true>::apply_rader_inner::<T>(&spectrum, &mut values);
         output[1] = input[0] + values[0];
         for i in 1..M {
             output[Self::POWERS[M - i]] = input[0] + values[i];
@@ -4364,14 +4406,19 @@ mod rader_planner_tests {
     fn interleaved_rader_scope() {
         for n in 1..=super::MAX_LEN {
             let slot = super::RADER_PLANS.slot[n];
-            let eligible = n >= 17 && super::is_prime(n) && super::interleaved::supports(n - 1);
+            let expanded = cfg!(feature = "planner-audit-rader-plan")
+                && matches!(n, 83 | 107 | 149 | 167 | 173 | 179);
+            let eligible =
+                expanded || (n >= 17 && super::is_prime(n) && super::interleaved::supports(n - 1));
             assert_eq!(slot != usize::MAX, eligible);
             if eligible {
                 assert_eq!(super::RADER_PLANS.inner[slot] + 1, n);
             }
             assert!(!super::prefer_interleaved_rader(n, 1));
             for lanes in [2, 4, 8] {
-                if !eligible {
+                if expanded {
+                    assert!(super::prefer_interleaved_rader(n, lanes));
+                } else if !eligible {
                     assert!(!super::prefer_interleaved_rader(n, lanes));
                 }
             }

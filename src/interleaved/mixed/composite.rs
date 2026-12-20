@@ -3,19 +3,17 @@ use super::{butterfly, from_fn, Complex, FftRoots, Row, SimdBackend};
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
+pub(crate) const fn supports_four(n: usize) -> bool {
+    n.is_multiple_of(4) && n / 4 > 31 && crate::is_prime(n / 4)
+}
+
 // Two scalar lanes identify SSE2 f64 on x86-64. Four lanes can mean
 // either SSE2 f32 or AVX f64, both of which use only full rows.
 const fn height(n: usize, lanes: usize) -> Option<usize> {
-    let h = if n.is_multiple_of(4) {
-        4
-    } else if lanes == 2 && n.is_multiple_of(3) {
-        3
-    } else {
-        return None;
-    };
-    let p = n / h;
-    if p > 31 && crate::is_prime(p) {
-        Some(h)
+    if supports_four(n) {
+        Some(4)
+    } else if lanes == 2 && n.is_multiple_of(3) && n / 3 > 31 && crate::is_prime(n / 3) {
+        Some(3)
     } else {
         None
     }
