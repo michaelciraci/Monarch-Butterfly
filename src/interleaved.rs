@@ -8,6 +8,8 @@ mod mixed;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use mixed::composite;
 pub(crate) use mixed::fused;
+#[cfg(feature = "plan-lab")]
+pub(super) use mixed::lab_kernel;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) mod native;
 

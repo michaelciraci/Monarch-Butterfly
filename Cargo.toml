@@ -23,6 +23,7 @@ planner-audit-outline = []
 planner-audit-columns = ["simd-audit-sse2"]
 
 # Paired planner comparisons. Production uses the measured defaults.
+plan-lab = []
 planner-audit-legacy-small = []
 planner-audit-legacy-inverse = []
 planner-audit-radix3 = []

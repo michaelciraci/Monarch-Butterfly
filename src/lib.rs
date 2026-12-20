@@ -46,6 +46,11 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         .try_into()
         .expect("output length must match FFT size");
 
+    #[cfg(feature = "plan-lab")]
+    if let Some(run) = const { interleaved::lab_kernel::<T, N, INVERSE>() } {
+        return run(input, output);
+    }
+
     if let Some(run) = const {
         if FftPlan::<N, INVERSE>::direct_row::<T>() {
             type Kernel<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);

@@ -166,6 +166,47 @@ const fn select(n: usize, lanes: usize, original: Option<usize>) -> Option<usize
     best
 }
 
+#[cfg(feature = "plan-lab")]
+const LAB_HEIGHT: usize = match option_env!("FFT_LAB_HEIGHT") {
+    None => 0,
+    Some(s) => {
+        let mut height = 0;
+        let mut i = 0;
+        assert!(!s.is_empty());
+        while i < s.len() {
+            let b = s.as_bytes()[i];
+            assert!(b.is_ascii_digit());
+            height = 10 * height + (b - b'0') as usize;
+            i += 1;
+        }
+        height
+    }
+};
+
+#[cfg(feature = "plan-lab")]
+type LabKernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
+
+// Benchmark-only selection for standalone transforms. Leave the normal
+// planner in charge when the override is absent, including all-feature builds.
+#[cfg(feature = "plan-lab")]
+pub(crate) const fn lab_kernel<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+) -> Option<LabKernel<T, N>> {
+    macro_rules! forced {
+        ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
+            match LAB_HEIGHT {
+                // The harness fills unused const-generic slots with N=1.
+                0 => None,
+                _ if N == 1 => None,
+                1 if has_butterfly(N) => Some(super::direct::<T, N, INVERSE>),
+                $($h if N.is_multiple_of($h) && N / $h >= 4 && has_butterfly(N / $h)
+                    => Some(plan::<T, N, INVERSE, false, $h, { ($h as usize).div_ceil(4) }>),)+
+                _ => panic!("unsupported benchmark plan"),
+            }
+        };
+    }
+    butterflies!(forced, at)
+}
+
 pub(super) const fn supports(n: usize) -> bool {
     radix(n).is_some()
 }

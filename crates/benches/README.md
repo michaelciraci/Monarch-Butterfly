@@ -11,6 +11,68 @@ RustFFT uses automatic planning and `process_immutable_with_scratch`.
 Planning, allocation and output checks are outside the timer. A ratio of
 0.80 means Monarch took 20% less time. Local timings are a quick check.
 
+## FFT plan lab
+
+Use [plan_lab.py](plan_lab.py) to compare alternative implementations on
+one machine. The normal library has no lab dispatch. The benchmark enables
+`plan-lab` and bakes `FFT_LAB_HEIGHT` into each binary. A missing or zero
+height keeps production dispatch, one forces a direct row, and larger
+heights force the first radix of a standalone two-pass transform. The
+compiler rejects unsupported pairs. Internal convolution transforms keep
+their usual plans.
+
+```sh
+python3 -B crates/benches/plan_lab.py list --sizes 9,11,24,88,110 --backend sse2
+python3 -B crates/benches/plan_lab.py run target/lab --sizes 9,11,24 --backend native --trials 6
+python3 -B crates/benches/plan_lab.py report target/lab --sizes 9,11,24 > target/lab.csv
+```
+
+Use `native` on ARM. On x86 use `sse2`, `avx` and `fma` in separate
+runs on the same machine. These select Monarch's backend with
+`target-cpu=native`. RustFFT keeps its automatic planner. Avoid concurrent
+measurements or builds on that machine. Each invocation creates new files.
+Keep the raw JSON outside disposable build directories for long-term use.
+
+- `list` enumerates builds. The catalogue includes production for every
+  length, direct rows where supported and 329 ordered factor pairs at 124
+  lengths. For example, `mixed-8` at 88 means 8×11 and `mixed-11` means
+  11×8. Width must be at least four. A forced pair uses the shared mixed
+  kernel's tile and column choices. Production can use specialized paths.
+- The existing focused experiments supply additional builds, including
+  inverse, small, radix3, blocked and SSE2 product/grouped comparisons.
+  Their control cases stay in the raw data. The CSV includes only their
+  target cases. Some candidates can execute the same code as production.
+  The lab does not yet enumerate all possible layouts, Rader inner plans,
+  Bluestein choices or generated instruction counts.
+- `run` builds all variants of a batch before measuring, rotates their
+  starting order and reverses every other trial. Each binary checks both
+  precisions and directions against RustFFT. Each completed batch of up
+  to 20 lengths produces one atomic `lab-*.json` file with the source and
+  lockfile hashes, revision, toolchain, CPU model, compiler's native CPU
+  name, target features, variant manifest and per-launch measurements.
+  A restricted host can report an unknown CPU brand. Keep run IDs separate
+  when comparing machines.
+- `report` reads the directory recursively, validates every trial grid,
+  rejects duplicate run IDs and prints length coverage to stderr for each
+  observed build, CPU and backend. Omit `--sizes` to check 1–200. Replay
+  with the collecting revision when the catalogue or target rules change.
+  CSV ratios are medians of paired timings. `over_production` below one
+  favors the candidate. `over_rustfft` compares it with RustFFT, while
+  `reference_drift` compares RustFFT in the two binaries. Filter by run,
+  length, precision and direction before ranking plans. Use repeated runs
+  to confirm close results.
+
+The manual **FFT plan lab** workflow runs two independent Linux x86 jobs
+and one each on Linux ARM and Apple Silicon. Hosted x86 jobs can land on
+the same CPU model. Check coverage before drawing conclusions about
+microarchitectures. Start with a small selection to gauge build times.
+Download and archive the artifacts before they expire.
+
+```sh
+gh run download RUN_ID -p 'plan-lab-*' -D target/lab-RUN_ID
+python3 -B crates/benches/plan_lab.py report target/lab-RUN_ID > target/lab-RUN_ID.csv
+```
+
 ## Focused checks
 
 The **Focused FFT benchmarks** workflow runs on Linux x86 and ARM.
