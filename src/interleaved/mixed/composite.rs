@@ -1,55 +1,42 @@
-//! Experimental two-pass transform for composites outside the mixed catalogue.
-use super::{butterfly, five, from_fn, scalar_twiddle, Complex, FftRoots, Row};
+//! Pack three or four independent large prime transforms into SIMD rows.
+use super::{butterfly, from_fn, Complex, FftRoots, Row, SimdBackend};
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
-// For N <= 200 the remaining composites have a large prime factor or
-// a factor of 25. Resolve the array sizes before instantiating either pass.
-const fn width(n: usize) -> usize {
-    let plan = crate::factorize(n);
-    if plan.len < 2 {
-        return 0;
-    }
-    let largest = plan.factors[plan.len - 1];
-    if largest > 31 {
-        largest
-    } else if n.is_multiple_of(25) {
-        25
+// Two scalar lanes identify SSE2 f64 on x86-64. Four lanes can mean
+// either SSE2 f32 or AVX f64, both of which use only full rows.
+const fn height(n: usize, lanes: usize) -> Option<usize> {
+    let h = if n.is_multiple_of(4) {
+        4
+    } else if lanes == 2 && n.is_multiple_of(3) {
+        3
     } else {
-        0
+        return None;
+    };
+    let p = n / h;
+    if p > 31 && crate::is_prime(p) {
+        Some(h)
+    } else {
+        None
     }
 }
 
 pub(crate) const fn kernel<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 ) -> Option<Kernel<T, N>> {
+    // Stable Rust needs literal widths. Only the selected kernel is instantiated.
     macro_rules! widths {
-        ($($w:literal),*) => {
-            const {
-                match width(N) {
-                    $($w => select::<T, N, INVERSE, $w, { $w / 2 }>(),)*
-                    _ => None,
-                }
+        ($h:literal, $($w:literal),*) => {
+            match N / $h {
+                $($w => Some(transform::<T, N, INVERSE, $h, $w, { $w / 2 }>),)*
+                _ => None,
             }
         };
     }
-    widths!(25, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97)
-}
-
-const fn select<
-    T: FftRoots<N>,
-    const N: usize,
-    const INV: bool,
-    const W: usize,
-    const HALF: usize,
->() -> Option<Kernel<T, N>> {
-    Some(match N / W {
-        2 => transform::<T, N, INV, 2, W, HALF>,
-        3 => transform::<T, N, INV, 3, W, HALF>,
-        4 => transform::<T, N, INV, 4, W, HALF>,
-        5 => transform::<T, N, INV, 5, W, HALF>,
-        7 => transform::<T, N, INV, 7, W, HALF>,
-        _ => return None,
-    })
+    match height(N, T::Simd::LANES) {
+        Some(4) => widths!(4, 37, 41, 43, 47),
+        Some(3) => widths!(3, 37, 41, 43, 47, 53, 59, 61),
+        _ => None,
+    }
 }
 
 fn transform<
@@ -66,52 +53,70 @@ fn transform<
     const {
         assert!(N == H * W && W == 2 * HALF + 1);
     }
-    // Each lane holds an independent W-point transform after the transpose.
-    for start in (0..H).step_by(4) {
-        let count = (H - start).min(4);
-        let rows: [Row<T>; W] = from_fn(|c| {
-            let bins = butterfly::<_, N, INV, H, _>(|i| Row([input[i * W + c]; 4]));
-            Row(from_fn(|lane| bins[start + lane.min(count - 1)].0[0])).twiddle::<N, INV>(c, start)
-        });
-        let mut store = |k: usize, row: Row<T>| {
-            let offset = k * H + start;
-            output[offset..offset + count].copy_from_slice(&row.0[..count]);
-        };
-        if W == 25 {
-            let columns: [[Row<T>; 5]; 5] = from_fn(|c| {
-                let bins = five::<_, N, INV>(from_fn(|i| rows[i * 5 + c]));
-                from_fn(|i| bins[i].mul_roots([scalar_twiddle::<N, INV, T>(i * c * (N / 25)); 4]))
-            });
-            super::unrolled::<(), 5>(|i| {
-                let bins = five::<_, N, INV>(from_fn(|c| columns[c][i]));
-                for (j, bin) in bins.into_iter().enumerate() {
-                    store(j * 5 + i, bin);
-                }
-            });
-        } else {
-            // Symmetric input pairs contribute to both k and W-k. Keep the
-            // frequency loop rolled and read contiguous coefficients per bin.
-            let roots = &const {
-                let mut table = [[T::VALUES[0]; HALF]; HALF];
-                let mut i = 0;
-                while i < HALF {
-                    let mut j = 0;
-                    while j < HALF {
-                        table[i][j] = T::VALUES[((i + 1) * (j + 1) % W) * (N / W)];
-                        j += 1;
-                    }
-                    i += 1;
-                }
-                table
-            };
-            let sums: [_; HALF] = from_fn(|i| rows[i + 1].add(rows[W - 1 - i]));
-            let diffs: [_; HALF] = from_fn(|i| rows[i + 1].sub(rows[W - 1 - i]));
-            store(0, sums.iter().copied().fold(rows[0], Row::add));
-            for (i, weights) in roots.iter().enumerate() {
-                let [lo, hi] = super::odd_pair::<_, INV, HALF>(rows[0], &sums, &diffs, weights);
-                store(i + 1, lo);
-                store(W - 1 - i, hi);
+    // Three rows pad the last lane. Only the live lanes reach the output.
+    let rows: [Row<T>; W] = from_fn(|c| {
+        let bins = butterfly::<_, N, INV, H, _>(|i| Row([input[i * W + c]; 4]));
+        Row(from_fn(|lane| bins[lane.min(H - 1)].0[0])).twiddle::<N, INV>(c, 0)
+    });
+    let mut store = |k: usize, row: Row<T>| {
+        output[k * H..(k + 1) * H].copy_from_slice(&row.0[..H]);
+    };
+    // Symmetric input pairs contribute to both k and W-k. Keep the
+    // frequency loop rolled and read contiguous coefficients per bin.
+    let roots = &const {
+        let mut table = [[T::VALUES[0]; HALF]; HALF];
+        let mut i = 0;
+        while i < HALF {
+            let mut j = 0;
+            while j < HALF {
+                table[i][j] = T::VALUES[((i + 1) * (j + 1) % W) * (N / W)];
+                j += 1;
             }
+            i += 1;
         }
+        table
+    };
+    let sums: [_; HALF] = from_fn(|i| rows[i + 1].add(rows[W - 1 - i]));
+    let diffs: [_; HALF] = from_fn(|i| rows[i + 1].sub(rows[W - 1 - i]));
+    store(0, sums.iter().copied().fold(rows[0], Row::add));
+    for (i, weights) in roots.iter().enumerate() {
+        let [lo, hi] = super::odd_pair::<_, INV, HALF>(rows[0], &sums, &diffs, weights);
+        store(i + 1, lo);
+        store(W - 1 - i, hi);
+    }
+}
+
+#[test]
+fn only_measured_shapes_are_selected() {
+    for n in 1..=crate::MAX_LEN {
+        for lanes in [2, 4, 8] {
+            let expected = match n {
+                148 | 164 | 172 | 188 => Some(4),
+                111 | 123 | 129 | 141 | 159 | 177 | 183 if lanes == 2 => Some(3),
+                _ => None,
+            };
+            assert_eq!(height(n, lanes), expected, "n={n}, lanes={lanes}");
+        }
+    }
+}
+
+#[test]
+fn selected_kernels_preserve_bin_order() {
+    fn check<const N: usize, const INVERSE: bool>() {
+        let run = const { kernel::<f64, N, INVERSE>() }.unwrap();
+        let mut input = [Complex::new(0.0, 0.0); N];
+        input[1] = Complex::new(1.0, 0.0);
+        let mut output = [Complex::new(0.0, 0.0); N];
+        run(&input, &mut output);
+        for (k, value) in output.iter().enumerate() {
+            let root = crate::scalar_twiddle::<N, INVERSE, f64>(k);
+            assert!((*value - root).norm_sqr() < 1e-20);
+        }
+    }
+    check::<148, false>();
+    check::<188, true>();
+    if <<f64 as crate::FftScalar>::Simd as SimdBackend<f64>>::LANES == 2 {
+        check::<111, false>();
+        check::<183, true>();
     }
 }

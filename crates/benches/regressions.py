@@ -2,6 +2,7 @@
 """Compare two Monarch revisions using reusable buffers on the same runners."""
 import argparse
 import csv
+import inspect
 import json
 import subprocess
 from pathlib import Path
@@ -32,9 +33,11 @@ def sizes_from_spec(spec):
 def plans(source):
     module = run_path(str(source / 'crates/benches/analyze_families.py'))
     planner = module['planner']
-    # Read backend-specific preferences when comparing against a split-plan baseline.
+    # Older revisions only accepted the three architecture-independent arguments.
+    accepts_backend = 'backend' in inspect.signature(planner).parameters
+
     def family(n, precision, backend):
-        if 'PREFER_SPLIT' in module:
+        if accepts_backend:
             return planner(n, precision, interleaved=True, backend=backend)
         return planner(n, precision, interleaved=True)
 

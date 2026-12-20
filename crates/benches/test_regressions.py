@@ -123,12 +123,20 @@ class RegressionReport(unittest.TestCase):
                 'def planner(n, precision, interleaved, backend=None):\n'
                 '    if n in PREFER_SPLIT.get((backend, precision), ()):\n'
                 '        return "composite"\n'
-                '    return shared(n, precision, interleaved)\n'
+                '    return shared(n, precision, interleaved, backend)\n'
             )
             prior = regressions.plans(old)
             current = regressions.plans(sweep.ROOT)
             changed = {n for n in current if prior[n] != current[n]}
             self.assertEqual(changed, {116})
+
+    def test_large_prime_composite_targets(self):
+        plans = regressions.plans(sweep.ROOT)
+        selected = {n: {i for i, label in enumerate(labels) if label == 'interleaved-composite'}
+                    for n, labels in plans.items() if 'interleaved-composite' in labels}
+        expected = {n: set(range(2, 8)) for n in (148, 164, 172, 188)}
+        expected.update({n: {3} for n in (111, 123, 129, 141, 159, 177, 183)})
+        self.assertEqual(selected, expected)
 
     def test_pair_by_trial_then_take_median(self):
         doc = shard()

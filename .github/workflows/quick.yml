@@ -102,13 +102,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3]
     env:
       CARGO_BUILD_JOBS: '1'
       RUSTFLAGS: '-C target-cpu=native'
     steps:
       - uses: actions/checkout@v4
-      - name: Validate SSE2 or benchmark generic composites
+      - name: Compare Good-Thomas with production at twice a prime
         run: |
           rustup update stable --no-self-update
           rustup default stable

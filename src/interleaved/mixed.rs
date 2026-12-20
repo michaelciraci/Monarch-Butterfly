@@ -2,7 +2,7 @@
 use super::{eight, four, scalar_twiddle, sixteen, Complex, FftRoots, FftScalar, Row, SimdBackend};
 use core::array::from_fn;
 
-#[cfg(feature = "planner-audit-composite")]
+#[cfg(any(target_arch = "x86_64", test))]
 pub(crate) mod composite;
 mod coprime;
 mod single;
@@ -47,13 +47,10 @@ macro_rules! butterflies {
     };
 }
 
-#[cfg(any(
-    feature = "planner-audit-four",
-    all(
-        target_arch = "x86_64",
-        target_feature = "avx",
-        not(feature = "simd-audit-sse2")
-    )
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx",
+    not(feature = "simd-audit-sse2")
 ))]
 mod short_first;
 
@@ -385,18 +382,12 @@ pub(super) fn apply<
     }
     let kernel = const {
         let default = butterflies!(select_height, at);
-        #[cfg(any(
-            feature = "planner-audit-four",
-            all(
-                target_arch = "x86_64",
-                target_feature = "avx",
-                not(feature = "simd-audit-sse2")
-            )
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_feature = "avx",
+            not(feature = "simd-audit-sse2")
         ))]
-        let default = match (
-            RADER_INNER || (cfg!(feature = "planner-audit-four") && T::Simd::LANES != 4),
-            short_first::select::<T, N, INVERSE>(),
-        ) {
+        let default = match (RADER_INNER, short_first::select::<T, N, INVERSE>()) {
             (false, Some(schedule)) => schedule,
             _ => default,
         };

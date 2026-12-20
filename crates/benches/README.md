@@ -52,38 +52,34 @@ The [117-length experiment](https://github.com/michaelciraci/Monarch-Butterfly/a
 compared this schedule with the previous planner. To reproduce the paired
 analysis, use the scripts and instructions at commit `b85b2c6`.
 
-### SSE2 f32 validation and generic composite transforms
+### Large prime factors and the Good-Thomas experiment
 
-The **Focused FFT benchmarks** workflow runs two independent experiments
-on push. Both compare each candidate with the production planner using
-the same backend, compiler, runner and lengths. Neither candidate is
-enabled in the full production scorecard.
+For a prime `p > 31`, the [packed composite kernel](../../src/interleaved/mixed/composite.rs)
+handles `4 × p` on all x86-64 backends and `3 × p` on SSE2 f64.
+The production sweep compares these rules against the same-run parent.
+Its planner changes are tracked by length. Only the relevant backend and
+precision combinations change within those lengths.
 
-| Shards | Candidate | Work repeated on each runner |
-|---|---|---|
-| 0–3 | `planner-audit-four` | Seven identical batches covering 117 standalone mixed lengths on SSE2 |
-| 4–5 | `planner-audit-composite` | Two batches covering 28 generic composite lengths on each of SSE2, AVX and AVX+FMA |
+On push, four **Focused FFT benchmarks** runners independently test
+`planner-audit-twice-prime` against production. For `N = 2p`, Good-Thomas
+pairs inputs at `2j` and `(2j + p) mod N`. Two p-point transforms process
+their sums and differences. The parity of the output bin selects the branch.
+This feature is disabled in the production sweep.
 
-The four-column candidate changes only standalone SSE2 f32 mixed transforms.
-SSE2 f64 remains a control. The report compares the same 234 f32 cases
-on each runner and counts each case once in the cross-runner summary.
-Check the CPU table before drawing conclusions about processor models.
-GitHub may assign the same model to several runners.
+Every runner tests all 14 eligible lengths on SSE2, AVX and AVX+FMA in
+both precisions and directions. Controls are 32, 62, 109, 111, 148 and
+191. They include a smaller twice-prime length and examples of both
+promoted rules. Each backend checks accuracy and builds both binaries
+before six trials with alternating launch order.
 
-The [composite candidate](../../src/interleaved/mixed/composite.rs)
-uses a small butterfly first and packs independent transforms into SIMD
-lanes for the second pass. For 26 lengths the second pass uses symmetric
-pairs with a prime radix above 31. At 125 and 175 it uses two radix-five
-stages. The comparison keeps the four-column experiment disabled.
+Time changes use geometric means of median paired ratios. Wins compare
+each binary with RustFFT auto. The report splits primes at 53, where
+the existing prime butterfly begins batching two vectors. Check runner
+CPU models, reference drift, lost wins and consistent slowdowns before
+selecting a rule. Count repeated cases only once across runners.
 
-Every batch includes 32, 109 and 191 as controls. The harness checks
-accuracy and builds both binaries before six trials with alternating
-launch order. Time changes use geometric means of median paired ratios.
-Wins compare each binary with RustFFT auto. Shape groups overlap and
-repeated runs are reported separately. Avoid adding their wins together.
-
-Run a shard on Linux x86-64 with AVX and FMA. Regenerate the report at
-the measured commit after collecting all six shard directories.
+Run one shard on Linux x86-64 with AVX and FMA. Regenerate the report
+at the measured commit after collecting all four shard directories.
 
 ```sh
 CARGO_BUILD_JOBS=1 RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/schedule_sweep.py shards/schedule-shard-0 --shard 0
@@ -92,7 +88,7 @@ python3 -B crates/benches/schedule_sweep.py shards > schedule.md
 
 The `schedule-report` artifact contains `schedule.md` and `schedule-cases.csv`.
 Each `schedule-shard-*` artifact includes raw samples in `paired.json`.
-Use commit `b59676f` for the previous four-way SSE2 and AVX regression study.
+Use commit `ae19414` for the previous composite and SSE2 validation study.
 
 ### SSE2 Rader column experiment
 

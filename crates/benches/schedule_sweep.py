@@ -1,4 +1,4 @@
-"""Repeat SSE2 f32 validation and compare generic composite kernels on x86."""
+"""Compare Good-Thomas with production at twice a large prime on x86."""
 import argparse
 import csv
 import json
@@ -10,43 +10,22 @@ from pathlib import Path
 from statistics import geometric_mean, median
 from tempfile import TemporaryDirectory
 
-from analyze_families import INTERLEAVED_SIZES, RADICES, factors, planner
+from analyze_families import factors
 from scorecard import reusable_trials
 from sweep import HARNESS, ROOT, command, run_group
 
-TARGETS = sorted(n for n in INTERLEAVED_SIZES if n & (n - 1))
-CONTROLS = (32, 109, 191)
-COMPOSITES = [n for n in range(1, 201) if planner(n, 'f32', True) == 'composite']
-SSE_SHARDS = 4
-SHARDS = SSE_SHARDS + 2
+TARGETS = [2 * p for p in range(32, 101) if factors(p) == [p]]
+CONTROLS = (32, 62, 109, 111, 148, 191)
+SHARDS = 4
 TRIALS = 6
 
 
-def batches(shard):
-    # Repeat identical batches on each runner, including unchanged controls.
-    if shard < SSE_SHARDS:
-        for i in range(7):
-            yield f'four-{i}', sorted(TARGETS[i::7] + list(CONTROLS)), {
-                'default': ['simd-audit-sse2'], 'four': ['planner-audit-four']}
-    else:
-        for i in range(2):
-            sizes = sorted(COMPOSITES[i::2] + list(CONTROLS))
-            for backend in ('sse2', 'avx', 'fma'):
-                flags = ['simd-audit-' + backend]
-                yield f'{backend}-{i}', sizes, {
-                    'default': flags, 'composite': flags + ['planner-audit-composite']}
-
-
-def shape(n):
-    if n in CONTROLS:
-        return 0, 0
-    if n in COMPOSITES:
-        w = max(factors(n))
-        if w <= 31:
-            w = 25
-        return n // w, w
-    return max((h, n // h) for h in RADICES if n % h == 0 and n // h in RADICES
-               and n // h >= max(4, h))
+def batches():
+    sizes = sorted(TARGETS + list(CONTROLS))
+    for backend in ('sse2', 'avx', 'fma'):
+        flags = ['simd-audit-' + backend]
+        yield backend, sizes, {
+            'default': flags, 'good_thomas': flags + ['planner-audit-twice-prime']}
 
 
 def measure_shard(shard, directory):
@@ -54,7 +33,7 @@ def measure_shard(shard, directory):
         raise ValueError('the schedule sweep requires x86-64')
     results = {}
     with TemporaryDirectory() as tmp:
-        for label, sizes, features in batches(shard):
+        for label, sizes, features in batches():
             builds = {}
             for name, flags in features.items():
                 subprocess.run(['cargo', 'test', '--release', '--features', ','.join(flags),
@@ -72,26 +51,26 @@ def measure_shard(shard, directory):
 
 def cases(doc):
     shard = doc['shard']
-    if doc['trials'] != TRIALS or set(doc['results']) != {b[0] for b in batches(shard)}:
+    if doc['trials'] != TRIALS or set(doc['results']) != {b[0] for b in batches()}:
         raise ValueError('unexpected batches or trial count')
     cpu = next((line.partition(':')[2].strip() for line in doc['cpu'].splitlines()
                 if line.startswith('Model name:')), 'unknown')
-    for label, sizes, features in batches(shard):
+    for label, sizes, features in batches():
         result = doc['results'][label]
         if result['sizes'] != sizes or result['features'] != features:
             raise ValueError('unexpected lengths or features')
         timings = reusable_trials(result['samples'], {k: dict(sizes=sizes) for k in features}, TRIALS)
         baseline, name = features
-        comparison = f'four-{shard}' if name == 'four' else f"composite-{label.split('-')[0]}-{shard}"
+        comparison = f'{label}-{shard}'
         for n in sizes:
-            h, w = shape(n)
+            prime = n // 2 if n in TARGETS else 0
             for p in ('f32', 'f64'):
                 for direction in ('forward', 'inverse'):
                     keys = [(n, p, direction, i) for i in range(1, TRIALS + 1)]
                     old = [timings[(baseline, *k)] for k in keys]
                     new = [timings[(name, *k)] for k in keys]
                     ratios = [a / b for (a, _), (b, _) in zip(new, old)]
-                    yield dict(shard=shard, cpu=cpu, batch=label, comparison=comparison, size=n, height=h, width=w,
+                    yield dict(shard=shard, cpu=cpu, backend=label, comparison=comparison, size=n, prime=prime,
                                precision=p, direction=direction, ratio=median(ratios),
                                drift=median(a / b for (_, a), (_, b) in zip(new, old)),
                                old_ref=median(m / r for m, r in old),
@@ -100,41 +79,37 @@ def cases(doc):
 
 
 def families(row):
-    h, w = row['height'], row['width']
-    if not h:
+    if not row['prime']:
         return ['controls']
-    if row['comparison'].startswith('composite'):
-        return ['all', 'radix 25' if w == 25 else 'large prime', f'height {h}']
-    if row['precision'] == 'f64':
-        return ['unchanged f64']
-    return ['all', 'height < 4' if h < 4 else 'height 4-8' if h <= 8 else 'height > 8',
-            'width > 16' if w > 16 else 'width <= 16',
-            'both even' if h % 2 == w % 2 == 0 else 'odd dimension']
+    # The existing prime butterfly batches two vectors from radix 53.
+    return ['all', 'prime < 53' if row['prime'] < 53 else 'prime >= 53']
 
 
 def summarize(rows):
     grouped = defaultdict(list)
-    repeated = defaultdict(list)
+    repeated = defaultdict(lambda: defaultdict(list))
     for row in rows:
         for family in families(row):
             grouped[row['comparison'], row['precision'], family].append(row)
-        if row['height'] and row['comparison'].startswith('four') and row['precision'] == 'f32':
-            repeated[row['size'], row['direction']].append(row)
+        if row['prime']:
+            repeated[row['backend'], row['precision']][row['size'], row['direction']].append(row)
     print('Each row compares a candidate with production on the same runner.\n')
     print('|Shard|Runner CPU|')
     print('|---:|---|')
     for shard, cpu in sorted({(r['shard'], r['cpu']) for r in rows}):
         print(f'|{shard}|{cpu}|')
     print()
-    print('### SSE2 f32 across runners\n')
-    print('|Cases|Faster median on all|Gained on all|Lost on any|>5% slower every trial on any|')
-    print('|---:|---:|---:|---:|---:|')
-    groups = repeated.values()
-    faster = sum(all(r['ratio'] < 1 for r in g) for g in groups)
-    gains = sum(all(r['new_ref'] < 1 <= r['old_ref'] for r in g) for g in groups)
-    losses = sum(any(r['old_ref'] < 1 <= r['new_ref'] for r in g) for g in groups)
-    regressions = sum(any(r['best'] > 1.05 for r in g) for g in groups)
-    print(f'|{len(groups)}|{faster}|{gains}|{losses}|{regressions}|\n')
+    print('### Good-Thomas across runners\n')
+    print('|Backend|Precision|Cases|Faster median on all|Gained on all|Lost on any|>5% slower every trial on any|')
+    print('|---|---|---:|---:|---:|---:|---:|')
+    for (backend, precision), cases_by_key in sorted(repeated.items()):
+        groups = cases_by_key.values()
+        faster = sum(all(r['ratio'] < 1 for r in g) for g in groups)
+        gains = sum(all(r['new_ref'] < 1 <= r['old_ref'] for r in g) for g in groups)
+        losses = sum(any(r['old_ref'] < 1 <= r['new_ref'] for r in g) for g in groups)
+        regressions = sum(any(r['best'] > 1.05 for r in g) for g in groups)
+        print(f'|{backend}|{precision}|{len(groups)}|{faster}|{gains}|{losses}|{regressions}|')
+    print()
     print('### Results by runner and shape\n')
     print('|Comparison|Precision|Group|Cases|Wins before|Wins after|Gained|Lost|Time change|'
           'Faster every trial|Slower >5% every trial|Worst median|Reference drift|')

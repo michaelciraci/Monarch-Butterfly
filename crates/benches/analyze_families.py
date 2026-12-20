@@ -20,11 +20,15 @@ RADICES = (*range(2, 22), 23, 24, 28, 29, 31)
 INTERLEAVED_SIZES = {h * w for h in RADICES for w in RADICES if w >= 4 and h * w <= 200}
 
 
-def planner(n, precision, interleaved):
+def planner(n, precision, interleaved, backend=None):
     # Mirrors FftPlan::algorithm with no audit features.
     if interleaved and n in INTERLEAVED_SIZES:
         return 'interleaved' if n & (n - 1) == 0 else 'interleaved-mixed'
     fs = factors(n)
+    if interleaved and backend in ('SSE2', 'AVX', 'AVX+FMA') and fs and fs[-1] > 31:
+        h = n // fs[-1]
+        if h == 4 or (h == 3 and backend == 'SSE2' and precision == 'f64'):
+            return 'interleaved-composite'
     prime = len(fs) == 1
     if interleaved and prime and n >= 17 and n - 1 in INTERLEAVED_SIZES:
         if (n - 1) // 2 > 2 * sum(factors(n - 1)) + 1:

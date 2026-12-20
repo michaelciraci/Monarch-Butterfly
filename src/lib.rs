@@ -1483,7 +1483,11 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     }
 
     fn apply_complex<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        #[cfg(feature = "planner-audit-composite")]
+        #[cfg(feature = "planner-audit-twice-prime")]
+        if const { twice_prime(N) } {
+            return good_thomas_pair::<T, N, INVERSE>(input, output);
+        }
+        #[cfg(target_arch = "x86_64")]
         if let Some(run) = const {
             if matches!(Self::algorithm::<T>(), Algorithm::Composite) {
                 interleaved::composite::kernel::<T, N, INVERSE>()
@@ -1503,6 +1507,43 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             }
             _ => Self::apply(Split::from_complex(input)).write_complex(output),
         }
+    }
+}
+
+#[cfg(feature = "planner-audit-twice-prime")]
+const fn twice_prime(n: usize) -> bool {
+    n.is_multiple_of(2) && n / 2 > 31 && is_prime(n / 2)
+}
+
+// For N = 2p, index the input by (2j + pa) mod N. The two radix-2
+// outputs feed independent p-point transforms. Bin k then reads the
+// branch k mod 2 at frequency k mod p, with no inter-stage twiddles.
+#[cfg(feature = "planner-audit-twice-prime")]
+fn good_thomas_pair<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    assert!(twice_prime(N));
+    let p = N / 2;
+    let mut buffer = CooleyBuffer::<T, N>::uninit();
+    // Initialize both complete halves before the in-place butterflies.
+    for j in 0..p {
+        let a = input[2 * j];
+        let b = input[(2 * j + p) % N];
+        buffer.write_re(j, a.re + b.re);
+        buffer.write_im(j, a.im + b.im);
+        buffer.write_re(j + p, a.re - b.re);
+        buffer.write_im(j + p, a.im - b.im);
+    }
+    // Factorization of 2p puts p at depth one.
+    for start in [0, p] {
+        PrimeButterfly::<T, N, INVERSE, 1>::combine_in_place::<T::Simd>(&mut buffer, start, p);
+    }
+    for j in 0..p {
+        let sum = Complex::new(buffer.read_re(j), buffer.read_im(j));
+        let diff = Complex::new(buffer.read_re(j + p), buffer.read_im(j + p));
+        // Adding the odd prime flips parity.
+        (output[j], output[j + p]) = if j % 2 == 0 { (sum, diff) } else { (diff, sum) };
     }
 }
 
