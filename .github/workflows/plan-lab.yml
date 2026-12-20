@@ -8,6 +8,11 @@ on:
         required: true
         default: '9,11,24'
         type: string
+      targets:
+        description: 'Compare supported compiler targets on each x86 runner or use native only'
+        type: choice
+        options: [compare, native]
+        default: compare
       trials:
         description: 'Even trial count per candidate'
         required: true
@@ -32,6 +37,7 @@ jobs:
     env:
       CARGO_BUILD_JOBS: '1'
       LAB_SIZES: ${{ inputs.sizes }}
+      LAB_TARGETS: ${{ inputs.targets }}
       LAB_TRIALS: ${{ inputs.trials }}
       LAB_BACKENDS: ${{ matrix.backends }}
     steps:
@@ -43,7 +49,7 @@ jobs:
           rustup default stable
           for backend in $LAB_BACKENDS; do
             python3 -B crates/benches/plan_lab.py run measurements --backend "$backend" \
-              --sizes "$LAB_SIZES" --trials "$LAB_TRIALS"
+              --sizes "$LAB_SIZES" --trials "$LAB_TRIALS" --targets "$LAB_TARGETS"
           done
           python3 -B crates/benches/plan_lab.py report measurements --sizes "$LAB_SIZES" \
             > measurements/cases.csv 2> measurements/coverage.txt

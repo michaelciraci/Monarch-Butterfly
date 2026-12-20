@@ -43,7 +43,7 @@ Keep the raw JSON outside disposable build directories for long-term use.
   Their control cases stay in the raw data. The CSV includes only their
   target cases. Some candidates can execute the same code as production.
   The lab does not yet enumerate all possible layouts, Rader inner plans,
-  Bluestein choices or generated instruction counts.
+  or Bluestein choices.
 - `run` builds all variants of a batch before measuring, rotates their
   starting order and reverses every other trial. Each binary checks both
   precisions and directions against RustFFT. Each completed batch of up
@@ -59,10 +59,60 @@ Keep the raw JSON outside disposable build directories for long-term use.
   CSV ratios are medians of paired timings. `over_production` below one
   favors the candidate. `over_rustfft` compares it with RustFFT, while
   `reference_drift` compares RustFFT in the two binaries. Filter by run,
-  length, precision and direction before ranking plans. Use repeated runs
+  compiler target, length, precision and direction before ranking plans. Use repeated runs
   to confirm close results.
 
-The manual **FFT plan lab** workflow runs two independent Linux x86 jobs
+### Compare compiler targets
+
+The local default is `--targets native`. Use `--targets compare` to build
+the compatible targets below, then run them in alternating order on the
+same host. A batch shares a run ID and trial numbers across compiler
+targets. To narrow an experiment, pass a list containing `native`, for
+example `--targets native native-no-avx512`.
+
+| Target | Compiler options | Included by compare |
+| --- | --- | --- |
+| `native` | `-C target-cpu=native` | All hosts |
+| `native-no-avx512` | Native plus `-C target-feature=-avx512f` | x86 hosts with AVX-512F enabled |
+| `x86-64-v3` | `-C target-cpu=x86-64-v3` | x86 hosts supporting the features reported by rustc |
+| `x86-64` | `-C target-cpu=x86-64` | x86 with the SSE2 or automatic backend |
+
+```sh
+python3 -B crates/benches/plan_lab.py run target/lab --backend fma --targets compare --sizes 9,11,24
+python3 -B crates/benches/plan_lab.py report target/lab --sizes 9,11,24 > target/lab.csv
+```
+
+Keep the Monarch backend fixed when investigating compiler effects. For
+example, `--backend fma` keeps the explicit AVX+FMA path available across
+all three compatible targets. With `--backend native`, the backend itself
+can change. Target flags also affect RustFFT, dependencies and any
+feature-dependent planner choices. Inspect the host and per-target feature
+lists in the JSON before attributing a difference to one instruction.
+
+- `over_native` divides each candidate's time by its own native build in
+  the same trial. Values below one favor the selected compiler target.
+  `rustfft_over_native` shows the corresponding change in RustFFT.
+- `over_production` compares the candidate with production **within** the
+  same compiler target. At inverse 9 and 11, look for `legacy-inverse`
+  crossing 1 between targets. Values above one favor the promoted swaps.
+- Each build saves `RUN-TARGET-CANDIDATE.s.gz` alongside its JSON. The
+  probes use the exact Cargo library artifacts, target flags and one
+  isolated wrapper per size, precision and direction. The CSV counts
+  static instructions, references through the stack pointer, calls,
+  instructions mentioning XMM/YMM/ZMM or NEON registers, and approximate
+  scalar/packed arithmetic and shuffle counts. Categories overlap.
+  A stack reference can be ordinary storage. Callee instructions and loop
+  trip counts are excluded. Inlining in the timed binary can differ.
+  Inspect the assembly and use paired timings to assess performance.
+
+Schema 2 stores flags, effective features, assembly statistics and samples
+under each entry in `targets`. The reporter also reads schema 1 as native
+with empty assembly columns.
+
+### Manual workflow
+
+The **FFT plan lab** workflow defaults to `compare` with sizes 9, 11
+and 24. Select `native` for a shorter run. It runs two independent Linux x86 jobs
 and one each on Linux ARM and Apple Silicon. Hosted x86 jobs can land on
 the same CPU model. Check coverage before drawing conclusions about
 microarchitectures. Start with a small selection to gauge build times.
