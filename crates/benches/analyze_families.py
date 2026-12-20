@@ -20,8 +20,17 @@ RADICES = (*range(2, 22), 23, 24, 25, 28, 29, 31)
 INTERLEAVED_SIZES = {h * w for h in RADICES for w in RADICES if w >= 4 and h * w <= 200}
 
 
-def planner(n, precision, interleaved, backend=None):
+def planner(n, precision, interleaved, backend=None, direction=None):
     # Mirrors FftPlan::algorithm with no audit features.
+    if precision == 'f64' and n in (5, 7) and backend == 'NEON — Apple Silicon':
+        return 'direct-row'
+    if precision == 'f64' and n in (5, 7) and backend in ('SSE2', 'AVX', 'AVX+FMA', 'NEON — Linux ARM'):
+        if direction == 'inverse' or (n == 7 and backend == 'NEON — Linux ARM'):
+            return 'direct-row'
+        if direction is None:
+            return 'odd-butterfly/direct-row'
+    if interleaved and backend == 'SSE2' and precision == 'f64' and n in (131, 151):
+        return 'interleaved-rader-product'
     if n == 6 or (n == 5 and precision == 'f32' and backend in ('SSE2', 'AVX', 'AVX+FMA')):
         return 'direct-row'
     if interleaved and n in INTERLEAVED_SIZES:

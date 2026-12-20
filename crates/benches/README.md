@@ -42,40 +42,36 @@ use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
 ### Paired planner experiments
 
-On a matching branch push, **Focused FFT benchmarks** runs five opt-in
-comparisons. Production sweeps leave all five off. For `small` and `radix25`, the
-before build uses `planner-audit-legacy-<study>` to restore the old plan
-and the candidate uses production. For the other studies, the before build
-uses production and the candidate enables `planner-audit-<study>`.
+On a matching branch push, **Focused FFT benchmarks** runs six paired
+comparisons. Production sweeps use no planner audit features.
 
-| Study | Candidate | Targets |
-| --- | --- | --- |
-| `radix25` | Use a shared 5 × 5 butterfly with inter-stage twiddles only when no existing factor pair works | 125 and 175 |
-| `small` | Invoke the existing row butterfly directly with identical lanes, keeping lane zero | 6 and x86-64 f32 at 5 |
-| `fused` | Feed fixed groups of first-pass bins to the second butterfly using one complex value per group for f64 and two for f32 | 14 standalone SSE2 mixed lengths with largest prime factor 3 |
-| `product` | Multiply the spectrum on load in the inverse Rader FFT using the grouped kernel with four complex values per group | 16 interleaved Rader primes above 100 |
-| `padded` | Run Bluestein with an internal mixed-radix FFT of length 180, 216 or 360 | 83, 107, 167 and 179 |
+| Study | Before | After | Targets |
+| --- | --- | --- | --- |
+| `small` | Earlier odd butterflies | Direct rows | f64 inverse 5 and 7 on x86-64 and Linux ARM, plus forward 7 on Linux ARM. Apple Silicon uses direct rows for both directions at both lengths |
+| `inverse` | Earlier odd butterflies | Forward arithmetic with each symmetric input pair reversed | Inverse 3, 5, 7, 9, 11 and 13, except x86 f32 at 5 |
+| `radix3` | Production | Two independent multiply-adds for the non-DC outputs of the mixed radix-3 butterfly | 14 mixed lengths with largest prime factor 3 |
+| `blocked` | Production | Group the direct prime coefficient tables by two SIMD vectors of frequencies, then input pair | Standalone direct primes from 53 through 200 |
+| `product` | Earlier Rader inverse | Production grouped inverse with multiplication on load | SSE2 f64 at 131 and 151 |
+| `grouped` | Production grouped inverse with multiplication on load | Same grouped inverse with a separate multiplication pass | SSE2 f64 at 131 and 151 |
 
-The fused study keeps the planner's factor pair. The compiler can still
-spill intermediate values. The product study changes both the inverse
-schedule and where multiplication happens, so its timing measures both
-effects together. The forward inner FFT stays on the production schedule.
-The padded study chooses the first supported length in the list that fits
-a linear convolution of length `2*N - 1`. The public limit remains 200.
+Both builds in `inverse` disable the new f64 row promotions to isolate the
+change in arithmetic. Compare against `small` before choosing a default.
+The `radix3` feature affects the shared butterfly wherever called. The
+study samples standalone transforms and keeps the factor plans unchanged.
+In `grouped`, a ratio above one favors multiplication on load.
 
 Each study runs on two x86 runners, which can have the same CPU model.
-The fused study forces SSE2 for both builds and leaves Rader alone. The
-others run on SSE2, AVX and AVX+FMA on each x86 host and on one native
-Linux ARM runner. Run the portable checks on Apple Silicon with `native`.
-Use a machine that supports the selected instructions. The previous
-`smooth`, `prime` and `eleven` studies remain available locally.
+The product comparisons force SSE2. The four portable studies run on
+SSE2, AVX and AVX+FMA on each x86 host and once on native Linux ARM.
+Run portable checks on Apple Silicon with `native`. Use a machine that
+supports the selected instructions. Replay older studies at their measured
+commit, including `ed15023` for the previous five-study matrix.
 
 ```sh
 export CARGO_BUILD_JOBS=1
 export RUSTFLAGS="-C target-cpu=native"
-python3 -B crates/benches/family_audit.py fused sse2 target/fused
-python3 -B crates/benches/family_audit.py product native target/product
-python3 -B crates/benches/family_audit.py padded native target/padded
+python3 -B crates/benches/family_audit.py inverse native target/inverse
+python3 -B crates/benches/family_audit.py grouped sse2 target/grouped
 ```
 
 The harness checks candidate accuracy against RustFFT, builds both binaries,
@@ -86,14 +82,13 @@ CPU and Rust target features. Backend directories contain `samples.json`,
 downloaded artifact at the measured revision, run e.g.
 
 ```sh
-python3 -B crates/benches/family_audit.py product avx family-product-x86-1/avx --replay
+python3 -B crates/benches/family_audit.py product sse2 family-product-x86-1/sse2 --replay
 ```
 
 Time changes are geometric means of per-case median candidate/default
 ratios. Wins compare each build with its own RustFFT auto timings. Check
 reference drift, losses and consistent slowdowns separately from controls.
-The radix-25 report separates other multiples of 25 and potential Rader
-callers from the two targets. Packed Rader at 149 and 173 f64 is a control
+Packed Rader at 149 and 173 f64 is a control
 in the direct-prime study. Compare repeated runs separately and keep
 experimental wins out of the production scorecard.
 

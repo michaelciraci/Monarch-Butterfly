@@ -15,43 +15,37 @@ from sweep import HARNESS, ROOT, reusable_trials, run_group
 
 TRIALS = 6
 MIXED = [n for n in range(2, 201) if planner(n, 'f32', True) == 'interleaved-mixed']
-SSE_ONLY = ('smooth', 'eleven', 'fused')
+SSE_ONLY = ('product', 'grouped')
 TARGETS = {
-    'padded': [83, 107, 167, 179],
-    'product': [n for n in range(100, 201) if planner(n, 'f32', True) == 'interleaved-rader'],
-    'fused': [n for n in MIXED if factors(n)[-1] == 3],
-    'radix25': [125, 175],
-    'smooth': [n for n in MIXED if factors(n)[-1] == 3],
-    'prime': [n for n in range(53, 201) if factors(n) == [n]
-              and planner(n, 'f32', True) == 'odd-butterfly'],
-    'small': [5, 6],
-    'eleven': [n for n in MIXED if factors(n)[-1] == 11],
+    'inverse': [3, 5, 7, 9, 11, 13],
+    'small': [5, 7],
+    'radix3': [n for n in MIXED if factors(n)[-1] == 3],
+    'blocked': [n for n in range(53, 201) if factors(n) == [n]
+                and planner(n, 'f32', True) == 'odd-butterfly'],
+    'product': [131, 151],
+    'grouped': [131, 151],
 }
-# Check that existing mixed plans and their Rader callers stay stable.
-RELATED = {'radix25': [50, 75, 100, 150, 200, 101, 151]}
 CONTROLS = {
-    'padded': [67, 101, 149, 173],
-    'product': [97, 102, 112, 162],
-    'fused': [32, 35, 73, 109],
-    'radix25': [25, 96, 113],
-    'smooth': [32, 35, 73, 109],
-    'prime': [47, 181, 191],
-    'small': [4, 7, 8, 9, 10, 11, 12, 13, 16],
-    'eleven': [32, 35, 67, 89],
+    'inverse': [4, 6, 8, 10, 12, 16, 17],
+    'small': [4, 6, 8, 9, 11, 12],
+    'radix3': [32, 35, 64, 128],
+    'blocked': [47, 181, 191],
+    'product': [109, 127, 130, 150, 163, 197, 199],
+    'grouped': [109, 127, 130, 150, 163, 197, 199],
 }
 
 
 def configuration(study, backend):
     if study in SSE_ONLY and backend != 'sse2':
         raise ValueError('this experiment requires the SSE2 backend')
-    sizes = sorted(TARGETS[study] + RELATED.get(study, []) + CONTROLS[study])
+    sizes = sorted(TARGETS[study] + CONTROLS[study])
     if len(sizes) > 20 or len(sizes) != len(set(sizes)):
         raise ValueError('expected at most 20 distinct lengths')
     flags = [] if backend == 'native' else ['simd-audit-' + backend]
     before, after = flags, flags
-    if study in ('small', 'radix25'):
-        before = flags + ['planner-audit-legacy-' + study]
-    else:
+    if study in ('small', 'product', 'inverse'):
+        before = flags + ['planner-audit-legacy-' + ('small' if study == 'inverse' else study)]
+    if study not in ('product', 'small'):
         after = flags + ['planner-audit-' + study]
     return dict(default=dict(sizes=sizes, features=before), candidate=dict(sizes=sizes, features=after))
 
@@ -68,8 +62,31 @@ def measure(study, backend):
     samples = []
     with TemporaryDirectory() as tmp:
         run_group(Path(tmp), builds, sizes, TRIALS, samples, [])
-    return dict(study=study, backend=backend, machine=platform.machine(),
+    return dict(study=study, backend=backend, machine=platform.machine(), system=platform.system(),
                 variants=variants, trials=TRIALS, samples=samples)
+
+
+def is_target(doc, n, precision, direction):
+    study = doc['study']
+    if n not in TARGETS[study]:
+        return False
+    if study in SSE_ONLY:
+        return precision == 'f64'
+    if study == 'inverse':
+        return direction == 'inverse' and not (
+            n == 5 and precision == 'f32' and doc['machine'] == 'x86_64')
+    if study == 'small':
+        if doc['machine'] == 'x86_64':
+            # All three x86 backends share the same direct-row preference.
+            backend = 'SSE2'
+        elif doc['machine'] in ('aarch64', 'arm64'):
+            backend = {'Linux': 'NEON — Linux ARM', 'Darwin': 'NEON — Apple Silicon'}.get(doc['system'])
+        else:
+            backend = None
+        return precision == 'f64' and planner(n, precision, True, backend, direction) == 'direct-row'
+    if study == 'blocked':
+        return planner(n, precision, True) == 'odd-butterfly'
+    return True
 
 
 def cases(doc):
@@ -79,14 +96,9 @@ def cases(doc):
     times = reusable_trials(doc['samples'], doc['variants'], TRIALS)
     for n in doc['variants']['default']['sizes']:
         for precision in ('f32', 'f64'):
-            group = 'target' if n in TARGETS[study] else 'control'
-            if n in RELATED.get(study, []):
-                group = 'related'
-            if study == 'small' and n == 5 and (precision != 'f32' or doc['machine'] != 'x86_64'):
-                group = 'control'
-            if study == 'prime' and planner(n, precision, True) != 'odd-butterfly':
-                group = 'control'
             for direction in ('forward', 'inverse'):
+                group = 'target' if is_target(doc, n, precision, direction) else 'control'
+
                 def series(name):
                     return [times[name, n, precision, direction, i] for i in range(1, TRIALS + 1)]
                 before, after = series('default'), series('candidate')
@@ -105,7 +117,7 @@ def report(doc, output):
         writer.writerows(rows)
     print('Group | Type | Cases | Wins before | Wins after | Gained | Lost | Time | Faster every trial | >5% slower every trial | RustFFT drift')
     print('---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:')
-    for group in ('target', 'related', 'control'):
+    for group in ('target', 'control'):
         for p in ('f32', 'f64'):
             selected = [r for r in rows if r['group'] == group and r['precision'] == p]
             if not selected:

@@ -4,9 +4,6 @@ use core::mem::MaybeUninit;
 use num_complex::Complex;
 use num_traits::{Float, FloatConst};
 
-#[cfg(feature = "planner-audit-padded")]
-mod padded;
-
 const MAX_LEN: usize = 200;
 const MAX_ODD_HALF: usize = MAX_LEN / 2;
 const MAX_FACTORS: usize = 8;
@@ -49,10 +46,6 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         .try_into()
         .expect("output length must match FFT size");
 
-    #[cfg(feature = "planner-audit-padded")]
-    if const { padded::length(N).is_some() } && T::try_padded::<INVERSE>(input, output) {
-        return;
-    }
     if let Some(run) = const {
         if FftPlan::<N, INVERSE>::direct_row::<T>() {
             type Kernel<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
@@ -92,6 +85,8 @@ pub trait FftScalar: Float + FloatConst {
     const PREFER_LARGE_RADER: bool = false;
     #[doc(hidden)]
     const PREFER_DIRECT_FIVE: bool = false;
+    #[doc(hidden)]
+    const PREFER_DIRECT_ODD_F64: bool = false;
     type Simd: SimdBackend<Self>;
 
     /// Converts a compile-time f64 coefficient to this scalar type.
@@ -134,6 +129,7 @@ impl FftScalar for f64 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = trig_const::sqrt(3.0) / 2.0;
     const PREFER_LARGE_RADER: bool = true;
+    const PREFER_DIRECT_ODD_F64: bool = true;
     type Simd = F64Backend;
 
     #[inline(always)]
@@ -815,15 +811,6 @@ pub trait FftRoots<const N: usize>: FftScalar {
         false
     }
 
-    #[cfg(feature = "planner-audit-padded")]
-    #[doc(hidden)]
-    fn try_padded<const INVERSE: bool>(
-        _input: &[Complex<Self>; N],
-        _output: &mut [Complex<Self>; N],
-    ) -> bool {
-        false
-    }
-
     // The concrete scalar impls also have roots for the inner length.
     fn try_interleaved_rader<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
@@ -912,33 +899,6 @@ macro_rules! impl_fft_roots {
                     C,
                     { <Self::Simd as SimdBackend<Self>>::LANES },
                 >(input, output);
-                true
-            }
-
-            #[cfg(feature = "planner-audit-padded")]
-            #[inline(always)]
-            fn try_padded<const INVERSE: bool>(
-                input: &[Complex<Self>; N],
-                output: &mut [Complex<Self>; N],
-            ) -> bool {
-                let Some(run) = (const {
-                    type Kernel<S, const P: usize> = fn(&[Complex<S>; P], &mut [Complex<S>; P]);
-                    match padded::length(N) {
-                        Some(180) => {
-                            Some(padded::apply::<Self, N, INVERSE, 180> as Kernel<Self, N>)
-                        }
-                        Some(216) => {
-                            Some(padded::apply::<Self, N, INVERSE, 216> as Kernel<Self, N>)
-                        }
-                        Some(360) => {
-                            Some(padded::apply::<Self, N, INVERSE, 360> as Kernel<Self, N>)
-                        }
-                        _ => None,
-                    }
-                }) else {
-                    return false;
-                };
-                run(input, output);
                 true
             }
 
@@ -1514,13 +1474,19 @@ struct FftPlan<const N: usize, const INVERSE: bool>;
 
 impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     const fn direct_row<T: FftScalar>() -> bool {
-        !cfg!(feature = "planner-audit-legacy-small")
-            && (N == 6 || (N == 5 && cfg!(target_arch = "x86_64") && T::PREFER_DIRECT_FIVE))
+        // The direct f64 row was consistently faster for inverse 5 and 7.
+        // Forward 7 was also faster on Linux ARM, but varied across x86 CPUs.
+        let x86 = cfg!(target_arch = "x86_64");
+        let arm = cfg!(all(target_arch = "aarch64", target_os = "linux"));
+        let apple = cfg!(all(target_arch = "aarch64", target_os = "macos"));
+        let measured = (INVERSE && (x86 || arm)) || (N == 7 && arm);
+        N == 6
+            || (N == 5 && x86 && T::PREFER_DIRECT_FIVE)
+            || (matches!(N, 5 | 7)
+                && T::PREFER_DIRECT_ODD_F64
+                && !cfg!(feature = "planner-audit-legacy-small")
+                && (measured || apple))
     }
-
-    // Only change standalone direct primes. Composite stages retain batching.
-    const BATCH_DIRECT: bool =
-        !cfg!(feature = "planner-audit-prime") && N >= MIN_BATCHED_PRIME_RADIX;
 
     const ALGORITHM: Algorithm = if N == 1 {
         Algorithm::Identity
@@ -1788,18 +1754,15 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             }
             k
         };
-        let separate = |spectrum: &mut [Complex<T>; M], values: &mut [Complex<T>; M]| {
-            interleaved::multiply_spectrum(spectrum, &kernel[..M]);
-            FftPlan::<M, true>::apply_rader_inner::<T>(spectrum, values);
-        };
-        #[cfg(feature = "planner-audit-product")]
-        if let Some(run) = const { interleaved::fused::select::<T, M, true, true>() } {
+        if let Some(run) = const { interleaved::fused::select::<T, M>() } {
+            if cfg!(feature = "planner-audit-grouped") {
+                interleaved::multiply_spectrum(&mut spectrum, &kernel[..M]);
+            }
             run(&spectrum, &mut values, &kernel[..M]);
         } else {
-            separate(&mut spectrum, &mut values);
+            interleaved::multiply_spectrum(&mut spectrum, &kernel[..M]);
+            FftPlan::<M, true>::apply_rader_inner::<T>(&spectrum, &mut values);
         }
-        #[cfg(not(feature = "planner-audit-product"))]
-        separate(&mut spectrum, &mut values);
         output[1] = input[0] + values[0];
         for i in 1..M {
             output[Self::POWERS[M - i]] = input[0] + values[i];
@@ -2559,6 +2522,17 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
 struct OddButterfly<const N: usize>;
 
 impl<const N: usize> OddButterfly<N> {
+    // Reversing all non-DC inputs exchanges the two members of each pair.
+    #[inline(always)]
+    fn pair<const INVERSE: bool>(r: usize) -> (usize, usize) {
+        let (a, b) = Self::INPUT_PAIRS[r];
+        if INVERSE && cfg!(feature = "planner-audit-inverse") {
+            (b, a)
+        } else {
+            (a, b)
+        }
+    }
+
     const INPUT_PAIRS: [(usize, usize); MAX_ODD_HALF] = {
         let mut pairs = [(0, 0); MAX_ODD_HALF];
         let mut i = 0;
@@ -2579,7 +2553,7 @@ impl<const N: usize> OddButterfly<N> {
         let mut dc = input[0];
         let mut r = 0;
         while r < half {
-            let (a, b) = Self::INPUT_PAIRS[r];
+            let (a, b) = Self::pair::<INVERSE>(r);
             dc.re = dc.re + (input[a].re + input[b].re);
             dc.im = dc.im + (input[a].im + input[b].im);
             r += 1;
@@ -2594,7 +2568,7 @@ impl<const N: usize> OddButterfly<N> {
             let mut odd_im = zero;
             let mut r = 0;
             while r < half {
-                let (a, b) = Self::INPUT_PAIRS[r];
+                let (a, b) = Self::pair::<INVERSE>(r);
                 let sum_re = input[a].re + input[b].re;
                 let sum_im = input[a].im + input[b].im;
                 let diff_re = input[a].re - input[b].re;
@@ -2608,7 +2582,7 @@ impl<const N: usize> OddButterfly<N> {
                 odd_im = diff_im.mul_add(wi, odd_im);
                 r += 1;
             }
-            let (odd_out_re, odd_out_im) = if INVERSE {
+            let (odd_out_re, odd_out_im) = if INVERSE && !cfg!(feature = "planner-audit-inverse") {
                 (-odd_im, odd_re)
             } else {
                 (odd_im, -odd_re)
@@ -2778,7 +2752,7 @@ impl<const N: usize> OddButterfly<N> {
         macro_rules! prepare_pair {
             ($r:literal) => {
                 if half > $r {
-                    let (a_idx, b_idx) = Self::INPUT_PAIRS[$r];
+                    let (a_idx, b_idx) = Self::pair::<INVERSE>($r);
                     sums_re[$r] = input.re[a_idx] + input.re[b_idx];
                     sums_im[$r] = input.im[a_idx] + input.im[b_idx];
                     diffs_re[$r] = input.re[a_idx] - input.re[b_idx];
@@ -2830,7 +2804,11 @@ impl<const N: usize> OddButterfly<N> {
                     term!(5);
                     term!(6);
                     let even = Complex::new(even_re, even_im);
-                    let odd = rotate_odd::<INVERSE, T>(Complex::new(odd_re, odd_im));
+                    let odd = if cfg!(feature = "planner-audit-inverse") {
+                        rotate_odd::<false, T>(Complex::new(odd_re, odd_im))
+                    } else {
+                        rotate_odd::<INVERSE, T>(Complex::new(odd_re, odd_im))
+                    };
                     out.re[$k + 1] = even.re + odd.re;
                     out.im[$k + 1] = even.im + odd.im;
                     out.re[N - 1 - $k] = even.re - odd.re;
@@ -3327,6 +3305,24 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         1
     };
 
+    // Store one two-vector frequency block for all input pairs contiguously.
+    // The final partial block retains pair-major order with a shorter stride.
+    const fn offset(pair: usize, k: usize) -> usize {
+        let half = Self::RADIX / 2;
+        if cfg!(feature = "planner-audit-blocked")
+            && DEPTH == MAX_FACTORS
+            && N >= MIN_BATCHED_PRIME_RADIX
+        {
+            let block = 2 * T::Simd::LANES;
+            let start = k / block * block;
+            let remaining = half - start;
+            let stride = if remaining < block { remaining } else { block };
+            start * half + pair * stride + (k - start)
+        } else {
+            pair * half + k
+        }
+    }
+
     const TWIDDLE_RE: [T; MAX_ODD_HALF * MAX_ODD_HALF] = {
         let mut table = [<T as FftRoots<N>>::ROOT_RE[0]; MAX_ODD_HALF * MAX_ODD_HALF];
         if Self::RADIX > 1 {
@@ -3337,7 +3333,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
                 let mut frequency = 0;
                 while frequency < half {
                     let exponent = ((frequency + 1) * (pair + 1) * root_scale) % N;
-                    table[pair * half + frequency] = <T as FftRoots<N>>::ROOT_RE[exponent];
+                    table[Self::offset(pair, frequency)] = <T as FftRoots<N>>::ROOT_RE[exponent];
                     frequency += 1;
                 }
                 pair += 1;
@@ -3356,7 +3352,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
                 let mut frequency = 0;
                 while frequency < half {
                     let exponent = ((frequency + 1) * (pair + 1) * root_scale) % N;
-                    table[pair * half + frequency] = <T as FftRoots<N>>::ROOT_IM[exponent];
+                    table[Self::offset(pair, frequency)] = <T as FftRoots<N>>::ROOT_IM[exponent];
                     frequency += 1;
                 }
                 pair += 1;
@@ -3541,7 +3537,9 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         output: &mut CooleyBuffer<T, N>,
         output_start: usize,
         radix: usize,
-    ) {
+    ) where
+        T: FftScalar<Simd = B>,
+    {
         debug_assert_eq!(radix, Self::RADIX);
         debug_assert!(radix > 13 && radix % 2 == 1);
         const { assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES) };
@@ -3577,7 +3575,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         let output_im = output.im.as_mut_ptr().cast::<T>();
 
         let mut k = 0;
-        while FftPlan::<N, INVERSE>::BATCH_DIRECT && k + 2 * lanes <= half {
+        while N >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
             let mut er0 = B::splat(x0_re);
             let mut ei0 = B::splat(x0_im);
             let mut or0 = zero;
@@ -3588,9 +3586,10 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             let mut oi1 = zero;
             let mut pair = 0;
             while pair < half {
-                // Both batches lie within the initialized row of twiddles.
+                // SAFETY: k advances by two vectors, so both loads stay
+                // within one initialized coefficient block for this pair.
                 let (wr0, wi0, wr1, wi1) = unsafe {
-                    let offset = pair * half + k;
+                    let offset = Self::offset(pair, k);
                     (
                         B::load(Self::TWIDDLE_RE.as_ptr().add(offset)),
                         B::load(Self::TWIDDLE_IM.as_ptr().add(offset)),
@@ -3637,12 +3636,12 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             let mut odd_im = zero;
             let mut pair = 0;
             while pair < half {
-                // SAFETY: k + lanes <= half, so this contiguous twiddle slice
-                // is initialized in the const table.
+                // SAFETY: the last block contains at least one full vector here.
+                let offset = Self::offset(pair, k);
                 let (wr, wi) = unsafe {
                     (
-                        B::load(Self::TWIDDLE_RE.as_ptr().add(pair * half + k)),
-                        B::load(Self::TWIDDLE_IM.as_ptr().add(pair * half + k)),
+                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset)),
+                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset)),
                     )
                 };
                 even_re = B::mul_add(B::splat(pair_sums_re[pair]), wr, even_re);
@@ -3683,7 +3682,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             let mut odd_im = T::zero();
             let mut pair = 0;
             while pair < half {
-                let twiddle = pair * half + k;
+                let twiddle = Self::offset(pair, k);
                 even_re = pair_sums_re[pair].mul_add(Self::TWIDDLE_RE[twiddle], even_re);
                 even_im = pair_sums_im[pair].mul_add(Self::TWIDDLE_RE[twiddle], even_im);
                 odd_re = pair_diffs_re[pair].mul_add(Self::TWIDDLE_IM[twiddle], odd_re);
@@ -4545,16 +4544,51 @@ mod rader_planner_tests {
 #[cfg(test)]
 mod planner_tests {
     #[test]
+    fn prime_coefficients_cover_each_pair_and_keep_vector_loads_contiguous() {
+        use super::{FftRoots, PrimeButterfly, SimdBackend, MAX_FACTORS, MAX_ODD_HALF};
+
+        fn check<T: FftRoots<N>, const N: usize>() {
+            let half = N / 2;
+            let lanes = T::Simd::LANES;
+            let mut seen = [false; MAX_ODD_HALF * MAX_ODD_HALF];
+            for pair in 0..half {
+                let offset = |k| PrimeButterfly::<T, N, false, MAX_FACTORS>::offset(pair, k);
+                for k in 0..half {
+                    let i = offset(k);
+                    assert!(i < half * half && !seen[i]);
+                    seen[i] = true;
+                    let start = k / (2 * lanes) * (2 * lanes);
+                    assert_eq!(i, offset(start) + (k - start));
+                }
+            }
+        }
+        // Include a short tail and a complete final vector group.
+        check::<f32, 167>();
+        check::<f64, 167>();
+        check::<f32, 97>();
+        check::<f64, 97>();
+    }
+
+    #[test]
     fn standalone_row_scope() {
         use super::FftPlan;
         let enabled = !cfg!(feature = "planner-audit-legacy-small");
+        let linux_arm = cfg!(all(target_arch = "aarch64", target_os = "linux"));
+        let apple = cfg!(all(target_arch = "aarch64", target_os = "macos"));
+        let inverse = enabled && (cfg!(target_arch = "x86_64") || linux_arm || apple);
         assert_eq!(
             FftPlan::<5, false>::direct_row::<f32>(),
-            enabled && cfg!(target_arch = "x86_64")
+            cfg!(target_arch = "x86_64")
         );
-        assert!(!FftPlan::<5, true>::direct_row::<f64>());
-        assert_eq!(FftPlan::<6, true>::direct_row::<f32>(), enabled);
-        assert_eq!(FftPlan::<6, false>::direct_row::<f64>(), enabled);
+        assert_eq!(FftPlan::<5, true>::direct_row::<f64>(), inverse);
+        assert_eq!(FftPlan::<5, false>::direct_row::<f64>(), enabled && apple);
+        assert_eq!(FftPlan::<7, true>::direct_row::<f64>(), inverse);
+        assert_eq!(
+            FftPlan::<7, false>::direct_row::<f64>(),
+            enabled && (linux_arm || apple)
+        );
+        assert!(FftPlan::<6, true>::direct_row::<f32>());
+        assert!(FftPlan::<6, false>::direct_row::<f64>());
         assert!(!FftPlan::<7, false>::direct_row::<f32>());
     }
 

@@ -22,15 +22,13 @@ planner-audit-outline = []
 # Extend the standalone SSE2 f64 column schedule to Rader inner FFTs.
 planner-audit-columns = ["simd-audit-sse2"]
 
-# Isolated planner comparisons. Both SSE2 studies pin the candidate backend.
-planner-audit-legacy-radix25 = []
-planner-audit-smooth = ["simd-audit-sse2"]
-planner-audit-eleven = ["simd-audit-sse2"]
+# Paired planner comparisons. Production uses the measured defaults.
 planner-audit-legacy-small = []
-planner-audit-prime = []
-planner-audit-fused = ["simd-audit-sse2"]
-planner-audit-product = []
-planner-audit-padded = []
+planner-audit-inverse = ["planner-audit-legacy-small"]
+planner-audit-radix3 = []
+planner-audit-blocked = []
+planner-audit-legacy-product = ["simd-audit-sse2"]
+planner-audit-grouped = ["simd-audit-sse2"]
 
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }

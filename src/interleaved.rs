@@ -7,7 +7,6 @@ use core::array::from_fn;
 mod mixed;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use mixed::composite;
-#[cfg(feature = "planner-audit-product")]
 pub(crate) use mixed::fused;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) mod native;

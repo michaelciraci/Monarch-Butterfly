@@ -98,14 +98,7 @@ fn covers_every_mixed_shape() {
             assert!(RADICES.contains(&h) && RADICES.contains(&w));
         }
     }
-    assert_eq!(
-        count,
-        if !cfg!(feature = "planner-audit-legacy-radix25") {
-            119
-        } else {
-            117
-        }
-    );
+    assert_eq!(count, 119);
     for (h, w) in [
         (4, 6),
         (3, 9),

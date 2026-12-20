@@ -103,11 +103,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        study: [radix25, small, fused, product, padded]
+        study: [inverse, small, radix3, blocked, product, grouped]
         host: [x86, arm]
         replica: [1, 2]
         exclude:
-          - {host: arm, study: fused}
+          - {host: arm, study: product}
+          - {host: arm, study: grouped}
           - {host: arm, replica: 2}
     env:
       CARGO_BUILD_JOBS: '1'
@@ -130,7 +131,7 @@ jobs:
             grep -Fx 'target_feature="avx"' measurements/target-cfg.txt
             grep -Fx 'target_feature="fma"' measurements/target-cfg.txt
             backends=(sse2 avx fma)
-            if [[ "$STUDY" == fused ]]; then backends=(sse2); fi
+            if [[ "$STUDY" == product || "$STUDY" == grouped ]]; then backends=(sse2); fi
           fi
           for backend in "${backends[@]}"; do
             dir="measurements/$backend"

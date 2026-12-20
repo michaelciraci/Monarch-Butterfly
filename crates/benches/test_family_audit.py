@@ -11,59 +11,62 @@ import family_audit as audit
 
 class FamilyAudit(unittest.TestCase):
     def test_backend_and_sample_scope(self):
-        counts = {'fused': 14, 'padded': 4, 'product': 16,
-                  'radix25': 2, 'smooth': 14, 'eleven': 15, 'small': 2, 'prime': 9}
+        counts = {'inverse': 6, 'small': 2, 'radix3': 14, 'blocked': 9, 'product': 2, 'grouped': 2}
+        self.assertEqual(set(audit.TARGETS), set(counts))
         for study, count in counts.items():
             self.assertEqual(len(audit.TARGETS[study]), count)
             for backend in ('native', 'sse2', 'avx', 'fma'):
-                if study in ('smooth', 'eleven', 'fused') and backend != 'sse2':
+                if study in ('product', 'grouped') and backend != 'sse2':
                     with self.assertRaises(ValueError):
                         audit.configuration(study, backend)
                     continue
                 variants = audit.configuration(study, backend)
                 flags = [] if backend == 'native' else ['simd-audit-' + backend]
-                legacy = study in ('small', 'radix25')
-                self.assertEqual(variants['default']['features'],
-                                 flags + (['planner-audit-legacy-' + study] if legacy else []))
-                self.assertEqual(variants['candidate']['features'],
-                                 flags + ([] if legacy else ['planner-audit-' + study]))
+                before = {'small': 'legacy-small', 'inverse': 'legacy-small',
+                          'product': 'legacy-product'}.get(study)
+                after = None if study in ('product', 'small') else study
+                for name, feature in [('default', before), ('candidate', after)]:
+                    self.assertEqual(variants[name]['features'],
+                                     flags + (['planner-audit-' + feature] if feature else []))
                 self.assertEqual(variants['candidate']['sizes'], variants['default']['sizes'])
                 self.assertLessEqual(len(variants['default']['sizes']), 20)
-        radix = audit.configuration('radix25', 'native')['default']['sizes']
-        self.assertTrue(set(range(25, 201, 25)).issubset(radix))
 
-    def test_experiment_targets_and_controls(self):
-        self.assertEqual(audit.TARGETS['fused'], audit.TARGETS['smooth'])
-        self.assertEqual(audit.TARGETS['padded'], [83, 107, 167, 179])
-        for n in audit.TARGETS['product']:
-            for precision in ('f32', 'f64'):
-                self.assertEqual(audit.planner(n, precision, True), 'interleaved-rader')
-                self.assertEqual(audit.planner(n - 1, precision, True), 'interleaved-mixed')
-        self.assertTrue({102, 112, 162}.issubset(audit.CONTROLS['product']))
-
-    def test_small_report_scope(self):
-        for machine in ('aarch64', 'x86_64'):
-            backend = 'native' if machine == 'aarch64' else 'sse2'
-            variants = audit.configuration('small', backend)
+    def test_direction_and_precision_scope(self):
+        for study, machine, system, count in [
+                ('small', 'arm64', 'Darwin', 4), ('small', 'aarch64', 'Linux', 3),
+                ('small', 'x86_64', 'Linux', 2), ('inverse', 'x86_64', 'Linux', 11),
+                ('inverse', 'arm64', 'Darwin', 12), ('product', 'x86_64', 'Linux', 4),
+                ('grouped', 'x86_64', 'Linux', 4)]:
+            backend = 'sse2' if machine == 'x86_64' else 'native'
+            variants = audit.configuration(study, backend)
             samples = [dict(size=n, precision=p, direction=direction, trial=trial,
                             implementation=name, monarch_ns=1, rustfft_ns=2)
                        for name in variants for n in variants[name]['sizes']
                        for p in ('f32', 'f64') for direction in ('forward', 'inverse')
                        for trial in range(1, audit.TRIALS + 1)]
-            rows = audit.cases(dict(study='small', machine=machine, backend=backend,
+            rows = audit.cases(dict(study=study, machine=machine, system=system, backend=backend,
                                     variants=variants, samples=samples, trials=audit.TRIALS))
-            targets = {(r['size'], r['precision']) for r in rows if r['group'] == 'target'}
-            expected = {(6, 'f32'), (6, 'f64')}
-            if machine == 'x86_64':
-                expected.add((5, 'f32'))
-            self.assertEqual(targets, expected)
+            targets = [r for r in rows if r['group'] == 'target']
+            self.assertEqual(len(targets), count)
+            if study == 'inverse':
+                self.assertTrue(all(r['direction'] == 'inverse' for r in targets))
+            else:
+                self.assertTrue(all(r['precision'] == 'f64' for r in targets))
+
+    def test_inverse_excludes_promoted_f32_and_forward_controls(self):
+        doc = dict(study='inverse', machine='x86_64')
+        self.assertFalse(audit.is_target(doc, 5, 'f32', 'inverse'))
+        self.assertTrue(audit.is_target(doc, 5, 'f64', 'inverse'))
+        self.assertFalse(audit.is_target(doc, 9, 'f64', 'forward'))
+        self.assertTrue(audit.is_target(doc, 9, 'f64', 'inverse'))
+        self.assertFalse(audit.is_target(doc, 6, 'f64', 'inverse'))
 
     def test_paired_report_and_validation(self):
         events = []
 
         def measure(binary, name, trial):
             events.append(name)
-            for n in audit.configuration('prime', 'avx')['default']['sizes']:
+            for n in audit.configuration('blocked', 'avx')['default']['sizes']:
                 for p in ('f32', 'f64'):
                     for direction in ('forward', 'inverse'):
                         base = [100, 1000, 200][trial % 3]
@@ -76,8 +79,8 @@ class FamilyAudit(unittest.TestCase):
                 patch.object(audit.subprocess, 'run') as accuracy, \
                 patch('sweep.build', side_effect=lambda *args: events.append('build')), \
                 patch('sweep.measure', side_effect=measure):
-            doc = audit.measure('prime', 'avx')
-        self.assertIn('simd-audit-avx,planner-audit-prime', accuracy.call_args.args[0])
+            doc = audit.measure('blocked', 'avx')
+        self.assertIn('simd-audit-avx,planner-audit-blocked', accuracy.call_args.args[0])
         self.assertEqual(events, ['build', 'build'] + ['default', 'candidate', 'candidate', 'default'] * 3)
         doc['samples'].reverse()
         rows = list(audit.cases(doc))

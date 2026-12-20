@@ -109,7 +109,13 @@ class FocusedBenchmarks(unittest.TestCase):
                 self.assertEqual(planner(n, p, True), 'interleaved-mixed')
         for backend in ('SSE2', 'AVX', 'AVX+FMA'):
             self.assertEqual(planner(5, 'f32', True, backend), 'direct-row')
-            self.assertEqual(planner(5, 'f64', True, backend), 'odd-butterfly')
+            for n in (5, 7):
+                self.assertEqual(planner(n, 'f64', True, backend, 'forward'), 'odd-butterfly')
+                self.assertEqual(planner(n, 'f64', True, backend, 'inverse'), 'direct-row')
+            for n in (131, 151):
+                expected = 'interleaved-rader-product' if backend == 'SSE2' else 'interleaved-rader'
+                self.assertEqual(planner(n, 'f64', True, backend), expected)
+        self.assertEqual(planner(7, 'f64', True, 'NEON — Linux ARM', 'forward'), 'direct-row')
         self.assertEqual(planner(5, 'f32', True, 'NEON'), 'odd-butterfly')
 
     def test_planner_families(self):
