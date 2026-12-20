@@ -112,6 +112,32 @@ const fn scheduled_radix(n: usize, lanes: usize) -> Option<usize> {
     }
 }
 
+// Plan Lab measured these short first passes in standalone transforms.
+// Rader's two inner calls have different register lifetimes. Keep their
+// existing schedule, as well as the separate AVX short-first kernel.
+const fn plan_radix(n: usize, lanes: usize, rader_inner: bool) -> Option<usize> {
+    if !rader_inner && cfg!(target_arch = "aarch64") {
+        match (n, lanes) {
+            (18, 2) | (42, 4) => return Some(2),
+            (24 | 42, 2) => return Some(3),
+            _ => {}
+        }
+    }
+    if !rader_inner
+        && cfg!(all(
+            target_arch = "x86_64",
+            any(feature = "simd-audit-sse2", not(target_feature = "avx"))
+        ))
+    {
+        match (n, lanes) {
+            (24 | 42 | 48, 2 | 4) | (30 | 36, 4) => return Some(2),
+            (36, 2) | (54, 4) => return Some(3),
+            _ => {}
+        }
+    }
+    scheduled_radix(n, lanes)
+}
+
 // A zero lane count selects the original four-column model used for
 // determining support. A second search ranks eligible native tiles and
 // keeps the original plan if none qualify.
@@ -476,7 +502,7 @@ pub(super) fn apply<
     macro_rules! select_height {
         ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
             const {
-                let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match scheduled_radix(N, T::Simd::LANES) {
+                let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match plan_radix(N, T::Simd::LANES, RADER_INNER) {
                     $(Some($h) => plan::<T, N, INVERSE, RADER_INNER, $h, { ($h as usize).div_ceil(4) }>,)+
                     _ => |_, _| unreachable!(),
                 };
@@ -708,6 +734,48 @@ fn every_compatible_pair_has_a_plan() {
             let selected = radix(n).unwrap();
             assert!(RADICES.contains(&selected) && RADICES.contains(&(n / selected)));
             assert!(n.is_multiple_of(selected) && n / selected >= 4);
+        }
+    }
+}
+
+#[test]
+fn measured_plans_only_change_standalone_factors() {
+    // (length, f32 height, f64 height), with zero keeping the tile estimate.
+    let preferences: &[(usize, usize, usize)] = if cfg!(target_arch = "aarch64") {
+        &[(18, 0, 2), (24, 0, 3), (42, 2, 3)]
+    } else if cfg!(all(
+        target_arch = "x86_64",
+        any(feature = "simd-audit-sse2", not(target_feature = "avx"))
+    )) {
+        &[
+            (24, 2, 2),
+            (30, 2, 0),
+            (36, 2, 3),
+            (42, 2, 2),
+            (48, 2, 2),
+            (54, 3, 0),
+        ]
+    } else {
+        &[]
+    };
+    for n in 1..=crate::MAX_LEN {
+        let (_, single, double) = preferences
+            .iter()
+            .copied()
+            .find(|p| p.0 == n)
+            .unwrap_or_default();
+        for (lanes, height) in [
+            (<f32 as FftScalar>::Simd::LANES, single),
+            (<f64 as FftScalar>::Simd::LANES, double),
+        ] {
+            let original = scheduled_radix(n, lanes);
+            assert_eq!(plan_radix(n, lanes, true), original);
+            let expected = if height == 0 { original } else { Some(height) };
+            assert_eq!(
+                plan_radix(n, lanes, false),
+                expected,
+                "n={n}, lanes={lanes}"
+            );
         }
     }
 }
