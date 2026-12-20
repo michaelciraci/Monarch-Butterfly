@@ -1,6 +1,8 @@
 name: FFT plan lab
 
 on:
+  push:
+    branches: [pilot/plan-lab-4a2446c]
   workflow_dispatch:
     inputs:
       sizes:
@@ -36,9 +38,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_BUILD_JOBS: '1'
-      LAB_SIZES: ${{ inputs.sizes }}
-      LAB_TARGETS: ${{ inputs.targets }}
-      LAB_TRIALS: ${{ inputs.trials }}
+      LAB_SIZES: ${{ inputs.sizes || '9,11,24' }}
+      LAB_TARGETS: ${{ inputs.targets || 'compare' }}
+      LAB_TRIALS: ${{ inputs.trials || 6 }}
       LAB_BACKENDS: ${{ matrix.backends }}
     steps:
       - uses: actions/checkout@v4
