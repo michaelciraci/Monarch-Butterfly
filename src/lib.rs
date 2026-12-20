@@ -1504,7 +1504,11 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         let arm = cfg!(all(target_arch = "aarch64", target_os = "linux"));
         let apple = cfg!(all(target_arch = "aarch64", target_os = "macos"));
         let measured = (INVERSE && (x86 || arm)) || (N == 7 && arm);
+        // Without hardware FMA, the scalar odd butterfly calls fma/fmaf
+        // inside its accumulation loop. The shared rows avoid those calls.
+        let unfused_x86 = x86 && !cfg!(target_feature = "fma");
         N == 6
+            || (unfused_x86 && matches!(N, 9 | 11))
             || (N == 5 && x86 && T::PREFER_DIRECT_FIVE)
             || (matches!(N, 5 | 7)
                 && T::PREFER_DIRECT_ODD_F64
@@ -4643,6 +4647,16 @@ mod planner_tests {
         assert!(FftPlan::<6, true>::direct_row::<f32>());
         assert!(FftPlan::<6, false>::direct_row::<f64>());
         assert!(!FftPlan::<7, false>::direct_row::<f32>());
+        fn check<const N: usize>(expected: bool) {
+            assert_eq!(FftPlan::<N, false>::direct_row::<f32>(), expected);
+            assert_eq!(FftPlan::<N, true>::direct_row::<f32>(), expected);
+            assert_eq!(FftPlan::<N, false>::direct_row::<f64>(), expected);
+            assert_eq!(FftPlan::<N, true>::direct_row::<f64>(), expected);
+        }
+        let unfused_x86 = cfg!(all(target_arch = "x86_64", not(target_feature = "fma")));
+        check::<9>(unfused_x86);
+        check::<11>(unfused_x86);
+        check::<13>(false);
     }
 
     #[test]
