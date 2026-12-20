@@ -118,6 +118,16 @@ class FocusedBenchmarks(unittest.TestCase):
         self.assertEqual(planner(7, 'f64', True, 'NEON — Linux ARM', 'forward'), 'direct-row')
         self.assertEqual(planner(5, 'f32', True, 'NEON'), 'odd-butterfly')
 
+    def test_standalone_inverse_pairs(self):
+        x86 = {(3, 'f64'), (9, 'f32'), (9, 'f64'), (11, 'f32'), (11, 'f64'), (13, 'f32')}
+        arm = {(3, 'f32'), (5, 'f32'), (7, 'f32'), (9, 'f32'), (9, 'f64')}
+        for backend in ('SSE2', 'AVX', 'AVX+FMA', 'NEON — Apple Silicon', 'NEON — Linux ARM'):
+            expected = arm if backend.startswith('NEON') else x86
+            for direction, selected in [('forward', set()), ('inverse', expected), (None, expected)]:
+                actual = {(n, p) for n in range(1, 201) for p in ('f32', 'f64')
+                          if 'swapped-pairs' in planner(n, p, True, backend, direction)}
+                self.assertEqual(actual, selected)
+
     def test_planner_families(self):
         for n in (136, 152, 184):
             self.assertEqual(planner(n, 'f32', True), 'interleaved-mixed')

@@ -39,13 +39,16 @@ def configuration(study, backend):
     if study in SSE_ONLY and backend != 'sse2':
         raise ValueError('this experiment requires the SSE2 backend')
     sizes = sorted(TARGETS[study] + CONTROLS[study])
+    # Recheck the AVX+FMA timing outliers with unchanged mixed kernels.
+    if study == 'inverse' and backend != 'native':
+        sizes.extend([88, 110])
     if len(sizes) > 20 or len(sizes) != len(set(sizes)):
         raise ValueError('expected at most 20 distinct lengths')
     flags = [] if backend == 'native' else ['simd-audit-' + backend]
     before, after = flags, flags
     if study in ('small', 'product', 'inverse'):
-        before = flags + ['planner-audit-legacy-' + ('small' if study == 'inverse' else study)]
-    if study not in ('product', 'small'):
+        before = flags + ['planner-audit-legacy-' + study]
+    else:
         after = flags + ['planner-audit-' + study]
     return dict(default=dict(sizes=sizes, features=before), candidate=dict(sizes=sizes, features=after))
 
@@ -72,18 +75,18 @@ def is_target(doc, n, precision, direction):
         return False
     if study in SSE_ONLY:
         return precision == 'f64'
-    if study == 'inverse':
-        return direction == 'inverse' and not (
-            n == 5 and precision == 'f32' and doc['machine'] == 'x86_64')
-    if study == 'small':
+    if study in ('small', 'inverse'):
         if doc['machine'] == 'x86_64':
-            # All three x86 backends share the same direct-row preference.
+            # All three x86 backends share the same standalone preferences.
             backend = 'SSE2'
         elif doc['machine'] in ('aarch64', 'arm64'):
             backend = {'Linux': 'NEON — Linux ARM', 'Darwin': 'NEON — Apple Silicon'}.get(doc['system'])
         else:
             backend = None
-        return precision == 'f64' and planner(n, precision, True, backend, direction) == 'direct-row'
+        plan = planner(n, precision, True, backend, direction)
+        if study == 'inverse':
+            return plan == 'swapped-pairs'
+        return precision == 'f64' and plan == 'direct-row'
     if study == 'blocked':
         return planner(n, precision, True) == 'odd-butterfly'
     return True

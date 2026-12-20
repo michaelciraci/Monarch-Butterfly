@@ -21,7 +21,14 @@ INTERLEAVED_SIZES = {h * w for h in RADICES for w in RADICES if w >= 4 and h * w
 
 
 def planner(n, precision, interleaved, backend=None, direction=None):
-    # Mirrors FftPlan::algorithm with no audit features.
+    # Mirrors standalone production dispatch with no audit features.
+    if backend in ('SSE2', 'AVX', 'AVX+FMA'):
+        swap = n in (9, 11) or (n == 13 and precision == 'f32') or (n == 3 and precision == 'f64')
+    else:
+        swap = backend in ('NEON — Apple Silicon', 'NEON — Linux ARM') and (
+            n == 9 or (precision == 'f32' and n in (3, 5, 7)))
+    if swap and direction != 'forward':
+        return 'odd-butterfly/swapped-pairs' if direction is None else 'swapped-pairs'
     if precision == 'f64' and n in (5, 7) and backend == 'NEON — Apple Silicon':
         return 'direct-row'
     if precision == 'f64' and n in (5, 7) and backend in ('SSE2', 'AVX', 'AVX+FMA', 'NEON — Linux ARM'):

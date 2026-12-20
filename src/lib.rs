@@ -1473,6 +1473,25 @@ enum Algorithm {
 struct FftPlan<const N: usize, const INVERSE: bool>;
 
 impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
+    // Standalone odd transforms only. Swapping each non-DC input pair
+    // lets the inverse reuse the forward arithmetic and output order.
+    const fn swap_inverse_pairs<T: FftScalar>() -> bool {
+        if !INVERSE || cfg!(feature = "planner-audit-legacy-inverse") {
+            return false;
+        }
+        let single = core::mem::size_of::<T>() == core::mem::size_of::<f32>();
+        if cfg!(target_arch = "x86_64") {
+            matches!(N, 9 | 11) || (single && N == 13) || (!single && N == 3)
+        } else if cfg!(all(
+            target_arch = "aarch64",
+            any(target_os = "macos", target_os = "linux")
+        )) {
+            N == 9 || (single && matches!(N, 3 | 5 | 7))
+        } else {
+            false
+        }
+    }
+
     const fn direct_row<T: FftScalar>() -> bool {
         // The direct f64 row was consistently faster for inverse 5 and 7.
         // Forward 7 was also faster on Linux ARM, but varied across x86 CPUs.
@@ -1583,6 +1602,14 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             Algorithm::OddButterfly if N > 15 => {
                 PrimeButterfly::<T, N, INVERSE, MAX_FACTORS>::split(Split::from_complex(input))
                     .write_complex(output)
+            }
+            Algorithm::OddButterfly if const { Self::swap_inverse_pairs::<T>() } => {
+                if N / 2 > 2 {
+                    OddButterfly::<N, true>::split_complex::<false, T>(input, output)
+                } else {
+                    OddButterfly::<N, true>::split_unrolled::<false, T>(Split::from_complex(input))
+                        .write_complex(output)
+                }
             }
             Algorithm::OddButterfly if N / 2 > 2 => {
                 OddButterfly::<N>::split_complex::<INVERSE, T>(input, output)
@@ -2519,14 +2546,14 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
 
 // Odd-length butterflies use fixed-capacity pair storage so `N / 2` never needs
 // to be expressed as an array length or another const generic parameter.
-struct OddButterfly<const N: usize>;
+struct OddButterfly<const N: usize, const SWAP: bool = false>;
 
-impl<const N: usize> OddButterfly<N> {
+impl<const N: usize, const SWAP: bool> OddButterfly<N, SWAP> {
     // Reversing all non-DC inputs exchanges the two members of each pair.
     #[inline(always)]
-    fn pair<const INVERSE: bool>(r: usize) -> (usize, usize) {
+    fn pair(r: usize) -> (usize, usize) {
         let (a, b) = Self::INPUT_PAIRS[r];
-        if INVERSE && cfg!(feature = "planner-audit-inverse") {
+        if SWAP {
             (b, a)
         } else {
             (a, b)
@@ -2553,7 +2580,7 @@ impl<const N: usize> OddButterfly<N> {
         let mut dc = input[0];
         let mut r = 0;
         while r < half {
-            let (a, b) = Self::pair::<INVERSE>(r);
+            let (a, b) = Self::pair(r);
             dc.re = dc.re + (input[a].re + input[b].re);
             dc.im = dc.im + (input[a].im + input[b].im);
             r += 1;
@@ -2568,7 +2595,7 @@ impl<const N: usize> OddButterfly<N> {
             let mut odd_im = zero;
             let mut r = 0;
             while r < half {
-                let (a, b) = Self::pair::<INVERSE>(r);
+                let (a, b) = Self::pair(r);
                 let sum_re = input[a].re + input[b].re;
                 let sum_im = input[a].im + input[b].im;
                 let diff_re = input[a].re - input[b].re;
@@ -2582,7 +2609,7 @@ impl<const N: usize> OddButterfly<N> {
                 odd_im = diff_im.mul_add(wi, odd_im);
                 r += 1;
             }
-            let (odd_out_re, odd_out_im) = if INVERSE && !cfg!(feature = "planner-audit-inverse") {
+            let (odd_out_re, odd_out_im) = if INVERSE {
                 (-odd_im, odd_re)
             } else {
                 (odd_im, -odd_re)
@@ -2752,7 +2779,7 @@ impl<const N: usize> OddButterfly<N> {
         macro_rules! prepare_pair {
             ($r:literal) => {
                 if half > $r {
-                    let (a_idx, b_idx) = Self::pair::<INVERSE>($r);
+                    let (a_idx, b_idx) = Self::pair($r);
                     sums_re[$r] = input.re[a_idx] + input.re[b_idx];
                     sums_im[$r] = input.im[a_idx] + input.im[b_idx];
                     diffs_re[$r] = input.re[a_idx] - input.re[b_idx];
@@ -2804,11 +2831,7 @@ impl<const N: usize> OddButterfly<N> {
                     term!(5);
                     term!(6);
                     let even = Complex::new(even_re, even_im);
-                    let odd = if cfg!(feature = "planner-audit-inverse") {
-                        rotate_odd::<false, T>(Complex::new(odd_re, odd_im))
-                    } else {
-                        rotate_odd::<INVERSE, T>(Complex::new(odd_re, odd_im))
-                    };
+                    let odd = rotate_odd::<INVERSE, T>(Complex::new(odd_re, odd_im));
                     out.re[$k + 1] = even.re + odd.re;
                     out.im[$k + 1] = even.im + odd.im;
                     out.re[N - 1 - $k] = even.re - odd.re;
@@ -4567,6 +4590,31 @@ mod planner_tests {
         check::<f64, 167>();
         check::<f32, 97>();
         check::<f64, 97>();
+    }
+
+    #[test]
+    fn standalone_inverse_scope() {
+        use super::FftPlan;
+        let enabled = !cfg!(feature = "planner-audit-legacy-inverse");
+        let x86 = enabled && cfg!(target_arch = "x86_64");
+        let arm = enabled
+            && cfg!(all(
+                target_arch = "aarch64",
+                any(target_os = "macos", target_os = "linux")
+            ));
+        fn check<const N: usize>(single: bool, double: bool) {
+            assert!(!FftPlan::<N, false>::swap_inverse_pairs::<f32>());
+            assert!(!FftPlan::<N, false>::swap_inverse_pairs::<f64>());
+            assert_eq!(FftPlan::<N, true>::swap_inverse_pairs::<f32>(), single);
+            assert_eq!(FftPlan::<N, true>::swap_inverse_pairs::<f64>(), double);
+        }
+        check::<3>(arm, x86);
+        check::<5>(arm, false);
+        check::<7>(arm, false);
+        check::<9>(arm || x86, arm || x86);
+        check::<11>(x86, x86);
+        check::<13>(x86, false);
+        check::<17>(false, false);
     }
 
     #[test]

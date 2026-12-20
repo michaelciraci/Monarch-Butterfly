@@ -22,9 +22,9 @@ class FamilyAudit(unittest.TestCase):
                     continue
                 variants = audit.configuration(study, backend)
                 flags = [] if backend == 'native' else ['simd-audit-' + backend]
-                before = {'small': 'legacy-small', 'inverse': 'legacy-small',
+                before = {'small': 'legacy-small', 'inverse': 'legacy-inverse',
                           'product': 'legacy-product'}.get(study)
-                after = None if study in ('product', 'small') else study
+                after = None if study in ('product', 'small', 'inverse') else study
                 for name, feature in [('default', before), ('candidate', after)]:
                     self.assertEqual(variants[name]['features'],
                                      flags + (['planner-audit-' + feature] if feature else []))
@@ -34,8 +34,8 @@ class FamilyAudit(unittest.TestCase):
     def test_direction_and_precision_scope(self):
         for study, machine, system, count in [
                 ('small', 'arm64', 'Darwin', 4), ('small', 'aarch64', 'Linux', 3),
-                ('small', 'x86_64', 'Linux', 2), ('inverse', 'x86_64', 'Linux', 11),
-                ('inverse', 'arm64', 'Darwin', 12), ('product', 'x86_64', 'Linux', 4),
+                ('small', 'x86_64', 'Linux', 2), ('inverse', 'x86_64', 'Linux', 6),
+                ('inverse', 'arm64', 'Darwin', 5), ('product', 'x86_64', 'Linux', 4),
                 ('grouped', 'x86_64', 'Linux', 4)]:
             backend = 'sse2' if machine == 'x86_64' else 'native'
             variants = audit.configuration(study, backend)
@@ -53,10 +53,17 @@ class FamilyAudit(unittest.TestCase):
             else:
                 self.assertTrue(all(r['precision'] == 'f64' for r in targets))
 
-    def test_inverse_excludes_promoted_f32_and_forward_controls(self):
+    def test_mixed_controls(self):
+        for backend in ('sse2', 'avx', 'fma'):
+            builds = audit.configuration('inverse', backend)
+            for n in (88, 110):
+                self.assertIn(n, builds['candidate']['sizes'])
+                self.assertFalse(audit.is_target(dict(study='inverse'), n, 'f64', 'inverse'))
+
+    def test_inverse_excludes_direct_rows_and_forward_controls(self):
         doc = dict(study='inverse', machine='x86_64')
         self.assertFalse(audit.is_target(doc, 5, 'f32', 'inverse'))
-        self.assertTrue(audit.is_target(doc, 5, 'f64', 'inverse'))
+        self.assertFalse(audit.is_target(doc, 5, 'f64', 'inverse'))
         self.assertFalse(audit.is_target(doc, 9, 'f64', 'forward'))
         self.assertTrue(audit.is_target(doc, 9, 'f64', 'inverse'))
         self.assertFalse(audit.is_target(doc, 6, 'f64', 'inverse'))

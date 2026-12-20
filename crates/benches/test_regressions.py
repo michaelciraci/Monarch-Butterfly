@@ -134,7 +134,7 @@ class RegressionReport(unittest.TestCase):
         plans = regressions.plans(sweep.ROOT)
         selected = {n: {i for i, label in enumerate(labels) if label == 'packed-rader'}
                     for n, labels in plans.items() if 'packed-rader' in labels}
-        self.assertEqual(selected, {n: {1, 3, 5, 7} for n in (149, 173)})
+        self.assertEqual(selected, {n: {1, 3, 5, 7, 9, 11} for n in (149, 173)})
         for n in (83, 107, 149, 167, 173, 179):
             self.assertEqual(set(plans[n][::2]), {'odd-butterfly'})
 

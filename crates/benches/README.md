@@ -48,14 +48,16 @@ comparisons. Production sweeps use no planner audit features.
 | Study | Before | After | Targets |
 | --- | --- | --- | --- |
 | `small` | Earlier odd butterflies | Direct rows | f64 inverse 5 and 7 on x86-64 and Linux ARM, plus forward 7 on Linux ARM. Apple Silicon uses direct rows for both directions at both lengths |
-| `inverse` | Earlier odd butterflies | Forward arithmetic with each symmetric input pair reversed | Inverse 3, 5, 7, 9, 11 and 13, except x86 f32 at 5 |
+| `inverse` | Earlier odd butterflies | Forward arithmetic with each symmetric input pair reversed | x86-64 at 9 and 11, f64 at 3 and f32 at 13. Linux ARM and Apple Silicon at 9 plus f32 at 3, 5 and 7 |
 | `radix3` | Production | Two independent multiply-adds for the non-DC outputs of the mixed radix-3 butterfly | 14 mixed lengths with largest prime factor 3 |
 | `blocked` | Production | Group the direct prime coefficient tables by two SIMD vectors of frequencies, then input pair | Standalone direct primes from 53 through 200 |
 | `product` | Earlier Rader inverse | Production grouped inverse with multiplication on load | SSE2 f64 at 131 and 151 |
 | `grouped` | Production grouped inverse with multiplication on load | Same grouped inverse with a separate multiplication pass | SSE2 f64 at 131 and 151 |
 
-Both builds in `inverse` disable the new f64 row promotions to isolate the
-change in arithmetic. Compare against `small` before choosing a default.
+Both builds in `inverse` keep the production direct rows. Only the baseline
+disables standalone inverse pair swaps. The x86 builds include 88 and 110
+as controls. Check their f64 timings in `cases.csv` to see whether the
+AVX+FMA slowdowns recur across builds with identical mixed kernels.
 The `radix3` feature affects the shared butterfly wherever called. The
 study samples standalone transforms and keeps the factor plans unchanged.
 In `grouped`, a ratio above one favors multiplication on load.

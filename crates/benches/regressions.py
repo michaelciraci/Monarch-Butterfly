@@ -41,7 +41,8 @@ def plans(source):
             return planner(n, precision, interleaved=True, backend=backend)
         return planner(n, precision, interleaved=True)
 
-    return {n: tuple(family(n, p, backend) for backend in (None, 'SSE2', 'AVX', 'AVX+FMA')
+    backends = (None, *PRIMARY['x86'].values(), *PRIMARY['linux-arm'].values(), *PRIMARY['apple'].values())
+    return {n: tuple(family(n, p, backend) for backend in backends
                      for p in ('f32', 'f64')) for n in range(1, 201)}
 
 
