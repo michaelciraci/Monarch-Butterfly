@@ -1,6 +1,17 @@
 name: FFT plan lab
 
 on:
+  workflow_call:
+    inputs:
+      sizes:
+        required: true
+        type: string
+      targets:
+        required: true
+        type: string
+      trials:
+        required: true
+        type: number
   workflow_dispatch:
     inputs:
       sizes:

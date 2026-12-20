@@ -145,6 +145,31 @@ reward timing noise. Inspect trial wins (`faster`) and RustFFT drift
 so more heavily sampled machines contribute more. The evaluator makes
 no changes to dispatch.
 
+### Automatic cost model calibration
+
+[FFT cost model calibration](../../.github/workflows/calibration.yml)
+runs on pushes to `convert-proc-macro-to-const-generics` that change the
+calibration or Plan Lab workflows, the evaluator or its tests, or the
+Plan Lab collection or assembly scripts. Library-only pushes do not
+start calibration.
+
+On the first run, Plan Lab measures the 20 lengths above with six trials
+and native compiler flags. Each of two Linux x86 runners measures SSE2,
+AVX and FMA. Linux ARM and Apple Silicon each measure the native backend.
+This gives eight sets of timings. Hosted runners may share a CPU model.
+
+The run summary links to the measurement run and shows both holdouts.
+Download `calibration-reports-*` for coverage, candidate timings and
+by-size and by-cpu reports. The measurement run keeps the eight raw
+JSON files in `calibration-data-*` and assembly in `plan-lab-*`.
+
+Evaluator-only changes reuse the latest unexpired matching data on this
+branch. Changes to the library, harness or either workflow invalidate
+reuse at the next calibration. Replays use the original machines and
+toolchains. To collect again with a newer toolchain or different hosts,
+select `refresh` on manual dispatch when the workflow is available on
+the default branch.
+
 ### Manual workflow
 
 The **FFT plan lab** workflow defaults to `compare` with sizes 9, 11
