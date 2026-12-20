@@ -33,6 +33,10 @@ jobs:
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-rader-inner, runner: ubuntu-24.04}
           - {check: x86-sse2-columns, runner: ubuntu-24.04}
+          - {check: x86-prime-tail-fma, runner: ubuntu-24.04}
+          - {check: x86-prime-tail-avx, runner: ubuntu-24.04}
+          - {check: x86-prime-tail-sse2, runner: ubuntu-24.04}
+          - {check: arm-prime-tail-neon, runner: ubuntu-24.04-arm}
           - {check: arm-rader-inner, runner: ubuntu-24.04-arm}
           - {check: arm-auto, runner: ubuntu-24.04-arm}
     env:
@@ -57,7 +61,19 @@ jobs:
             grep -Fx 'target_feature="avx"' target-cfg.txt
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
-          if [[ "$CHECK" == x86-sse2-columns ]]; then
+          if [[ "$CHECK" == *-prime-tail-* ]]; then
+            backend=${CHECK##*-}
+            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.PRIME_TAIL), sep=",")')
+            export FFT_SIZES
+            features=planner-audit-prime-tail
+            if [[ "$backend" == neon ]]; then
+              grep -Fx 'target_feature="neon"' target-cfg.txt
+            else
+              features="simd-audit-$backend,$features"
+            fi
+            cargo test --release --features "$features" --lib --test accuracy
+            python3 -B crates/benches/quick.py --prime-tail "$backend" --sizes "$FFT_SIZES" --trials 8 --output quick.json | tee results.txt
+          elif [[ "$CHECK" == x86-sse2-columns ]]; then
             FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.SSE2_COLUMNS), sep=",")')
             export FFT_SIZES
             for features in simd-audit-sse2 planner-audit-columns \

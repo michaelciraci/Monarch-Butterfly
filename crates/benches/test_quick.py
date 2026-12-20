@@ -11,6 +11,30 @@ from analyze_families import planner
 
 
 class FocusedBenchmarks(unittest.TestCase):
+    def test_prime_tail_keeps_backend_and_alternates(self):
+        def measure(binary, name, trial):
+            for precision in ('f32', 'f64'):
+                for direction in ('forward', 'inverse'):
+                    yield dict(implementation=name, size=167, precision=precision, direction=direction,
+                               trial=trial + 1, monarch_ns=90, rustfft_ns=100)
+
+        for backend, machine in [('fma', 'x86_64'), ('avx', 'x86_64'), ('sse2', 'x86_64'),
+                                 ('neon', 'aarch64'), (None, 'arm64')]:
+            with self.subTest(backend=backend), TemporaryDirectory() as tmp:
+                args = ['quick.py', '--prime-tail']
+                if backend:
+                    args.append(backend)
+                args.extend(['--sizes', '167', '--trials', '8', '--output', str(Path(tmp) / 'quick.json')])
+                with patch('sys.argv', args), patch('platform.machine', return_value=machine), \
+                        patch.object(quick, 'build') as build, patch.object(quick, 'measure', side_effect=measure) as run, \
+                        redirect_stdout(io.StringIO()):
+                    quick.main()
+                base = ['simd-audit-' + backend] if machine == 'x86_64' else []
+                self.assertEqual([call.args[-1] for call in build.call_args_list],
+                                 [base, [*base, 'planner-audit-prime-tail']])
+                self.assertEqual([call.args[1] for call in run.call_args_list],
+                                 ['default', 'overlap', 'overlap', 'default'] * 4)
+
     def test_rader_inner_pairs_by_trial_and_alternates_order(self):
         launches = []
 

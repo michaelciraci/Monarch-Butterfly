@@ -24,6 +24,18 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         1
     };
 
+    // Recompute the final full vector from saved pairs, overwriting any
+    // repeated bins with the same SIMD computation. A blocked table may
+    // split this vector across two blocks, so keep its original tail.
+    #[inline(always)]
+    fn overlap_tail(half: usize, lanes: usize) -> bool {
+        cfg!(feature = "planner-audit-prime-tail")
+            && !cfg!(feature = "planner-audit-blocked")
+            && core::mem::size_of::<T>() == core::mem::size_of::<f32>()
+            && half >= lanes
+            && !half.is_multiple_of(lanes)
+    }
+
     // Store one two-vector frequency block for all input pairs contiguously.
     // The final partial block retains pair-major order with a shorter stride.
     const fn offset(pair: usize, k: usize) -> usize {
@@ -159,7 +171,11 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             }
             k += 2 * lanes;
         }
-        while k + lanes <= half {
+        let overlap = Self::overlap_tail(half, lanes);
+        while k + lanes <= half || (overlap && k < half) {
+            if overlap {
+                k = k.min(half - lanes);
+            }
             let mut even_re = B::splat(x0_re);
             let mut even_im = B::splat(x0_im);
             let mut odd_re = zero;
@@ -332,7 +348,11 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             }
             k += 2 * lanes;
         }
-        while k + lanes <= half {
+        let overlap = Self::overlap_tail(half, lanes);
+        while k + lanes <= half || (overlap && k < half) {
+            if overlap {
+                k = k.min(half - lanes);
+            }
             let mut even_re = B::splat(x0_re);
             let mut even_im = B::splat(x0_im);
             let mut odd_re = zero;

@@ -27,6 +27,8 @@ plan-lab = []
 planner-audit-legacy-inverse = []
 planner-audit-radix3 = []
 planner-audit-blocked = []
+# Finish f32 prime butterflies with an overlapping SIMD vector.
+planner-audit-prime-tail = []
 planner-audit-grouped = ["simd-audit-sse2"]
 
 [dependencies]
