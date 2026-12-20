@@ -16,12 +16,14 @@ def factors(n):
 
 # Both axes draw from the same butterfly catalogue. A four-column
 # tile must fit in the second axis. Orientation only affects scheduling.
-RADICES = (*range(2, 22), 23, 24, 28, 29, 31)
+RADICES = (*range(2, 22), 23, 24, 25, 28, 29, 31)
 INTERLEAVED_SIZES = {h * w for h in RADICES for w in RADICES if w >= 4 and h * w <= 200}
 
 
 def planner(n, precision, interleaved, backend=None):
     # Mirrors FftPlan::algorithm with no audit features.
+    if n == 6 or (n == 5 and precision == 'f32' and backend in ('SSE2', 'AVX', 'AVX+FMA')):
+        return 'direct-row'
     if interleaved and n in INTERLEAVED_SIZES:
         return 'interleaved' if n & (n - 1) == 0 else 'interleaved-mixed'
     fs = factors(n)

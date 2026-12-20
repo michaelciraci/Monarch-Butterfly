@@ -11,22 +11,52 @@ import family_audit as audit
 
 class FamilyAudit(unittest.TestCase):
     def test_backend_and_sample_scope(self):
-        counts = {'radix25': 2, 'smooth': 14, 'eleven': 15, 'small': 5, 'prime': 9}
+        counts = {'fused': 14, 'padded': 4, 'product': 16,
+                  'radix25': 2, 'smooth': 14, 'eleven': 15, 'small': 2, 'prime': 9}
         for study, count in counts.items():
             self.assertEqual(len(audit.TARGETS[study]), count)
             for backend in ('native', 'sse2', 'avx', 'fma'):
-                if study in ('smooth', 'eleven') and backend != 'sse2':
+                if study in ('smooth', 'eleven', 'fused') and backend != 'sse2':
                     with self.assertRaises(ValueError):
                         audit.configuration(study, backend)
                     continue
                 variants = audit.configuration(study, backend)
                 flags = [] if backend == 'native' else ['simd-audit-' + backend]
-                self.assertEqual(variants['default']['features'], flags)
-                self.assertEqual(variants['candidate']['features'], flags + ['planner-audit-' + study])
+                legacy = study in ('small', 'radix25')
+                self.assertEqual(variants['default']['features'],
+                                 flags + (['planner-audit-legacy-' + study] if legacy else []))
+                self.assertEqual(variants['candidate']['features'],
+                                 flags + ([] if legacy else ['planner-audit-' + study]))
                 self.assertEqual(variants['candidate']['sizes'], variants['default']['sizes'])
                 self.assertLessEqual(len(variants['default']['sizes']), 20)
         radix = audit.configuration('radix25', 'native')['default']['sizes']
         self.assertTrue(set(range(25, 201, 25)).issubset(radix))
+
+    def test_experiment_targets_and_controls(self):
+        self.assertEqual(audit.TARGETS['fused'], audit.TARGETS['smooth'])
+        self.assertEqual(audit.TARGETS['padded'], [83, 107, 167, 179])
+        for n in audit.TARGETS['product']:
+            for precision in ('f32', 'f64'):
+                self.assertEqual(audit.planner(n, precision, True), 'interleaved-rader')
+                self.assertEqual(audit.planner(n - 1, precision, True), 'interleaved-mixed')
+        self.assertTrue({102, 112, 162}.issubset(audit.CONTROLS['product']))
+
+    def test_small_report_scope(self):
+        for machine in ('aarch64', 'x86_64'):
+            backend = 'native' if machine == 'aarch64' else 'sse2'
+            variants = audit.configuration('small', backend)
+            samples = [dict(size=n, precision=p, direction=direction, trial=trial,
+                            implementation=name, monarch_ns=1, rustfft_ns=2)
+                       for name in variants for n in variants[name]['sizes']
+                       for p in ('f32', 'f64') for direction in ('forward', 'inverse')
+                       for trial in range(1, audit.TRIALS + 1)]
+            rows = audit.cases(dict(study='small', machine=machine, backend=backend,
+                                    variants=variants, samples=samples, trials=audit.TRIALS))
+            targets = {(r['size'], r['precision']) for r in rows if r['group'] == 'target'}
+            expected = {(6, 'f32'), (6, 'f64')}
+            if machine == 'x86_64':
+                expected.add((5, 'f32'))
+            self.assertEqual(targets, expected)
 
     def test_paired_report_and_validation(self):
         events = []

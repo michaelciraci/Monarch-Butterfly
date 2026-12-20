@@ -100,7 +100,7 @@ fn covers_every_mixed_shape() {
     }
     assert_eq!(
         count,
-        if cfg!(feature = "planner-audit-radix25") {
+        if !cfg!(feature = "planner-audit-legacy-radix25") {
             119
         } else {
             117

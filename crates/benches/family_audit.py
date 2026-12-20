@@ -15,34 +15,45 @@ from sweep import HARNESS, ROOT, reusable_trials, run_group
 
 TRIALS = 6
 MIXED = [n for n in range(2, 201) if planner(n, 'f32', True) == 'interleaved-mixed']
+SSE_ONLY = ('smooth', 'eleven', 'fused')
 TARGETS = {
+    'padded': [83, 107, 167, 179],
+    'product': [n for n in range(100, 201) if planner(n, 'f32', True) == 'interleaved-rader'],
+    'fused': [n for n in MIXED if factors(n)[-1] == 3],
     'radix25': [125, 175],
     'smooth': [n for n in MIXED if factors(n)[-1] == 3],
     'prime': [n for n in range(53, 201) if factors(n) == [n]
               and planner(n, 'f32', True) == 'odd-butterfly'],
-    'small': [5, 6, 7, 11, 12],
+    'small': [5, 6],
     'eleven': [n for n in MIXED if factors(n)[-1] == 11],
 }
 # Check that existing mixed plans and their Rader callers stay stable.
 RELATED = {'radix25': [50, 75, 100, 150, 200, 101, 151]}
 CONTROLS = {
+    'padded': [67, 101, 149, 173],
+    'product': [97, 102, 112, 162],
+    'fused': [32, 35, 73, 109],
     'radix25': [25, 96, 113],
     'smooth': [32, 35, 73, 109],
     'prime': [47, 181, 191],
-    'small': [4, 8, 9, 10, 13, 16],
+    'small': [4, 7, 8, 9, 10, 11, 12, 13, 16],
     'eleven': [32, 35, 67, 89],
 }
 
 
 def configuration(study, backend):
-    if study in ('smooth', 'eleven') and backend != 'sse2':
+    if study in SSE_ONLY and backend != 'sse2':
         raise ValueError('this experiment requires the SSE2 backend')
     sizes = sorted(TARGETS[study] + RELATED.get(study, []) + CONTROLS[study])
     if len(sizes) > 20 or len(sizes) != len(set(sizes)):
         raise ValueError('expected at most 20 distinct lengths')
     flags = [] if backend == 'native' else ['simd-audit-' + backend]
-    return {name: dict(sizes=sizes, features=features) for name, features in (
-        ('default', flags), ('candidate', flags + ['planner-audit-' + study]))}
+    before, after = flags, flags
+    if study in ('small', 'radix25'):
+        before = flags + ['planner-audit-legacy-' + study]
+    else:
+        after = flags + ['planner-audit-' + study]
+    return dict(default=dict(sizes=sizes, features=before), candidate=dict(sizes=sizes, features=after))
 
 
 def measure(study, backend):
@@ -71,6 +82,8 @@ def cases(doc):
             group = 'target' if n in TARGETS[study] else 'control'
             if n in RELATED.get(study, []):
                 group = 'related'
+            if study == 'small' and n == 5 and (precision != 'f32' or doc['machine'] != 'x86_64'):
+                group = 'control'
             if study == 'prime' and planner(n, precision, True) != 'odd-butterfly':
                 group = 'control'
             for direction in ('forward', 'inverse'):

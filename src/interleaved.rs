@@ -7,12 +7,13 @@ use core::array::from_fn;
 mod mixed;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use mixed::composite;
+#[cfg(feature = "planner-audit-product")]
+pub(crate) use mixed::fused;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) mod native;
 
 // A single transform can reuse a row butterfly. Every lane is identical,
 // so the optimizer can discard all but the first result.
-#[cfg(feature = "planner-audit-small")]
 #[inline(always)]
 pub(super) fn direct<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],

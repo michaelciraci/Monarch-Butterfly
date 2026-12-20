@@ -102,6 +102,16 @@ class FocusedBenchmarks(unittest.TestCase):
                 self.assertEqual(build.call_args.args[-2:], (quick.sizes_from_spec(quick.RADER_INNER), []))
                 self.assertEqual(list(json.loads(out.read_text())['variants']), ['default'])
 
+    def test_promoted_families(self):
+        for p in ('f32', 'f64'):
+            self.assertEqual(planner(6, p, True), 'direct-row')
+            for n in (125, 175):
+                self.assertEqual(planner(n, p, True), 'interleaved-mixed')
+        for backend in ('SSE2', 'AVX', 'AVX+FMA'):
+            self.assertEqual(planner(5, 'f32', True, backend), 'direct-row')
+            self.assertEqual(planner(5, 'f64', True, backend), 'odd-butterfly')
+        self.assertEqual(planner(5, 'f32', True, 'NEON'), 'odd-butterfly')
+
     def test_planner_families(self):
         for n in (136, 152, 184):
             self.assertEqual(planner(n, 'f32', True), 'interleaved-mixed')

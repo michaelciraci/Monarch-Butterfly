@@ -9,14 +9,14 @@ mod single;
 
 // One catalogue for both passes. Stable Rust needs literal array sizes at
 // each call site, so expand it for planning and for kernel selection.
-#[cfg(not(feature = "planner-audit-radix25"))]
+#[cfg(feature = "planner-audit-legacy-radix25")]
 macro_rules! butterflies {
     ($visit:ident, $at:ident) => {
         catalogue! { $visit, $at, }
     };
 }
 
-#[cfg(feature = "planner-audit-radix25")]
+#[cfg(not(feature = "planner-audit-legacy-radix25"))]
 macro_rules! butterflies {
     ($visit:ident, $at:ident) => {
         catalogue! { $visit, $at, 25 => twenty_five::<_, N, INVERSE>($at), }
@@ -69,6 +69,9 @@ macro_rules! catalogue {
 ))]
 mod short_first;
 
+#[cfg(any(feature = "planner-audit-fused", feature = "planner-audit-product"))]
+pub(crate) mod fused;
+
 macro_rules! sizes {
     ($at:ident, $($size:literal => $bins:expr),+ $(,)?) => { &[$($size),+] };
 }
@@ -88,7 +91,7 @@ const fn has_butterfly(radix: usize) -> bool {
 // Use the new radix only to fill gaps. Replacing an existing pair can
 // also change a Rader caller that uses the same length for convolution.
 const fn allow_pair(h: usize, w: usize) -> bool {
-    if cfg!(feature = "planner-audit-radix25") && (h == 25 || w == 25) {
+    if !cfg!(feature = "planner-audit-legacy-radix25") && (h == 25 || w == 25) {
         let n = h * w;
         let mut i = 0;
         while i < RADICES.len() {
@@ -349,7 +352,7 @@ fn five<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>
 
 // Two shared radix-5 passes. The first frequency is the low base-5
 // digit of the final bin. Only the inner 4 by 4 block needs twiddles.
-#[cfg(feature = "planner-audit-radix25")]
+#[cfg(not(feature = "planner-audit-legacy-radix25"))]
 #[inline(always)]
 fn twenty_five<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
@@ -502,6 +505,16 @@ pub(super) fn apply<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
+    #[cfg(feature = "planner-audit-fused")]
+    if let Some(run) = const {
+        if RADER_INNER {
+            None
+        } else {
+            fused::select::<T, N, INVERSE, false>()
+        }
+    } {
+        return run(input, output, &[]);
+    }
     macro_rules! select_height {
         ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
             const {
@@ -846,6 +859,6 @@ fn radix25_catalogue_scope() {
         }
     }
     for n in [125, 175] {
-        assert_eq!(supports(n), cfg!(feature = "planner-audit-radix25"));
+        assert_eq!(supports(n), !cfg!(feature = "planner-audit-legacy-radix25"));
     }
 }

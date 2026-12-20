@@ -4,6 +4,9 @@ use core::mem::MaybeUninit;
 use num_complex::Complex;
 use num_traits::{Float, FloatConst};
 
+#[cfg(feature = "planner-audit-padded")]
+mod padded;
+
 const MAX_LEN: usize = 200;
 const MAX_ODD_HALF: usize = MAX_LEN / 2;
 const MAX_FACTORS: usize = 8;
@@ -46,9 +49,12 @@ fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         .try_into()
         .expect("output length must match FFT size");
 
-    #[cfg(feature = "planner-audit-small")]
+    #[cfg(feature = "planner-audit-padded")]
+    if const { padded::length(N).is_some() } && T::try_padded::<INVERSE>(input, output) {
+        return;
+    }
     if let Some(run) = const {
-        if FftPlan::<N, INVERSE>::DIRECT_ROW {
+        if FftPlan::<N, INVERSE>::direct_row::<T>() {
             type Kernel<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
             Some(interleaved::direct::<T, N, INVERSE> as Kernel<T, N>)
         } else {
@@ -84,6 +90,8 @@ pub trait FftScalar: Float + FloatConst {
     /// Whether measured large-prime Rader dispatch is suitable for this scalar.
     #[doc(hidden)]
     const PREFER_LARGE_RADER: bool = false;
+    #[doc(hidden)]
+    const PREFER_DIRECT_FIVE: bool = false;
     type Simd: SimdBackend<Self>;
 
     /// Converts a compile-time f64 coefficient to this scalar type.
@@ -113,6 +121,7 @@ pub trait FftScalar: Float + FloatConst {
 impl FftScalar for f32 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = (trig_const::sqrt(3.0) / 2.0) as f32;
+    const PREFER_DIRECT_FIVE: bool = true;
     type Simd = F32Backend;
 
     #[inline(always)]
@@ -806,6 +815,15 @@ pub trait FftRoots<const N: usize>: FftScalar {
         false
     }
 
+    #[cfg(feature = "planner-audit-padded")]
+    #[doc(hidden)]
+    fn try_padded<const INVERSE: bool>(
+        _input: &[Complex<Self>; N],
+        _output: &mut [Complex<Self>; N],
+    ) -> bool {
+        false
+    }
+
     // The concrete scalar impls also have roots for the inner length.
     fn try_interleaved_rader<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
@@ -894,6 +912,33 @@ macro_rules! impl_fft_roots {
                     C,
                     { <Self::Simd as SimdBackend<Self>>::LANES },
                 >(input, output);
+                true
+            }
+
+            #[cfg(feature = "planner-audit-padded")]
+            #[inline(always)]
+            fn try_padded<const INVERSE: bool>(
+                input: &[Complex<Self>; N],
+                output: &mut [Complex<Self>; N],
+            ) -> bool {
+                let Some(run) = (const {
+                    type Kernel<S, const P: usize> = fn(&[Complex<S>; P], &mut [Complex<S>; P]);
+                    match padded::length(N) {
+                        Some(180) => {
+                            Some(padded::apply::<Self, N, INVERSE, 180> as Kernel<Self, N>)
+                        }
+                        Some(216) => {
+                            Some(padded::apply::<Self, N, INVERSE, 216> as Kernel<Self, N>)
+                        }
+                        Some(360) => {
+                            Some(padded::apply::<Self, N, INVERSE, 360> as Kernel<Self, N>)
+                        }
+                        _ => None,
+                    }
+                }) else {
+                    return false;
+                };
+                run(input, output);
                 true
             }
 
@@ -1468,8 +1513,10 @@ enum Algorithm {
 struct FftPlan<const N: usize, const INVERSE: bool>;
 
 impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
-    #[cfg(feature = "planner-audit-small")]
-    const DIRECT_ROW: bool = matches!(N, 5 | 6 | 7 | 11 | 12);
+    const fn direct_row<T: FftScalar>() -> bool {
+        !cfg!(feature = "planner-audit-legacy-small")
+            && (N == 6 || (N == 5 && cfg!(target_arch = "x86_64") && T::PREFER_DIRECT_FIVE))
+    }
 
     // Only change standalone direct primes. Composite stages retain batching.
     const BATCH_DIRECT: bool =
@@ -1741,8 +1788,18 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             }
             k
         };
-        interleaved::multiply_spectrum(&mut spectrum, &kernel[..M]);
-        FftPlan::<M, true>::apply_rader_inner::<T>(&spectrum, &mut values);
+        let separate = |spectrum: &mut [Complex<T>; M], values: &mut [Complex<T>; M]| {
+            interleaved::multiply_spectrum(spectrum, &kernel[..M]);
+            FftPlan::<M, true>::apply_rader_inner::<T>(spectrum, values);
+        };
+        #[cfg(feature = "planner-audit-product")]
+        if let Some(run) = const { interleaved::fused::select::<T, M, true, true>() } {
+            run(&spectrum, &mut values, &kernel[..M]);
+        } else {
+            separate(&mut spectrum, &mut values);
+        }
+        #[cfg(not(feature = "planner-audit-product"))]
+        separate(&mut spectrum, &mut values);
         output[1] = input[0] + values[0];
         for i in 1..M {
             output[Self::POWERS[M - i]] = input[0] + values[i];
@@ -4487,6 +4544,20 @@ mod rader_planner_tests {
 
 #[cfg(test)]
 mod planner_tests {
+    #[test]
+    fn standalone_row_scope() {
+        use super::FftPlan;
+        let enabled = !cfg!(feature = "planner-audit-legacy-small");
+        assert_eq!(
+            FftPlan::<5, false>::direct_row::<f32>(),
+            enabled && cfg!(target_arch = "x86_64")
+        );
+        assert!(!FftPlan::<5, true>::direct_row::<f64>());
+        assert_eq!(FftPlan::<6, true>::direct_row::<f32>(), enabled);
+        assert_eq!(FftPlan::<6, false>::direct_row::<f64>(), enabled);
+        assert!(!FftPlan::<7, false>::direct_row::<f32>());
+    }
+
     #[test]
     fn default_factor_order_is_unchanged() {
         let plan = super::CooleyTukey::<192, false>::FACTORIZATION;
