@@ -109,6 +109,42 @@ Schema 2 stores flags, effective features, assembly statistics and samples
 under each entry in `targets`. The reporter also reads schema 1 as native
 with empty assembly columns.
 
+### Offline mixed-radix evaluation
+
+Collect a sample with competing factor pairs, then run [plan_eval.py](plan_eval.py)
+directly on the raw Plan Lab archives. Use a fresh directory for each study.
+
+```sh
+sizes=18,24,30,32,36,42,45,48,54,60,64,72,88,96,100,110,112,144,190,200
+python3 -B crates/benches/plan_lab.py run target/sample --backend native --sizes "$sizes" --trials 6
+python3 -B crates/benches/plan_eval.py target/sample > target/by-length.csv
+python3 -B crates/benches/plan_eval.py target/sample --holdout cpu > target/by-cpu.csv
+```
+
+Each case compares production with at least two forced mixed plans in one
+run, compiler target, length, precision and direction. Direct and focused
+variants are excluded. Production measures the actual planner, including
+special cases. The four-column baseline ranks all measured pairs by the
+original four-column work formula, breaking ties by smaller height. It
+doesn't enforce production eligibility rules.
+
+The fitted selector adds two penalties to that formula. For an H×W pair,
+let R and C be H and W rounded up to groups of four. Charge `pad` per
+unused slot (16RC − HW) and `live` per first-pass row per column group
+(HC). Try 0, 2 and 8 independently for each weight. Select the lowest
+geometric mean time relative to production on the training cases.
+Hold out all observations of each length in turn, or each CPU brand string
+with `--holdout cpu`. A single group yields only the two baselines.
+Use comparable revisions and check CPU names before pooling archives.
+
+CSV rows show the selected plan, weights and paired median ratios.
+`over_best` divides the selected plan's ratio to production by the
+smallest such ratio including production. This optimistic comparison can
+reward timing noise. Inspect trial wins (`faster`) and RustFFT drift
+(`reference_drift`) before acting. The summary weights each case equally,
+so more heavily sampled machines contribute more. The evaluator makes
+no changes to dispatch.
+
 ### Manual workflow
 
 The **FFT plan lab** workflow defaults to `compare` with sizes 9, 11
