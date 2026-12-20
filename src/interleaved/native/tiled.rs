@@ -3,6 +3,7 @@
 //! bottom edges. Overlap is safe because repeated columns are identical
 //! and each pass reads a different buffer from the one it writes.
 use super::{butterfly, Complex, FftRoots, FftScalar, Pack, SimdBackend};
+use crate::factors::factorize;
 use core::array::from_fn;
 
 #[cfg(target_arch = "aarch64")]
@@ -27,7 +28,7 @@ const fn prefer_split(h: usize, c: usize, w: usize, narrow: bool) -> bool {
     // Narrow AVX tiles give up half the vector width. Large prime
     // butterflies also spill heavily, especially when the last tile
     // repeats at least half its lanes. Composite radices factor further.
-    if narrow && w == 4 && crate::is_prime(c) {
+    if narrow && w == 4 && crate::factors::is_prime(c) {
         let overlap = h.next_multiple_of(w) - h;
         let budget = if overlap >= w / 2 { 4 * w } else { 6 * w };
         return c <= budget;
@@ -61,7 +62,7 @@ const fn work(n: usize) -> usize {
     } else {
         16
     };
-    n * crate::radix_sum(crate::factorize(n)) + 2 * (2 * n).saturating_sub(registers)
+    n * factorize(n).radix_sum() + 2 * (2 * n).saturating_sub(registers)
 }
 
 // Rank factors with complete tiles first. Allowing padding in this
@@ -380,7 +381,7 @@ mod tests {
             target_feature = "avx",
             not(feature = "simd-audit-sse2")
         ))]
-        check::<f32, crate::sse_backend::F32, 4>();
+        check::<f32, crate::simd::sse2::F32, 4>();
         check::<f32, <f32 as FftScalar>::Simd, { <f32 as FftScalar>::Simd::LANES }>();
         check::<f64, <f64 as FftScalar>::Simd, { <f64 as FftScalar>::Simd::LANES }>();
     }

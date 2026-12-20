@@ -11,20 +11,18 @@ import family_audit as audit
 
 class FamilyAudit(unittest.TestCase):
     def test_backend_and_sample_scope(self):
-        counts = {'inverse': 6, 'small': 2, 'radix3': 14, 'blocked': 9, 'product': 2, 'grouped': 2}
+        counts = {'inverse': 6, 'radix3': 14, 'blocked': 9, 'grouped': 2}
         self.assertEqual(set(audit.TARGETS), set(counts))
         for study, count in counts.items():
             self.assertEqual(len(audit.TARGETS[study]), count)
             for backend in ('native', 'sse2', 'avx', 'fma'):
-                if study in ('product', 'grouped') and backend != 'sse2':
+                if study == 'grouped' and backend != 'sse2':
                     with self.assertRaises(ValueError):
                         audit.configuration(study, backend)
                     continue
                 variants = audit.configuration(study, backend)
                 flags = [] if backend == 'native' else ['simd-audit-' + backend]
-                before = {'small': 'legacy-small', 'inverse': 'legacy-inverse',
-                          'product': 'legacy-product'}.get(study)
-                after = None if study in ('product', 'small', 'inverse') else study
+                before, after = ('legacy-inverse', None) if study == 'inverse' else (None, study)
                 for name, feature in [('default', before), ('candidate', after)]:
                     self.assertEqual(variants[name]['features'],
                                      flags + (['planner-audit-' + feature] if feature else []))
@@ -33,9 +31,7 @@ class FamilyAudit(unittest.TestCase):
 
     def test_direction_and_precision_scope(self):
         for study, machine, system, count in [
-                ('small', 'arm64', 'Darwin', 4), ('small', 'aarch64', 'Linux', 3),
-                ('small', 'x86_64', 'Linux', 2), ('inverse', 'x86_64', 'Linux', 6),
-                ('inverse', 'arm64', 'Darwin', 5), ('product', 'x86_64', 'Linux', 4),
+                ('inverse', 'x86_64', 'Linux', 6), ('inverse', 'arm64', 'Darwin', 5),
                 ('grouped', 'x86_64', 'Linux', 4)]:
             backend = 'sse2' if machine == 'x86_64' else 'native'
             variants = audit.configuration(study, backend)

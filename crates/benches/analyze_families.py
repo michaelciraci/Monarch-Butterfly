@@ -68,8 +68,6 @@ def planner(n, precision, interleaved, backend=None, direction=None):
     if n >= 6 and n % 3 == 0 and (n // 3) & (n // 3 - 1) == 0 and n < 96:
         return 'radix3-power2'
     direct_odd = n * n <= n * sum(fs) + 32 * len(fs)
-    if n == 9 and not direct_odd:
-        return 'radix3-square'
     if n % 2 and (prime or direct_odd):
         return 'odd-butterfly'
     return 'composite'

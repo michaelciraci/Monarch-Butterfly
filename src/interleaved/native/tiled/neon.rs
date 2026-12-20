@@ -1,7 +1,7 @@
 use super::{Complex, Tile};
 use core::arch::aarch64::*;
 
-impl Tile<f32, 4> for crate::simd_backend::F32 {
+impl Tile<f32, 4> for crate::simd::F32 {
     #[inline(always)]
     fn split(x: &[Complex<f32>; 4]) -> (float32x4_t, float32x4_t) {
         // SAFETY: Four repr(C) complex pairs contain eight adjacent f32s.
@@ -31,7 +31,7 @@ impl Tile<f32, 4> for crate::simd_backend::F32 {
     }
 }
 
-impl Tile<f64, 2> for crate::simd_backend::F64 {
+impl Tile<f64, 2> for crate::simd::F64 {
     #[inline(always)]
     fn split(x: &[Complex<f64>; 2]) -> (float64x2_t, float64x2_t) {
         // SAFETY: Two repr(C) complex pairs contain four adjacent f64s.

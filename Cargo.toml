@@ -24,11 +24,9 @@ planner-audit-columns = ["simd-audit-sse2"]
 
 # Paired planner comparisons. Production uses the measured defaults.
 plan-lab = []
-planner-audit-legacy-small = []
 planner-audit-legacy-inverse = []
 planner-audit-radix3 = []
 planner-audit-blocked = []
-planner-audit-legacy-product = ["simd-audit-sse2"]
 planner-audit-grouped = ["simd-audit-sse2"]
 
 [dependencies]

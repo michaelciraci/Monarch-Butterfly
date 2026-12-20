@@ -31,8 +31,20 @@ class PlanLab(unittest.TestCase):
                   if p['height'] > 1 for n in p['sizes']}
         self.assertEqual(actual, {(h, w) for h in lab.RADICES for w in lab.RADICES
                                   if w >= 4 and h * w <= 200})
-        self.assertEqual(set(lab.variants([131], 'sse2')), {'production', 'legacy-product', 'grouped'})
+        self.assertEqual(set(lab.variants([131], 'sse2')), {'production', 'grouped'})
         self.assertEqual(set(lab.variants([131], 'avx')), {'production'})
+
+    def test_focused_variants_match_audit_builds(self):
+        for backend in lab.BACKENDS:
+            plans = lab.variants(list(range(1, 201)), backend)
+            for study, targets in lab.family_audit.TARGETS.items():
+                if study in lab.family_audit.SSE_ONLY and backend != 'sse2':
+                    continue
+                builds = lab.family_audit.configuration(study, backend)
+                flags = set(builds['default']['features']) ^ set(builds['candidate']['features'])
+                plan, = (p for p in plans.values() if p.get('study') == study)
+                self.assertEqual({plan['flag']}, flags)
+                self.assertEqual(plan['sizes'], targets)
 
     def test_balanced_order(self):
         names = ['production', 'direct', 'mixed-4']

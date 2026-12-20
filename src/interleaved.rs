@@ -372,7 +372,7 @@ fn rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 #[cfg(test)]
 #[test]
 fn public_dispatch() {
-    use super::{Algorithm, FftPlan};
+    use crate::planner::{Algorithm, FftPlan};
     fn check<T: FftScalar, const N: usize, const INVERSE: bool>() {
         let plan = FftPlan::<N, INVERSE>::algorithm::<T>();
         assert_eq!(

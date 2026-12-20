@@ -39,11 +39,10 @@ Keep the raw JSON outside disposable build directories for long-term use.
   11×8. Width must be at least four. A forced pair uses the shared mixed
   kernel's tile and column choices. Production can use specialized paths.
 - The existing focused experiments supply additional builds, including
-  inverse, small, radix3, blocked and SSE2 product/grouped comparisons.
+  inverse, radix3, blocked and SSE2 grouped comparisons.
   Their control cases stay in the raw data. The CSV includes only their
   target cases. Some candidates can execute the same code as production.
-  The lab does not yet enumerate all possible layouts, Rader inner plans,
-  or Bluestein choices.
+  The lab does not yet enumerate all possible layouts or Rader inner plans.
 - `run` builds all variants of a batch before measuring, rotates their
   starting order and reverses every other trial. Each binary checks both
   precisions and directions against RustFFT. Each completed batch of up
@@ -215,16 +214,14 @@ use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
 ### Paired planner experiments
 
-On a matching branch push, **Focused FFT benchmarks** runs six paired
+On a matching branch push, **Focused FFT benchmarks** runs four paired
 comparisons. Production sweeps use no planner audit features.
 
 | Study | Before | After | Targets |
 | --- | --- | --- | --- |
-| `small` | Earlier odd butterflies | Direct rows | f64 inverse 5 and 7 on x86-64 and Linux ARM, plus forward 7 on Linux ARM. Apple Silicon uses direct rows for both directions at both lengths |
 | `inverse` | Earlier odd butterflies | Forward arithmetic with each symmetric input pair reversed | x86-64 at 9 and 11, f64 at 3 and f32 at 13. Linux ARM and Apple Silicon at 9 plus f32 at 3, 5 and 7 |
 | `radix3` | Production | Two independent multiply-adds for the non-DC outputs of the mixed radix-3 butterfly | 14 mixed lengths with largest prime factor 3 |
 | `blocked` | Production | Group the direct prime coefficient tables by two SIMD vectors of frequencies, then input pair | Standalone direct primes from 53 through 200 |
-| `product` | Earlier Rader inverse | Production grouped inverse with multiplication on load | SSE2 f64 at 131 and 151 |
 | `grouped` | Production grouped inverse with multiplication on load | Same grouped inverse with a separate multiplication pass | SSE2 f64 at 131 and 151 |
 
 Both builds in `inverse` keep the production direct rows. Only the baseline
@@ -236,11 +233,12 @@ study samples standalone transforms and keeps the factor plans unchanged.
 In `grouped`, a ratio above one favors multiplication on load.
 
 Each study runs on two x86 runners, which can have the same CPU model.
-The product comparisons force SSE2. The four portable studies run on
+The grouped comparison forces SSE2. The three portable studies run on
 SSE2, AVX and AVX+FMA on each x86 host and once on native Linux ARM.
 Run portable checks on Apple Silicon with `native`. Use a machine that
 supports the selected instructions. Replay older studies at their measured
-commit, including `ed15023` for the previous five-study matrix.
+commit. Use `0bbf551` for the six-study matrix that included the retired
+`small` and `product` baselines.
 
 ```sh
 export CARGO_BUILD_JOBS=1
@@ -257,7 +255,7 @@ CPU and Rust target features. Backend directories contain `samples.json`,
 downloaded artifact at the measured revision, run e.g.
 
 ```sh
-python3 -B crates/benches/family_audit.py product sse2 family-product-x86-1/sse2 --replay
+python3 -B crates/benches/family_audit.py grouped sse2 family-grouped-x86-1/sse2 --replay
 ```
 
 Time changes are geometric means of per-case median candidate/default
@@ -282,7 +280,7 @@ analysis, use the scripts and instructions at commit `b85b2c6`.
 ### Large prime factors on x86-64
 
 For a prime `p > 31`, all three x86-64 backends use
-[Good-Thomas](../../src/lib.rs) at `N = 2p`. A radix-2 butterfly pairs
+[Good-Thomas](../../src/kernels/good_thomas.rs) at `N = 2p`. A radix-2 butterfly pairs
 inputs at `2j` and `(2j + p) mod N`. Two p-point transforms process their
 sums and differences. Bin `k` selects branch `k mod 2` at frequency
 `k mod p`, avoiding inter-stage twiddles.

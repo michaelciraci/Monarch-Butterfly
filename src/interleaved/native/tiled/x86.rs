@@ -3,7 +3,7 @@
 use super::{Complex, Tile};
 use core::arch::x86_64::*;
 
-impl Tile<f32, 4> for crate::sse_backend::F32 {
+impl Tile<f32, 4> for crate::simd::sse2::F32 {
     #[inline(always)]
     fn split(x: &[Complex<f32>; 4]) -> (__m128, __m128) {
         // SAFETY: Two unaligned SSE loads exactly cover four repr(C) pairs.
@@ -30,7 +30,7 @@ impl Tile<f32, 4> for crate::sse_backend::F32 {
     }
 }
 
-impl Tile<f64, 2> for crate::sse_backend::F64 {
+impl Tile<f64, 2> for crate::simd::sse2::F64 {
     #[inline(always)]
     fn split(x: &[Complex<f64>; 2]) -> (__m128d, __m128d) {
         // SAFETY: Two unaligned SSE2 loads exactly cover two repr(C) pairs.
@@ -58,7 +58,7 @@ impl Tile<f64, 2> for crate::sse_backend::F64 {
 }
 
 #[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
-impl Tile<f32, 8> for crate::simd_backend::F32 {
+impl Tile<f32, 8> for crate::simd::F32 {
     #[inline(always)]
     fn split(x: &[Complex<f32>; 8]) -> (__m256, __m256) {
         // SAFETY: AVX is enabled. The two loads cover eight repr(C) pairs.
@@ -111,7 +111,7 @@ impl Tile<f32, 8> for crate::simd_backend::F32 {
 }
 
 #[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
-impl Tile<f64, 4> for crate::simd_backend::F64 {
+impl Tile<f64, 4> for crate::simd::F64 {
     #[inline(always)]
     fn split(x: &[Complex<f64>; 4]) -> (__m256d, __m256d) {
         // SAFETY: AVX is enabled. The two loads cover four repr(C) pairs.

@@ -39,6 +39,25 @@ features. Such binaries may require those features on other machines.
 The library supports `no_std` and uses stack storage without heap allocation.
 It is an example implementation, not a performance-optimized release.
 
+## Finding the code
+
+Start with [`fft` and `ifft`](src/lib.rs), then follow
+[`planner::transform`](src/planner.rs). It checks for direct rows,
+interleaved kernels and interleaved Rader before calling
+`FftPlan::apply_complex`. The latter handles specialized x86 composites,
+small odd transforms and the split-complex fallback.
+
+- [Interleaved transforms](src/interleaved.rs) work directly on complex
+  samples. [Mixed radix](src/interleaved/mixed.rs) selects factors and
+  shares row butterflies with the [native tiles](src/interleaved/native/tiled.rs).
+- [Split-complex storage](src/kernels.rs) keeps real and imaginary samples
+  in separate arrays. Its submodules implement [Cooley–Tukey](src/kernels/cooley_tukey.rs),
+  [prime butterflies](src/kernels/prime.rs), [Rader](src/kernels/rader.rs)
+  and the specialized kernels. Rader also has an interleaved entry point.
+- [Factorization](src/factors.rs) supplies the planner and the kernels with
+  the same ascending prime factors. [SIMD selection](src/simd.rs) chooses
+  the backend and defines the vector load and store contracts.
+
 ## Tests and benchmarks
 
 Run these commands from the repository root with stable Rust. No Python setup is needed.

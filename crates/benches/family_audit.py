@@ -15,24 +15,25 @@ from sweep import HARNESS, ROOT, reusable_trials, run_group
 
 TRIALS = 6
 MIXED = [n for n in range(2, 201) if planner(n, 'f32', True) == 'interleaved-mixed']
-SSE_ONLY = ('product', 'grouped')
+SSE_ONLY = ('grouped',)
 TARGETS = {
     'inverse': [3, 5, 7, 9, 11, 13],
-    'small': [5, 7],
     'radix3': [n for n in MIXED if factors(n)[-1] == 3],
     'blocked': [n for n in range(53, 201) if factors(n) == [n]
                 and planner(n, 'f32', True) == 'odd-butterfly'],
-    'product': [131, 151],
     'grouped': [131, 151],
 }
 CONTROLS = {
     'inverse': [4, 6, 8, 10, 12, 16, 17],
-    'small': [4, 6, 8, 9, 11, 12],
     'radix3': [32, 35, 64, 128],
     'blocked': [47, 181, 191],
-    'product': [109, 127, 130, 150, 163, 197, 199],
     'grouped': [109, 127, 130, 150, 163, 197, 199],
 }
+
+
+def variant_name(study):
+    # Inverse swaps are already in production, so the flag selects the baseline.
+    return 'legacy-inverse' if study == 'inverse' else study
 
 
 def configuration(study, backend):
@@ -45,11 +46,8 @@ def configuration(study, backend):
     if len(sizes) > 20 or len(sizes) != len(set(sizes)):
         raise ValueError('expected at most 20 distinct lengths')
     flags = [] if backend == 'native' else ['simd-audit-' + backend]
-    before, after = flags, flags
-    if study in ('small', 'product', 'inverse'):
-        before = flags + ['planner-audit-legacy-' + study]
-    else:
-        after = flags + ['planner-audit-' + study]
+    experimental = flags + ['planner-audit-' + variant_name(study)]
+    before, after = (experimental, flags) if study == 'inverse' else (flags, experimental)
     return dict(default=dict(sizes=sizes, features=before), candidate=dict(sizes=sizes, features=after))
 
 
@@ -75,7 +73,7 @@ def is_target(doc, n, precision, direction):
         return False
     if study in SSE_ONLY:
         return precision == 'f64'
-    if study in ('small', 'inverse'):
+    if study == 'inverse':
         if doc['machine'] == 'x86_64':
             # All three x86 backends share the same standalone preferences.
             backend = 'SSE2'
@@ -83,10 +81,7 @@ def is_target(doc, n, precision, direction):
             backend = {'Linux': 'NEON — Linux ARM', 'Darwin': 'NEON — Apple Silicon'}.get(doc['system'])
         else:
             backend = None
-        plan = planner(n, precision, True, backend, direction)
-        if study == 'inverse':
-            return plan == 'swapped-pairs'
-        return precision == 'f64' and plan == 'direct-row'
+        return planner(n, precision, True, backend, direction) == 'swapped-pairs'
     if study == 'blocked':
         return planner(n, precision, True) == 'odd-butterfly'
     return True

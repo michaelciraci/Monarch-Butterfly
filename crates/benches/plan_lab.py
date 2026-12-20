@@ -42,11 +42,8 @@ def variants(sizes, backend):
         eligible = sorted(set(sizes).intersection(targets))
         if not eligible or (study in family_audit.SSE_ONLY and backend != 'sse2'):
             continue
-        builds = family_audit.configuration(study, backend)
-        flags = [flag for build in builds.values() for flag in build['features']
-                 if flag.startswith('planner-audit-')]
-        flag, = flags
-        plans[flag.removeprefix('planner-audit-')] = dict(height=0, sizes=eligible, study=study, flag=flag)
+        name = family_audit.variant_name(study)
+        plans[name] = dict(height=0, sizes=eligible, study=study, flag='planner-audit-' + name)
     return plans
 
 

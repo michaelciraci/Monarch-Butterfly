@@ -1,5 +1,6 @@
 //! Mixed-radix column transforms on four interleaved complex samples.
 use super::{eight, four, scalar_twiddle, sixteen, Complex, FftRoots, FftScalar, Row, SimdBackend};
+use crate::factors::factorize;
 use core::array::from_fn;
 
 #[cfg(any(target_arch = "x86_64", test, target_arch = "aarch64"))]
@@ -160,8 +161,8 @@ const fn select(n: usize, lanes: usize, original: Option<usize>) -> Option<usize
             continue;
         }
         let score = if lanes == 0 {
-            w.div_ceil(4) * h * crate::radix_sum(crate::factorize(h))
-                + h.div_ceil(4) * w * crate::radix_sum(crate::factorize(w))
+            w.div_ceil(4) * h * factorize(h).radix_sum()
+                + h.div_ceil(4) * w * factorize(w).radix_sum()
         } else {
             // Paired x86 measurements favor two rows feeding radix 9
             // over both the interleaved and padded three-row plans.
