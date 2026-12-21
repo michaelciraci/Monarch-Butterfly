@@ -216,12 +216,63 @@ to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
+### Standalone mixed-radix schedules
+
+The focused workflow compares four binaries per backend. It checks
+accuracy before timing and balances launch order across eight trials.
+
+```sh
+export RUSTFLAGS="-C target-cpu=native" CARGO_BUILD_JOBS=1
+for backend in sse2 avx fma; do
+  python3 -B crates/benches/quick.py --schedule "$backend" --accuracy --trials 8 \
+    --output "target/schedule-$backend.json"
+done
+```
+
+On SSE2 the sample contains 20 lengths that lost in both directions and
+precisions in four sweeps through c75c160. Compare production with
+`short` (the unrolled AVX schedule using SSE2), `four` (four interleaved
+columns) and `single` (one column per butterfly). The column variants keep
+production factors and bypass native tiles. The short-first schedule
+can also change the factors. These overrides leave Rader inner FFTs alone.
+
+On AVX and AVX+FMA, compare the following factorizations in the unrolled
+schedule. The first number is the first butterfly length. The fourth
+binary, `generic`, bypasses the unrolled schedule and uses the normal
+tile and column planner. Each override uses the `planner-audit-` feature
+prefix followed by its variant name.
+
+| Length | Default | rows | transpose |
+|---|---|---|---|
+| 12 | 3 × 4 | Direct radix 12 | 2 × 6 |
+| 36 | 6 × 6 | 4 × 9 | 9 × 4 |
+| 48 | 6 × 8 | 4 × 12 | 8 × 6 |
+| 54 | 6 × 9 | 3 × 18 | 9 × 6 |
+| 72 | 8 × 9 | 4 × 18 | 12 × 6 |
+
+### Large prime convolutions
+
+The focused jobs compare production, zero-padded Rader at 360 and 384,
+and fused Bluestein at 384. Run on a compatible backend from `avx`,
+`fma`, `sse2` and `neon`.
+
+```sh
+RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/quick.py \
+  --convolution neon --accuracy --trials 8 --output target/convolution-neon.json
+```
+
+Rader permutes the nonzero indices using a generator modulo the prime.
+Zero-padding its two length N−1 operands to at least 2N−3 gives a linear
+convolution. Adding the final N−2 samples back into the first period
+recovers the cyclic result. The fixed kernel is normalized in f64 before
+rounding. The features are `planner-audit-linear-rader` and
+`planner-audit-linear-rader-384`. Compare `rader384/rader360` for the
+inner length and `rader384/fused` for the algorithms at the same length.
+Check each against production and RustFFT separately.
+
 ### Bluestein experiments
 
-The focused workflow runs one job each for AVX, AVX+FMA, SSE2 and NEON
-alongside the existing studies. Each job builds four binaries before
-timing and balances launch order over eight trials. To run locally,
-choose a compatible backend from `avx`, `fma`, `sse2` and `neon`.
+The earlier Bluestein-only comparison remains available manually.
 
 ```sh
 RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/quick.py \
@@ -415,7 +466,12 @@ standalone f64 column schedule to Rader's inner FFTs. The experiment also
 unrolls the second-pass stores inside Rader to avoid copying full rows and
 gathering lane zero at width 28.
 
-| Variant | Rader column schedule | Rader inner FFTs |
+At 61, 71, 73, 79, 89 and 97, SSE2 f64 production already uses single
+columns, unrolled stores and separate calls. Here the four variants
+measure build and timing variation. Compare with the parent in the
+production sweep for the promotion. At 113 f64 the variants still differ.
+
+| Variant at 113 f64 | Rader column schedule | Rader inner FFTs |
 | --- | --- | --- |
 | default | Current | Inline |
 | single | Single, unrolled stores | Inline |
@@ -506,8 +562,9 @@ consume four registers per row. The planner uses a single column for
 heights above four when the height exceeds eight or the width exceeds
 sixteen. For standalone SSE2 f64 transforms, it also uses a single column
 for ordinary fallback passes with at least three rows. Native tiles and
-Good-Thomas permutations retain priority. Rader keeps the original pressure
-rule because its inner FFTs can behave differently in the convolution.
+Good-Thomas permutations retain priority. SSE2 f64 Rader uses the same
+fallback with unrolled stores and separate inner calls for primes
+61, 71, 73, 79, 89 and 97. Other Rader lengths keep the original pressure rule.
 Both schedules use the same butterflies. The single-column
 schedule gives LLVM independent lanes with only lane zero observable.
 The tiled schedule transposes groups of four before the second pass.

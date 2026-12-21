@@ -23,6 +23,11 @@ SSE2_COLUMNS = '60,61,70,71,72,73,78,79,88,89,96,97,112,113'
 BLUESTEIN = '167,173,179'
 BLUESTEIN_VARIANTS = {'pad360': 'padded', 'pad384': 'padded-384', 'fused': 'padded-fused'}
 
+# Persistent mixed-radix losses and specialized AVX butterfly candidates.
+MIXED_SAMPLE = '24,27,36,48,54,55,63,72,77,80,81,84,88,96,99,108,112,120,144,192'
+AVX_SAMPLE = '12,36,48,54,72'
+CONVOLUTIONS = {'rader360': 'linear-rader', 'rader384': 'linear-rader-384', 'fused': 'padded-fused'}
+
 # Pair the outer primes with standalone inner lengths. Unrelated controls
 # include previously unstable composites and direct prime butterflies.
 RADER_DIAG = '17,36,88,89,96,97,102,103,108,109,112,113,143,145,162,163,167,179,192,193'
@@ -72,6 +77,8 @@ def f32_study(study, backend, machine):
 
 
 def extra_pairs(variants):
+    if 'rader384' in variants:
+        return [('rader384', 'rader360'), ('rader384', 'fused')]
     if 'pad384' in variants:
         return [('pad384', 'pad360'), ('fused', 'pad384')]
     if 'both' in variants:
@@ -122,6 +129,10 @@ def report(rows, variants, trials):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--schedule', choices=('avx', 'fma', 'sse2'),
+                      help='compare standalone mixed-radix schedules')
+    mode.add_argument('--convolution', choices=('avx', 'fma', 'sse2', 'neon'),
+                      help='compare zero-padded Rader with fused Bluestein and production')
     mode.add_argument('--bluestein', choices=('avx', 'fma', 'sse2', 'neon'),
                       help='compare production with 360, 384 and fused 384 convolutions')
     mode.add_argument('--diagnose', choices=('avx', 'fma', 'sse2'),
@@ -140,6 +151,12 @@ def main():
     machine = platform.machine()
     sample = RADER_INNER if args.rader_inner else SAMPLE
     experiments = {}
+    if args.schedule:
+        sample = MIXED_SAMPLE if args.schedule == 'sse2' else AVX_SAMPLE
+        names = ('short', 'four', 'single') if args.schedule == 'sse2' else ('rows', 'transpose', 'generic')
+        experiments = {name: name for name in names}
+    if args.convolution:
+        sample, experiments = BLUESTEIN, CONVOLUTIONS
     if args.bluestein:
         sample, experiments = BLUESTEIN, BLUESTEIN_VARIANTS
     if args.diagnose:
@@ -164,7 +181,7 @@ def main():
         if machine != 'x86_64':
             parser.error('--sse2-columns requires x86-64')
         features = SSE2_VARIANTS
-    backend = args.bluestein or args.prime_tail or args.backend
+    backend = args.schedule or args.convolution or args.bluestein or args.prime_tail or args.backend
     if backend:
         if backend in ('sse2', 'avx', 'fma'):
             if machine != 'x86_64':

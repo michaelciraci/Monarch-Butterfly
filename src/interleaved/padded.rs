@@ -1,4 +1,4 @@
-//! Experimental Bluestein convolution from ed15023. Only the inner FFT
+//! Experimental Bluestein and Rader convolutions. Only the inner FFT
 //! exceeds the public length limit.
 use super::Row;
 use crate::{interleaved, Complex, FftRoots, Roots};
@@ -53,6 +53,14 @@ impl<const N: usize, const INVERSE: bool, const M: usize> Bluestein<N, INVERSE, 
     };
 }
 
+const fn kernel<const N: usize, const INV: bool, const M: usize>() -> [Complex<f64>; M] {
+    #[cfg(feature = "planner-audit-linear-rader")]
+    if length(N).is_some() {
+        return crate::Rader::<N, INV>::padded_kernel::<M>();
+    }
+    Bluestein::<N, INV, M>::KERNEL
+}
+
 // Round only after computing the normalized spectrum in f64.
 pub(crate) trait Coefficients<const N: usize, const INV: bool, const M: usize>:
     Sized
@@ -73,12 +81,12 @@ const fn rounded<const L: usize>(table: [Complex<f64>; L]) -> [Complex<f32>; L] 
 
 impl<const N: usize, const INV: bool, const M: usize> Coefficients<N, INV, M> for f32 {
     const CHIRP: [Complex<Self>; N] = rounded(Bluestein::<N, INV, M>::CHIRP);
-    const KERNEL: [Complex<Self>; M] = rounded(Bluestein::<N, INV, M>::KERNEL);
+    const KERNEL: [Complex<Self>; M] = rounded(kernel::<N, INV, M>());
 }
 
 impl<const N: usize, const INV: bool, const M: usize> Coefficients<N, INV, M> for f64 {
     const CHIRP: [Complex<Self>; N] = Bluestein::<N, INV, M>::CHIRP;
-    const KERNEL: [Complex<Self>; M] = Bluestein::<N, INV, M>::KERNEL;
+    const KERNEL: [Complex<Self>; M] = kernel::<N, INV, M>();
 }
 
 // Fuse chirp multiplication with the copies into and out of padded storage.
@@ -105,6 +113,10 @@ pub(crate) fn apply<
     output: &mut [Complex<T>; N],
 ) {
     const { assert!(M >= 2 * N - 1 && interleaved::supports(M)) }
+    #[cfg(feature = "planner-audit-linear-rader")]
+    if const { length(N).is_some() } {
+        return crate::Rader::<N, INVERSE>::padded(input, output, &T::KERNEL);
+    }
     let zero = Complex::new(T::zero(), T::zero());
     let mut values = [zero; M];
     let mut spectrum = [zero; M];

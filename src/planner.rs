@@ -9,6 +9,12 @@ use crate::kernels::{
 };
 use crate::{interleaved, Complex, FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_LEN};
 
+// SSE2 f64. Pair single columns and unrolled stores with outlined
+// inner FFTs. At 112 the enclosing 113-point transform favors four columns.
+pub(crate) const fn sse2_rader_columns(inner: usize, lanes: usize) -> bool {
+    cfg!(target_arch = "x86_64") && lanes == 2 && matches!(inner, 60 | 70 | 72 | 78 | 88 | 96)
+}
+
 // All AVX f32 Rader plans use pre-rounded spectra. Other backends
 // still convert the normalized f64 coefficients during multiplication.
 pub(crate) const fn precompute_rader_f32(lanes: usize) -> bool {
@@ -263,8 +269,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     }
 
     // N is one less than the outer prime. AVX and AVX+FMA use eight
-    // lanes for f32 and four for f64. Only 193 improved in both precisions
-    // consistently enough to select both.
+    // lanes for f32 and four for f64. Select each precision independently.
     const fn outline_rader_inner<T: FftScalar>() -> bool {
         if cfg!(any(
             target_arch = "aarch64",
@@ -276,6 +281,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             return false;
         }
         match (T::Simd::LANES, core::mem::size_of::<T>()) {
+            (2, 8) => sse2_rader_columns(N, 2),
             (8, 4) => matches!(N, 88 | 112 | 192),
             (4, 8) => matches!(N, 162 | 192),
             _ => false,
@@ -369,7 +375,18 @@ fn rader_outline_scope() {
         FftPlan::<88, false>::outline_rader_inner::<f32>(),
         all || avx
     );
-    assert_eq!(FftPlan::<88, true>::outline_rader_inner::<f64>(), all);
+    let sse2 = cfg!(target_arch = "x86_64") && !avx;
+    assert_eq!(
+        FftPlan::<88, true>::outline_rader_inner::<f64>(),
+        all || sse2
+    );
+    for inner in 1..crate::MAX_LEN {
+        assert_eq!(
+            sse2_rader_columns(inner, 2),
+            cfg!(target_arch = "x86_64") && matches!(inner + 1, 61 | 71 | 73 | 79 | 89 | 97)
+        );
+        assert!(!sse2_rader_columns(inner, 4));
+    }
     assert_eq!(
         FftPlan::<112, true>::outline_rader_inner::<f32>(),
         all || avx

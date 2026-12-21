@@ -21,6 +21,16 @@ simd-audit-fma = ["simd-audit-avx"]
 planner-audit-outline = []
 # Fold the first input into the unnormalized inverse FFT.
 planner-audit-rader-dc = []
+# Standalone scheduling experiments.
+planner-audit-short = []
+planner-audit-four = []
+planner-audit-single = []
+planner-audit-rows = ["planner-audit-short"]
+planner-audit-transpose = ["planner-audit-short"]
+planner-audit-generic = []
+# Zero-padded Rader uses the same internal FFT lengths as Bluestein.
+planner-audit-linear-rader = ["planner-audit-padded"]
+planner-audit-linear-rader-384 = ["planner-audit-linear-rader", "planner-audit-padded-384"]
 # Bluestein study. The base feature restores the 360-point schedule.
 planner-audit-padded = []
 planner-audit-padded-384 = ["planner-audit-padded"]

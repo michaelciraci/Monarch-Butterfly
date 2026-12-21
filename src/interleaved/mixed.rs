@@ -49,10 +49,13 @@ macro_rules! butterflies {
     };
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx",
-    not(feature = "simd-audit-sse2")
+#[cfg(any(
+    feature = "planner-audit-short",
+    all(
+        target_arch = "x86_64",
+        target_feature = "avx",
+        not(feature = "simd-audit-sse2")
+    )
 ))]
 mod short_first;
 
@@ -513,13 +516,16 @@ pub(super) fn apply<
     }
     let kernel = const {
         let default = butterflies!(select_height, at);
-        #[cfg(all(
-            target_arch = "x86_64",
-            target_feature = "avx",
-            not(feature = "simd-audit-sse2")
+        #[cfg(any(
+            feature = "planner-audit-short",
+            all(
+                target_arch = "x86_64",
+                target_feature = "avx",
+                not(feature = "simd-audit-sse2")
+            )
         ))]
         let default = match (RADER_INNER, short_first::select::<T, N, INVERSE>()) {
-            (false, Some(schedule)) => schedule,
+            (false, Some(schedule)) if !cfg!(feature = "planner-audit-generic") => schedule,
             _ => default,
         };
         default
@@ -554,7 +560,12 @@ fn plan<
             };
         }
         let try_tiles = butterflies!(select_tiles, at);
-        if try_tiles(input, output) {
+        let force_columns = !RADER_INNER
+            && cfg!(any(
+                feature = "planner-audit-four",
+                feature = "planner-audit-single"
+            ));
+        if !force_columns && try_tiles(input, output) {
             return;
         }
     }
@@ -563,7 +574,7 @@ fn plan<
             const {
                 let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match N / HEIGHT {
                     $($w => if single::preferred(N, T::Simd::LANES, RADER_INNER) {
-                        if RADER_INNER && cfg!(all(target_arch = "x86_64", feature = "planner-audit-columns")) {
+                        if RADER_INNER && single::unroll_stores(N, T::Simd::LANES) {
                             single::apply::<T, N, INVERSE, HEIGHT, $w, true>
                         } else {
                             single::apply::<T, N, INVERSE, HEIGHT, $w, false>

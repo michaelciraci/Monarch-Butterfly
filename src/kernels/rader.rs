@@ -52,10 +52,18 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     const ACTIVE: bool = RADER_PLANS.slot[N] != usize::MAX || (N >= 160 && supports_rader(N));
     const LEN: usize = if N > 1 { N - 1 } else { 1 };
 
+    const NEED_POWERS: bool = {
+        #[cfg(feature = "planner-audit-linear-rader")]
+        let padded = interleaved::padded::length(N).is_some();
+        #[cfg(not(feature = "planner-audit-linear-rader"))]
+        let padded = false;
+        Self::ACTIVE || padded
+    };
+
     const GENERATOR: usize = {
         let mut generator = 2;
         let mut found = 0;
-        while Self::ACTIVE && generator < N {
+        while Self::NEED_POWERS && generator < N {
             let mut power = 1;
             let mut order = 0;
             loop {
@@ -78,7 +86,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         let mut values = [0; N];
         let mut value = 1;
         let mut i = 0;
-        while Self::ACTIVE && i < Self::LEN {
+        while Self::NEED_POWERS && i < Self::LEN {
             values[i] = value;
             value = value * Self::GENERATOR % N;
             i += 1;
@@ -99,10 +107,15 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
 
     // The convolution kernel is independent of the input. Compute its DFT
     // once at compile time; only N-1 coefficients are active.
-    const KERNEL_FFT: [Complex<f64>; N] = {
-        let mut spectrum = [Complex::new(0.0, 0.0); N];
+    const KERNEL_FFT: [Complex<f64>; N] = Self::kernel_fft(Self::LEN, &Self::INNER_ROOTS);
+
+    const fn kernel_fft<const M: usize>(
+        length: usize,
+        roots: &[Complex<f64>],
+    ) -> [Complex<f64>; M] {
+        let mut spectrum = [Complex::new(0.0, 0.0); M];
         let mut k = 0;
-        while Self::ACTIVE && k < Self::LEN {
+        while Self::NEED_POWERS && k < length {
             let mut re = 0.0;
             let mut im = 0.0;
             let mut t = 0;
@@ -110,7 +123,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                 let exponent = Self::POWERS[(Self::LEN - t) % Self::LEN];
                 let outer = Roots::<N>::VALUES[exponent];
                 let wi = if INVERSE { outer.im } else { -outer.im };
-                let inner = Self::INNER_ROOTS[(k * t) % Self::LEN];
+                let inner = roots[(k * t) % length];
                 re += outer.re * inner.re + wi * inner.im;
                 im += wi * inner.re - outer.re * inner.im;
                 t += 1;
@@ -119,19 +132,57 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             k += 1;
         }
         spectrum
-    };
+    }
+
+    #[cfg(feature = "planner-audit-linear-rader")]
+    pub(crate) const fn padded_kernel<const M: usize>() -> [Complex<f64>; M] {
+        Self::normalize(Self::kernel_fft::<M>(M, &Roots::<M>::VALUES), M)
+    }
 
     // Fold normalization into the fixed spectrum before rounding.
-    const NORMALIZED: [Complex<f64>; N] = {
-        let mut k = Self::KERNEL_FFT;
+    const NORMALIZED: [Complex<f64>; N] = Self::normalize(Self::KERNEL_FFT, Self::LEN);
+
+    const fn normalize<const M: usize>(
+        mut spectrum: [Complex<f64>; M],
+        length: usize,
+    ) -> [Complex<f64>; M] {
         let mut i = 0;
-        while i < Self::LEN {
-            k[i].re /= Self::LEN as f64;
-            k[i].im /= Self::LEN as f64;
+        while i < length {
+            spectrum[i].re /= length as f64;
+            spectrum[i].im /= length as f64;
             i += 1;
         }
-        k
-    };
+        spectrum
+    }
+
+    // Zero-pad both operands to obtain a linear convolution, then fold
+    // its last N-2 samples back into the first period of length N-1.
+    #[cfg(feature = "planner-audit-linear-rader")]
+    pub(crate) fn padded<T: FftRoots<M>, const M: usize>(
+        input: &[Complex<T>; N],
+        output: &mut [Complex<T>; N],
+        kernel: &[Complex<T>; M],
+    ) {
+        const { assert!(Self::GENERATOR != 0 && M >= 2 * Self::LEN - 1 && interleaved::supports(M)) }
+        let zero = Complex::new(T::zero(), T::zero());
+        let mut values = [zero; M];
+        let mut spectrum = [zero; M];
+        for (i, x) in values[..Self::LEN].iter_mut().enumerate() {
+            *x = input[Self::POWERS[i]];
+        }
+        interleaved::apply::<T, M, false, false>(&values, &mut spectrum);
+        output[0] = input[0] + spectrum[0];
+        interleaved::multiply_spectrum(&mut spectrum, kernel, core::convert::identity);
+        interleaved::apply::<T, M, true, false>(&spectrum, &mut values);
+        for i in 0..Self::LEN {
+            let tail = if i + 1 < Self::LEN {
+                values[i + Self::LEN]
+            } else {
+                zero
+            };
+            output[Self::POWERS[(Self::LEN - i) % Self::LEN]] = input[0] + (values[i] + tail);
+        }
+    }
 
     pub(crate) fn convolve<T: FftRoots<M> + RaderProduct, const M: usize>(
         input: &[Complex<T>; N],

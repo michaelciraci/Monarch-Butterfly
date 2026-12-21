@@ -30,10 +30,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {check: x86-bluestein-avx, runner: ubuntu-24.04}
-          - {check: x86-bluestein-fma, runner: ubuntu-24.04}
-          - {check: x86-bluestein-sse2, runner: ubuntu-24.04}
-          - {check: arm-bluestein-neon, runner: ubuntu-24.04-arm}
+          - {check: x86-convolution-avx, runner: ubuntu-24.04}
+          - {check: x86-convolution-fma, runner: ubuntu-24.04}
+          - {check: x86-convolution-sse2, runner: ubuntu-24.04}
+          - {check: arm-convolution-neon, runner: ubuntu-24.04-arm}
+          - {check: x86-schedule-sse2, runner: ubuntu-24.04}
+          - {check: x86-schedule-avx, runner: ubuntu-24.04}
+          - {check: x86-schedule-fma, runner: ubuntu-24.04}
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-rader-inner, runner: ubuntu-24.04}
           - {check: x86-sse2-columns, runner: ubuntu-24.04}
@@ -68,7 +71,7 @@ jobs:
             grep -Fx 'target_feature="avx"' target-cfg.txt
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
-          if [[ "$CHECK" == *-bluestein-* || "$CHECK" == x86-diagnose-* ]]; then
+          if [[ "$CHECK" == *-convolution-* || "$CHECK" == x86-schedule-* || "$CHECK" == x86-diagnose-* ]]; then
             study=${CHECK#*-}
             args=("--${study%-*}" "${CHECK##*-}" --accuracy --trials 8)
             if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
@@ -214,14 +217,18 @@ jobs:
           LC_ALL=C lscpu > replay/cpu.txt
           python3 -B crates/benches/replay.py "$RUNNER_TEMP/current" "$RUNNER_TEMP/baseline" \
             --backend ${{ matrix.backend }} --sizes ${{ matrix.sizes }} --output replay | tee replay/report.txt
-          {
-            echo '~~~'
-            head -1 replay/report.txt
-            grep '^${{ matrix.focus }} ' replay/report.txt
-            echo '~~~'
-          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: replay-${{ matrix.backend }}-${{ matrix.focus }}
           path: replay/
           if-no-files-found: error
+      - name: Summarize the replay
+        shell: bash
+        run: |
+          {
+            echo '~~~'
+            awk -v focus=${{ matrix.focus }} 'NR == 1 { print; next }
+              $1 == focus { print; rows++ }
+              END { exit (rows != 4) }' replay/report.txt
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"

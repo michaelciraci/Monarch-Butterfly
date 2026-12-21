@@ -3,10 +3,24 @@
 //! lane zero lets LLVM discard the other lanes of the shared butterflies.
 use super::{butterfly, radix, Complex, FftRoots, Row};
 
+pub(super) const fn unroll_stores(n: usize, lanes: usize) -> bool {
+    crate::planner::sse2_rader_columns(n, lanes)
+        || cfg!(all(
+            target_arch = "x86_64",
+            feature = "planner-audit-columns"
+        ))
+}
+
 // Four columns need four registers per row when each vector holds one
 // complex value. Estimate pressure from the two pass dimensions, keeping
 // short first passes tiled so they can use the packed transpose.
 pub(super) const fn preferred(n: usize, lanes: usize, rader_inner: bool) -> bool {
+    if !rader_inner && cfg!(feature = "planner-audit-four") {
+        return false;
+    }
+    if !rader_inner && cfg!(feature = "planner-audit-single") {
+        return radix(n).is_some();
+    }
     if lanes != 2 {
         return false;
     }
@@ -16,7 +30,7 @@ pub(super) const fn preferred(n: usize, lanes: usize, rader_inner: bool) -> bool
     // avoid spilling four columns while retaining Good-Thomas permutations.
     // Inside Rader the same switch can slow the enclosing convolution.
     if cfg!(target_arch = "x86_64")
-        && (!rader_inner || cfg!(feature = "planner-audit-columns"))
+        && (!rader_inner || unroll_stores(n, lanes))
         && height >= 3
         && !super::use_coprime(height, width, lanes)
     {
@@ -67,7 +81,7 @@ pub(super) fn apply<
     for bin in 0..HEIGHT {
         let bins = butterfly::<_, N, INVERSE, WIDTH, _>(|i| Row([output[i * HEIGHT + bin]; 4]));
         // In Rader, LLVM can copy the full Row array and gather/scatter
-        // lane zero. Expose the fixed offsets in the column experiment.
+        // lane zero. Expose the fixed offsets for these inner transforms.
         if UNROLL_STORES {
             super::unrolled::<_, WIDTH>(|i| {
                 output[i * HEIGHT + bin] = bins[i].0[0];
@@ -83,6 +97,21 @@ pub(super) fn apply<
 #[test]
 fn column_schedule_tracks_vector_width() {
     for rader_inner in [false, true] {
+        if !rader_inner
+            && cfg!(any(
+                feature = "planner-audit-four",
+                feature = "planner-audit-single"
+            ))
+        {
+            for n in 1..=crate::MAX_LEN {
+                assert_eq!(
+                    preferred(n, 2, false),
+                    !cfg!(feature = "planner-audit-four") && radix(n).is_some()
+                );
+                assert_eq!(preferred(n, 4, false), preferred(n, 2, false));
+            }
+            continue;
+        }
         let standalone_schedule = cfg!(target_arch = "x86_64")
             && (!rader_inner || cfg!(feature = "planner-audit-columns"));
         for n in 1..=crate::MAX_LEN {
@@ -90,7 +119,10 @@ fn column_schedule_tracks_vector_width() {
             if preferred(n, 2, rader_inner) {
                 let h = radix(n).unwrap();
                 assert!(
-                    h > 4 || (standalone_schedule && h >= 3 && !super::use_coprime(h, n / h, 2))
+                    h > 4
+                        || ((standalone_schedule || crate::planner::sse2_rader_columns(n, 2))
+                            && h >= 3
+                            && !super::use_coprime(h, n / h, 2))
                 );
             }
         }

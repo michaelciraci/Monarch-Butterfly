@@ -1,4 +1,4 @@
-//! Standalone AVX interleaved schedule with the short input group first.
+//! Standalone interleaved schedule with statically selected butterflies.
 use super::*;
 
 // Static dispatch by array length keeps the butterfly inline even for
@@ -49,13 +49,38 @@ const fn height(n: usize) -> Option<usize> {
     None
 }
 
+// Compare different factorizations in the same fully unrolled schedule.
+// Prefer four live complex lanes per row in the first variant. The second
+// puts the longer butterfly first where the second pass has enough columns.
+const fn selected_height(n: usize) -> Option<usize> {
+    if cfg!(feature = "planner-audit-rows") {
+        match n {
+            36 | 48 | 72 => return Some(4),
+            54 => return Some(3),
+            _ => {}
+        }
+    } else if cfg!(feature = "planner-audit-transpose") {
+        match n {
+            12 => return Some(2),
+            36 | 54 => return Some(9),
+            48 => return Some(8),
+            72 => return Some(12),
+            _ => {}
+        }
+    }
+    height(n)
+}
+
 // Resolve both dimensions in const evaluation. Only the selected pair
 // reaches the runtime kernel, even in a build using just one length.
 pub(super) const fn select<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 ) -> Option<Kernel<T, N>> {
+    if cfg!(feature = "planner-audit-rows") && N == 12 {
+        return Some(super::super::direct::<T, N, INVERSE>);
+    }
     macro_rules! select_height {
         ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
-            match height(N) {
+            match selected_height(N) {
                 $(Some($h) => Some(select_width::<T, N, INVERSE, $h, { ($h as usize).div_ceil(4) }>()),)+
                 _ => None,
             }

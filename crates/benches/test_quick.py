@@ -11,6 +11,31 @@ from analyze_families import planner
 
 
 class FocusedBenchmarks(unittest.TestCase):
+    def test_schedule_and_convolution_builds(self):
+        for mode, backends, sizes, overrides in [
+            ('schedule', ['sse2'], quick.MIXED_SAMPLE, ['short', 'four', 'single']),
+            ('schedule', ['avx', 'fma'], '12,36,48,54,72', ['rows', 'transpose', 'generic']),
+            ('convolution', ['avx', 'fma', 'sse2', 'neon'], '167,173,179',
+             ['linear-rader', 'linear-rader-384', 'padded-fused']),
+        ]:
+            for backend in backends:
+                with self.subTest(mode=mode, backend=backend), TemporaryDirectory() as tmp:
+                    machine = 'arm64' if backend == 'neon' else 'x86_64'
+                    out = Path(tmp) / 'quick.json'
+                    args = ['quick.py', '--' + mode, backend, '--trials', '8', '--output', str(out)]
+                    with patch('sys.argv', args), patch('platform.machine', return_value=machine), \
+                            patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]), \
+                            patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
+                        quick.main()
+                    base = [] if backend == 'neon' else ['simd-audit-' + backend]
+                    expected = [base] + [base + ['planner-audit-' + f] for f in overrides]
+                    self.assertEqual([c.args[-2:] for c in build.call_args_list],
+                                     [(quick.sizes_from_spec(sizes), flags) for flags in expected])
+                    if mode == 'convolution':
+                        variants = json.loads(out.read_text())['variants']
+                        self.assertEqual(quick.extra_pairs(variants),
+                                         [('rader384', 'rader360'), ('rader384', 'fused')])
+
     def test_bluestein_variants_share_backend_and_sizes(self):
         for backend in ('avx', 'fma', 'sse2', 'neon'):
             with self.subTest(backend=backend), TemporaryDirectory() as tmp:
