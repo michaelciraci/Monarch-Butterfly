@@ -11,6 +11,29 @@ from analyze_families import planner
 
 
 class FocusedBenchmarks(unittest.TestCase):
+    def test_bluestein_variants_share_backend_and_sizes(self):
+        for backend in ('avx', 'fma', 'sse2', 'neon'):
+            with self.subTest(backend=backend), TemporaryDirectory() as tmp:
+                machine = 'arm64' if backend == 'neon' else 'x86_64'
+                out = Path(tmp) / 'quick.json'
+                args = ['quick.py', '--bluestein', backend, '--accuracy', '--trials', '8', '--output', str(out)]
+                with patch('sys.argv', args), patch('platform.machine', return_value=machine), \
+                        patch.object(quick.subprocess, 'run') as check, patch.object(quick, 'build') as build, \
+                        patch.object(quick, 'measure', return_value=[]) as run, patch.object(quick, 'report'), \
+                        redirect_stdout(io.StringIO()):
+                    quick.main()
+                base = [] if backend == 'neon' else ['simd-audit-' + backend]
+                expected = [base] + [base + ['planner-audit-' + name]
+                                     for name in ('padded', 'padded-384', 'padded-fused')]
+                self.assertEqual([c.args[-2:] for c in build.call_args_list],
+                                 [([167, 173, 179], flags) for flags in expected])
+                self.assertEqual([c.kwargs['env']['FFT_SIZES'] for c in check.call_args_list], ['167,173,179'] * 4)
+                variants = json.loads(out.read_text())['variants']
+                self.assertEqual(quick.extra_pairs(variants), [('pad384', 'pad360'), ('fused', 'pad384')])
+                names = [c.args[1] for c in run.call_args_list]
+                for i in range(4):
+                    self.assertCountEqual(names[i::4], list(variants) * 2)
+
     def test_diagnostics_pair_rader_variants_and_reference_planners(self):
         for backend in ('avx', 'fma', 'sse2'):
             with self.subTest(backend=backend), TemporaryDirectory() as tmp:

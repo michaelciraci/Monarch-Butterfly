@@ -142,6 +142,15 @@ pub trait FftRoots<const N: usize>: FftScalar {
         false
     }
 
+    #[cfg(feature = "planner-audit-padded")]
+    #[doc(hidden)]
+    fn try_padded<const INVERSE: bool>(
+        _input: &[Complex<Self>; N],
+        _output: &mut [Complex<Self>; N],
+    ) -> bool {
+        false
+    }
+
     // The concrete scalar impls also have roots for the inner length.
     fn try_interleaved_rader<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
@@ -230,6 +239,31 @@ macro_rules! impl_fft_roots {
                     C,
                     { <Self::Simd as SimdBackend<Self>>::LANES },
                 >(input, output);
+                true
+            }
+
+            #[cfg(feature = "planner-audit-padded")]
+            #[inline(always)]
+            fn try_padded<const INVERSE: bool>(
+                input: &[Complex<Self>; N],
+                output: &mut [Complex<Self>; N],
+            ) -> bool {
+                use interleaved::padded;
+                let Some(run) = (const {
+                    type Kernel<S, const P: usize> = fn(&[Complex<S>; P], &mut [Complex<S>; P]);
+                    match padded::length(N) {
+                        Some(360) => {
+                            Some(padded::apply::<Self, N, INVERSE, 360> as Kernel<Self, N>)
+                        }
+                        Some(384) => {
+                            Some(padded::apply::<Self, N, INVERSE, 384> as Kernel<Self, N>)
+                        }
+                        _ => None,
+                    }
+                }) else {
+                    return false;
+                };
+                run(input, output);
                 true
             }
 

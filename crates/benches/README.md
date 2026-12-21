@@ -212,6 +212,34 @@ to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
+### Bluestein experiments
+
+The focused workflow runs one job each for AVX, AVX+FMA, SSE2 and NEON
+alongside the existing studies. Each job builds four binaries before
+timing and balances launch order over eight trials. To run locally,
+choose a compatible backend from `avx`, `fma`, `sse2` and `neon`.
+
+```sh
+RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/quick.py \
+  --bluestein neon --accuracy --trials 8 --output target/blue-neon.json
+```
+
+| Variant | Cargo feature | Computation |
+|---|---|---|
+| default | No planner override | Production direct butterfly or packed Rader (173 f64) |
+| pad360 | `planner-audit-padded` | Historical smooth convolution from ed15023 |
+| pad384 | `planner-audit-padded-384` | Same algorithm with a 384-point inner FFT |
+| fused | `planner-audit-padded-fused` | 384 with pre-rounded coefficients and chirp multiplication during input and output copies |
+
+Only 167, 173 and 179 change, in both directions and precisions.
+The 360 and 384 lengths are internal. The public limit remains 200.
+The two longer feature names enable their prerequisites automatically.
+Other sizes passed through `--sizes` serve as unchanged controls.
+Ratios below one favor the numerator. Use `pad384/pad360` to measure
+the effect of convolution length and `fused/pad384` for the combined
+copy and coefficient changes. Check `/default` and `/ref` separately
+to compare with production and automatic RustFFT.
+
 ### Diagnose x86 losses
 
 Run on a host with AVX, FMA and SSE4.1. The focused workflow runs these

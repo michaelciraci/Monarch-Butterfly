@@ -18,6 +18,11 @@ PRIME_TAIL = '17,37,41,43,61,74,82,97,107,122,123,146,149,167,173,178,179,183,19
 RADER_INNER = '96,97,108,109,138,139,180,181,190,191,192,193'
 SSE2_COLUMNS = '60,61,70,71,72,73,78,79,88,89,96,97,112,113'
 
+# Keep the same public transforms in every build. Only the internal
+# convolution exceeds the public size limit.
+BLUESTEIN = '167,173,179'
+BLUESTEIN_VARIANTS = {'pad360': 'padded', 'pad384': 'padded-384', 'fused': 'padded-fused'}
+
 # Pair the outer primes with standalone inner lengths. Unrelated controls
 # include previously unstable composites and direct prime butterflies.
 RADER_DIAG = '17,36,88,89,96,97,102,103,108,109,112,113,143,145,162,163,167,179,192,193'
@@ -67,6 +72,8 @@ def f32_study(study, backend, machine):
 
 
 def extra_pairs(variants):
+    if 'pad384' in variants:
+        return [('pad384', 'pad360'), ('fused', 'pad384')]
     if 'both' in variants:
         return [('both', 'dc' if 'dc' in variants else 'single'), ('both', 'outlined')]
     if 'one' in variants:
@@ -115,6 +122,8 @@ def report(rows, variants, trials):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--bluestein', choices=('avx', 'fma', 'sse2', 'neon'),
+                      help='compare production with 360, 384 and fused 384 convolutions')
     mode.add_argument('--diagnose', choices=('avx', 'fma', 'sse2'),
                       help='compare Rader DC and outlining, or RustFFT auto and SSE for SSE2')
     mode.add_argument('--sse2-columns', action='store_true', help='compare SSE2 Rader inner column schedules with and without outlining')
@@ -130,6 +139,9 @@ def main():
     args = parser.parse_args()
     machine = platform.machine()
     sample = RADER_INNER if args.rader_inner else SAMPLE
+    experiments = {}
+    if args.bluestein:
+        sample, experiments = BLUESTEIN, BLUESTEIN_VARIANTS
     if args.diagnose:
         if machine != 'x86_64':
             parser.error('--diagnose requires x86-64')
@@ -152,7 +164,7 @@ def main():
         if machine != 'x86_64':
             parser.error('--sse2-columns requires x86-64')
         features = SSE2_VARIANTS
-    backend = args.prime_tail or args.backend
+    backend = args.bluestein or args.prime_tail or args.backend
     if backend:
         if backend in ('sse2', 'avx', 'fma'):
             if machine != 'x86_64':
@@ -160,9 +172,8 @@ def main():
             features['default'] = ['simd-audit-' + backend]
         elif backend == 'neon' and machine not in ('aarch64', 'arm64'):
             parser.error('neon requires AArch64')
-    if args.f32_study:
-        for name, feature in experiments.items():
-            features[name] = [*features['default'], 'planner-audit-' + feature]
+    for name, feature in experiments.items():
+        features[name] = [*features['default'], 'planner-audit-' + feature]
     if args.prime_tail:
         features['overlap'] = [*features['default'], 'planner-audit-prime-tail']
     if args.rader_inner and machine == 'x86_64':

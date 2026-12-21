@@ -45,6 +45,12 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         .try_into()
         .expect("output length must match FFT size");
 
+    #[cfg(feature = "planner-audit-padded")]
+    if const { interleaved::padded::length(N).is_some() } && T::try_padded::<INVERSE>(input, output)
+    {
+        return;
+    }
+
     #[cfg(feature = "plan-lab")]
     if let Some(run) = const { interleaved::lab_kernel::<T, N, INVERSE>() } {
         return run(input, output);

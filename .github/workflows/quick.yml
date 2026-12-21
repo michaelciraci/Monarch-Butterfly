@@ -30,6 +30,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {check: x86-bluestein-avx, runner: ubuntu-24.04}
+          - {check: x86-bluestein-fma, runner: ubuntu-24.04}
+          - {check: x86-bluestein-sse2, runner: ubuntu-24.04}
+          - {check: arm-bluestein-neon, runner: ubuntu-24.04-arm}
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-rader-inner, runner: ubuntu-24.04}
           - {check: x86-sse2-columns, runner: ubuntu-24.04}
@@ -64,8 +68,9 @@ jobs:
             grep -Fx 'target_feature="avx"' target-cfg.txt
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
-          if [[ "$CHECK" == x86-diagnose-* ]]; then
-            args=(--diagnose "${CHECK##*-}" --accuracy --trials 8)
+          if [[ "$CHECK" == *-bluestein-* || "$CHECK" == x86-diagnose-* ]]; then
+            study=${CHECK#*-}
+            args=("--${study%-*}" "${CHECK##*-}" --accuracy --trials 8)
             if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
             python3 -B crates/benches/quick.py "${args[@]}" --output quick.json | tee results.txt
           elif [[ "$CHECK" == x86-f32-* ]]; then
