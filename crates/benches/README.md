@@ -205,9 +205,10 @@ per trial. On x86-64 it also builds with `planner-audit-outline` to test
 separate calls. Launch order alternates each trial on x86-64.
 The median paired `outlined/default` ratio measures
 the change, with values below one favoring separate calls.
-At length 193, AVX and AVX+FMA already use separate calls for both
-precisions. On those backends, `outlined/default` at 193 measures
-build and timing variation. Use the parent sweep to evaluate promotion.
+AVX and AVX+FMA already use separate calls at 89 and 113 for f32,
+163 for f64, and 193 for both precisions. In these cases
+`outlined/default` measures build and timing variation. Use the paired
+production sweep to evaluate each promotion.
 Compare CPU models before interpreting differences across runs.
 
 On x86-64, use `simd-audit-sse2`, `simd-audit-avx` or `simd-audit-fma`
@@ -270,6 +271,30 @@ alternating reference order between trials. The JSON keeps them under
 `references.auto` and `references.sse`. This measures the effect of
 switching RustFFT planners, which can change algorithms as well as
 vector width. The production scorecard continues to use auto.
+
+### Replay the 124 and 169 regressions
+
+On pushes, two jobs rerun the 9000b25 vs e7b688b comparison from
+sweep 50849336378. Each uses the original batch and eight alternating
+trials on one runner. Check the CPU model against EPYC 9V45 for AVX
+124 f64 inverse and Xeon 8573C for AVX+FMA 169 f64 in both directions.
+The regular sweep compares the new revision to its parent separately.
+
+To reproduce on x86-64 with both revisions checked out, set `CURRENT`
+to the 9000b25 directory and `BASELINE` to the e7b688b directory.
+
+```sh
+export RUSTFLAGS="-C target-cpu=native" CARGO_BUILD_JOBS=1
+python3 -B crates/benches/replay.py "$CURRENT" "$BASELINE" \
+  --backend avx_backend --sizes 121-140 --output target/replay-124
+python3 -B crates/benches/replay.py "$CURRENT" "$BASELINE" \
+  --backend avx_fma --sizes 151-170 --output target/replay-169
+```
+
+The `replay-*` artifacts include the timed binaries, CPU details, raw
+trials and a report. Compare current/previous with RustFFT drift and the
+count of trials over 5% slower. Inspect the binaries with `objdump -Cd`
+to check the code and alignment in the timed batch.
 
 ### Rader spectrum checks
 

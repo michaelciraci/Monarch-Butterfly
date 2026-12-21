@@ -262,15 +262,24 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         }
     }
 
-    // N is the inner length. At prime 193, both precisions benefited
-    // from separate calls on AVX and AVX+FMA across Intel and AMD.
+    // N is one less than the outer prime. AVX and AVX+FMA use eight
+    // lanes for f32 and four for f64. Only 193 improved in both precisions
+    // consistently enough to select both.
     const fn outline_rader_inner<T: FftScalar>() -> bool {
-        cfg!(any(
+        if cfg!(any(
             target_arch = "aarch64",
             feature = "planner-audit-outline"
-        )) || (cfg!(target_arch = "x86_64")
-            && N == 192
-            && T::Simd::LANES * core::mem::size_of::<T>() == 32)
+        )) {
+            return true;
+        }
+        if !cfg!(target_arch = "x86_64") {
+            return false;
+        }
+        match (T::Simd::LANES, core::mem::size_of::<T>()) {
+            (8, 4) => matches!(N, 88 | 112 | 192),
+            (4, 8) => matches!(N, 162 | 192),
+            _ => false,
+        }
     }
 
     #[inline(always)]
@@ -356,6 +365,21 @@ fn rader_outline_scope() {
         target_feature = "avx",
         not(feature = "simd-audit-sse2")
     ));
+    assert_eq!(
+        FftPlan::<88, false>::outline_rader_inner::<f32>(),
+        all || avx
+    );
+    assert_eq!(FftPlan::<88, true>::outline_rader_inner::<f64>(), all);
+    assert_eq!(
+        FftPlan::<112, true>::outline_rader_inner::<f32>(),
+        all || avx
+    );
+    assert_eq!(FftPlan::<112, false>::outline_rader_inner::<f64>(), all);
+    assert_eq!(FftPlan::<162, false>::outline_rader_inner::<f32>(), all);
+    assert_eq!(
+        FftPlan::<162, true>::outline_rader_inner::<f64>(),
+        all || avx
+    );
     assert_eq!(
         FftPlan::<192, false>::outline_rader_inner::<f32>(),
         all || avx

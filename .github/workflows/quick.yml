@@ -182,3 +182,46 @@ jobs:
           name: family-${{ matrix.study }}-${{ matrix.host }}-${{ matrix.replica }}
           path: measurements/
           if-no-files-found: error
+
+  replay:
+    if: github.event_name == 'push'
+    name: Replay ${{ matrix.backend }} at ${{ matrix.focus }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {backend: avx_backend, sizes: '121-140', focus: 124}
+          - {backend: avx_fma, sizes: '151-170', focus: 169}
+    env:
+      RUSTFLAGS: '-C target-cpu=native'
+      CARGO_BUILD_JOBS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Replay the original 193 promotion against its parent
+        shell: bash
+        run: |
+          set -eo pipefail
+          rustup update stable --no-self-update
+          rustup default stable
+          revision=9000b25d98a245c6c2dc160005321bca2385bf8d
+          git worktree add --detach "$RUNNER_TEMP/current" "$revision"
+          git worktree add --detach "$RUNNER_TEMP/baseline" "$revision^"
+          mkdir replay
+          LC_ALL=C lscpu > replay/cpu.txt
+          python3 -B crates/benches/replay.py "$RUNNER_TEMP/current" "$RUNNER_TEMP/baseline" \
+            --backend ${{ matrix.backend }} --sizes ${{ matrix.sizes }} --output replay | tee replay/report.txt
+          {
+            echo '~~~'
+            head -1 replay/report.txt
+            grep '^${{ matrix.focus }} ' replay/report.txt
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-${{ matrix.backend }}-${{ matrix.focus }}
+          path: replay/
+          if-no-files-found: error
