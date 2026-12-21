@@ -25,12 +25,12 @@ BLUESTEIN_VARIANTS = {'pad360': 'padded', 'pad384': 'padded-384', 'fused': 'padd
 
 # Persistent mixed-radix losses and specialized AVX butterfly candidates.
 MIXED_SAMPLE = '24,27,36,48,54,55,63,72,77,80,81,84,88,96,99,108,112,120,144,192'
-AVX_SAMPLE = '12,36,48,54,72'
+AVX_SAMPLE = '12,24,36,48,54,72,80,84,88,96,108,112,120,144,192'
 CONVOLUTIONS = {'rader360': 'linear-rader', 'rader384': 'linear-rader-384', 'fused': 'padded-fused'}
 
 # Pair the outer primes with standalone inner lengths. Unrelated controls
 # include previously unstable composites and direct prime butterflies.
-RADER_DIAG = '17,36,88,89,96,97,102,103,108,109,112,113,143,145,162,163,167,179,192,193'
+RADER_DIAG = '88,89,96,97,102,103,108,109,112,113,138,139,143,145,162,163,167,179,192,193'
 SSE_DIAG = '9,12,17,18,36,48,54,58,62,72,87,89,107,143,163,167,173,179,192,193'
 
 
@@ -153,8 +153,8 @@ def main():
     experiments = {}
     if args.schedule:
         sample = MIXED_SAMPLE if args.schedule == 'sse2' else AVX_SAMPLE
-        names = ('short', 'four', 'single') if args.schedule == 'sse2' else ('rows', 'transpose', 'generic')
-        experiments = {name: name for name in names}
+        alternative = 'short' if args.schedule == 'sse2' else 'rows'
+        experiments = {'legacy': 'legacy-schedule', alternative: alternative, 'transpose': 'transpose'}
     if args.convolution:
         sample, experiments = BLUESTEIN, CONVOLUTIONS
     if args.bluestein:

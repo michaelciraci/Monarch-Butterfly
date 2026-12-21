@@ -9,6 +9,41 @@ use crate::kernels::{
 };
 use crate::{interleaved, Complex, FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_LEN};
 
+// Standalone schedules only. On SSE2, the unrolled passes improved both
+// directions in every paired f32 trial at these lengths. Keep f64 tiled.
+#[cfg(any(target_arch = "x86_64", feature = "planner-audit-short", test))]
+pub(crate) const fn sse2_short(n: usize, lanes: usize) -> bool {
+    lanes == 4
+        && matches!(
+            n,
+            24 | 27 | 36 | 48 | 54 | 55 | 63 | 77 | 80 | 81 | 84 | 88 | 96 | 99 | 112 | 120 | 192
+        )
+}
+
+// The AVX and AVX+FMA schedules agree on the first butterfly length.
+#[cfg(any(target_arch = "x86_64", feature = "planner-audit-short", test))]
+pub(crate) const fn avx_height(n: usize, lanes: usize) -> Option<usize> {
+    match (lanes, n) {
+        (8, 36 | 48 | 72) | (4, 48) => Some(4),
+        (4, 12) => Some(2),
+        (4, 72) => Some(12),
+        _ => None,
+    }
+}
+
+#[test]
+fn standalone_schedule_scope() {
+    for n in 1..=MAX_LEN {
+        assert!(!sse2_short(n, 2));
+        assert_eq!(avx_height(n, 8).is_some(), matches!(n, 36 | 48 | 72));
+        assert_eq!(avx_height(n, 4).is_some(), matches!(n, 12 | 48 | 72));
+    }
+    assert_eq!((1..=MAX_LEN).filter(|&n| sse2_short(n, 4)).count(), 17);
+    assert!(!sse2_short(72, 4));
+    assert_eq!(avx_height(72, 8), Some(4));
+    assert_eq!(avx_height(72, 4), Some(12));
+}
+
 // SSE2 f64. Pair single columns and unrolled stores with outlined
 // inner FFTs. At 112 the enclosing 113-point transform favors four columns.
 pub(crate) const fn sse2_rader_columns(inner: usize, lanes: usize) -> bool {

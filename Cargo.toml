@@ -23,6 +23,7 @@ planner-audit-outline = []
 planner-audit-rader-dc = []
 # Standalone scheduling experiments.
 planner-audit-short = []
+planner-audit-legacy-schedule = []
 planner-audit-four = []
 planner-audit-single = []
 planner-audit-rows = ["planner-audit-short"]

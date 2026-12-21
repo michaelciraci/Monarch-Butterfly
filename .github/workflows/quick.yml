@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   benchmark:
-    name: ${{ matrix.check }}
+    name: ${{ matrix.check }}${{ matrix.replica }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -37,6 +37,12 @@ jobs:
           - {check: x86-schedule-sse2, runner: ubuntu-24.04}
           - {check: x86-schedule-avx, runner: ubuntu-24.04}
           - {check: x86-schedule-fma, runner: ubuntu-24.04}
+          # Separate runners may expose CPU-dependent schedule and convolution wins.
+          - {check: x86-schedule-sse2, runner: ubuntu-24.04, replica: '-2'}
+          - {check: x86-schedule-avx, runner: ubuntu-24.04, replica: '-2'}
+          - {check: x86-schedule-fma, runner: ubuntu-24.04, replica: '-2'}
+          - {check: x86-convolution-sse2, runner: ubuntu-24.04, replica: '-2'}
+          - {check: x86-convolution-avx, runner: ubuntu-24.04, replica: '-2'}
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-rader-inner, runner: ubuntu-24.04}
           - {check: x86-sse2-columns, runner: ubuntu-24.04}
@@ -123,7 +129,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: quick-${{ matrix.check }}
+          name: quick-${{ matrix.check }}${{ matrix.replica }}
           path: |
             quick*.json
             results.txt
@@ -188,15 +194,13 @@ jobs:
 
   replay:
     if: github.event_name == 'push'
-    name: Replay ${{ matrix.backend }} at ${{ matrix.focus }}
+    name: Replay AVX 139 (runner ${{ matrix.replica }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {backend: avx_backend, sizes: '121-140', focus: 124}
-          - {backend: avx_fma, sizes: '151-170', focus: 169}
+        replica: [1, 2]
     env:
       RUSTFLAGS: '-C target-cpu=native'
       CARGO_BUILD_JOBS: '1'
@@ -204,22 +208,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Replay the original 193 promotion against its parent
+      - name: Replay the AVX 139 regression against its parent
         shell: bash
         run: |
           set -eo pipefail
           rustup update stable --no-self-update
           rustup default stable
-          revision=9000b25d98a245c6c2dc160005321bca2385bf8d
+          revision=e936eafa0e9da86cf5744086331c8ddee8234c45
           git worktree add --detach "$RUNNER_TEMP/current" "$revision"
           git worktree add --detach "$RUNNER_TEMP/baseline" "$revision^"
           mkdir replay
           LC_ALL=C lscpu > replay/cpu.txt
           python3 -B crates/benches/replay.py "$RUNNER_TEMP/current" "$RUNNER_TEMP/baseline" \
-            --backend ${{ matrix.backend }} --sizes ${{ matrix.sizes }} --output replay | tee replay/report.txt
+            --backend avx_backend --sizes 121-140 --output replay | tee replay/report.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: replay-${{ matrix.backend }}-${{ matrix.focus }}
+          name: replay-avx_backend-139-${{ matrix.replica }}
           path: replay/
           if-no-files-found: error
       - name: Summarize the replay
@@ -227,7 +231,7 @@ jobs:
         run: |
           {
             echo '~~~'
-            awk -v focus=${{ matrix.focus }} 'NR == 1 { print; next }
+            awk -v focus=139 'NR == 1 { print; next }
               $1 == focus { print; rows++ }
               END { exit (rows != 4) }' replay/report.txt
             echo '~~~'

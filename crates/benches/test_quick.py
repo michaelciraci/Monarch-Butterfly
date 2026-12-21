@@ -13,8 +13,9 @@ from analyze_families import planner
 class FocusedBenchmarks(unittest.TestCase):
     def test_schedule_and_convolution_builds(self):
         for mode, backends, sizes, overrides in [
-            ('schedule', ['sse2'], quick.MIXED_SAMPLE, ['short', 'four', 'single']),
-            ('schedule', ['avx', 'fma'], '12,36,48,54,72', ['rows', 'transpose', 'generic']),
+            ('schedule', ['sse2'], quick.MIXED_SAMPLE, ['legacy-schedule', 'short', 'transpose']),
+            ('schedule', ['avx', 'fma'], '12,24,36,48,54,72,80,84,88,96,108,112,120,144,192',
+             ['legacy-schedule', 'rows', 'transpose']),
             ('convolution', ['avx', 'fma', 'sse2', 'neon'], '167,173,179',
              ['linear-rader', 'linear-rader-384', 'padded-fused']),
         ]:
@@ -79,7 +80,7 @@ class FocusedBenchmarks(unittest.TestCase):
                     self.assertEqual(list(doc['references']), ['auto', 'sse'])
                     self.assertEqual([c.args[-1] for c in run.call_args_list], ['auto', 'sse', 'sse', 'auto'] * 2)
                 else:
-                    self.assertTrue({88, 89, 143, 162, 163, 192, 193}.issubset(sizes))
+                    self.assertTrue({88, 89, 138, 139, 143, 162, 163, 192, 193}.issubset(sizes))
                     self.assertEqual(list(doc['references']), ['auto'])
                     dc, outline = 'planner-audit-rader-dc', 'planner-audit-outline'
                     self.assertEqual([c.args[-1] for c in build.call_args_list],

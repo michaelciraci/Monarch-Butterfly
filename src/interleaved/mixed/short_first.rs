@@ -49,13 +49,21 @@ const fn height(n: usize) -> Option<usize> {
     None
 }
 
+const AVX: bool = cfg!(all(
+    target_arch = "x86_64",
+    target_feature = "avx",
+    not(feature = "simd-audit-sse2")
+));
+
 // Compare different factorizations in the same fully unrolled schedule.
 // Prefer four live complex lanes per row in the first variant. The second
 // puts the longer butterfly first where the second pass has enough columns.
-const fn selected_height(n: usize) -> Option<usize> {
+const fn selected_height(n: usize, lanes: usize) -> Option<usize> {
     if cfg!(feature = "planner-audit-rows") {
         match n {
-            36 | 48 | 72 => return Some(4),
+            24 | 36 | 48 | 72 | 80 | 84 | 96 => return Some(4),
+            88 | 112 | 120 | 144 | 192 => return Some(8),
+            108 => return Some(6),
             54 => return Some(3),
             _ => {}
         }
@@ -64,8 +72,23 @@ const fn selected_height(n: usize) -> Option<usize> {
             12 => return Some(2),
             36 | 54 => return Some(9),
             48 => return Some(8),
-            72 => return Some(12),
+            72 | 96 | 108 => return Some(12),
+            24 => return Some(6),
+            80 | 120 => return Some(10),
+            84 => return Some(12),
+            88 => return Some(11),
+            112 => return Some(14),
+            144 | 192 => return Some(16),
             _ => {}
+        }
+    } else if AVX
+        && !cfg!(any(
+            feature = "planner-audit-legacy-schedule",
+            feature = "planner-audit-short"
+        ))
+    {
+        if let Some(h) = crate::planner::avx_height(n, lanes) {
+            return Some(h);
         }
     }
     height(n)
@@ -75,12 +98,26 @@ const fn selected_height(n: usize) -> Option<usize> {
 // reaches the runtime kernel, even in a build using just one length.
 pub(super) const fn select<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 ) -> Option<Kernel<T, N>> {
+    if cfg!(any(
+        feature = "planner-audit-generic",
+        feature = "planner-audit-four",
+        feature = "planner-audit-single"
+    )) {
+        return None;
+    }
+    if !AVX
+        && !cfg!(feature = "planner-audit-short")
+        && (cfg!(feature = "planner-audit-legacy-schedule")
+            || !crate::planner::sse2_short(N, T::Simd::LANES))
+    {
+        return None;
+    }
     if cfg!(feature = "planner-audit-rows") && N == 12 {
         return Some(super::super::direct::<T, N, INVERSE>);
     }
     macro_rules! select_height {
         ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
-            match selected_height(N) {
+            match selected_height(N, T::Simd::LANES) {
                 $(Some($h) => Some(select_width::<T, N, INVERSE, $h, { ($h as usize).div_ceil(4) }>()),)+
                 _ => None,
             }
@@ -114,6 +151,12 @@ where
 fn covers_every_mixed_shape() {
     let mut count = 0;
     for n in 1..=crate::MAX_LEN {
+        for lanes in [2, 4, 8] {
+            if let Some(h) = selected_height(n, lanes) {
+                assert!(n.is_multiple_of(h) && n / h >= 4);
+                assert!(has_butterfly(h) && has_butterfly(n / h));
+            }
+        }
         let chosen = height(n);
         assert_eq!(chosen.is_some(), super::supports(n), "{n}");
         if let Some(h) = chosen {

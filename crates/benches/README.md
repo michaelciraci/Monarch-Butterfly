@@ -229,31 +229,50 @@ for backend in sse2 avx fma; do
 done
 ```
 
-On SSE2 the sample contains 20 lengths that lost in both directions and
-precisions in four sweeps through c75c160. Compare production with
-`short` (the unrolled AVX schedule using SSE2), `four` (four interleaved
-columns) and `single` (one column per butterfly). The column variants keep
-production factors and bypass native tiles. The short-first schedule
-can also change the factors. These overrides leave Rader inner FFTs alone.
+Each schedule job runs twice. Check the CPU models in both artifacts
+because GitHub may assign the same model twice. Compare production with
+`legacy` (`planner-audit-legacy-schedule`), which restores the e936eaf
+standalone schedule on that backend. A legacy/default ratio above one
+favors the promotion. Check RustFFT drift and both directions separately.
+Rader inner transforms keep their own planner in every build.
 
-On AVX and AVX+FMA, compare the following factorizations in the unrolled
-schedule. The first number is the first butterfly length. The fourth
-binary, `generic`, bypasses the unrolled schedule and uses the normal
-tile and column planner. Each override uses the `planner-audit-` feature
-prefix followed by its variant name.
+The SSE2 sample covers 20 persistent losses through c75c160. Production
+uses the unrolled short-first schedule for f32 at 24, 27, 36, 48, 54,
+55, 63, 77, 80, 81, 84, 88, 96, 99, 112, 120 and 192. The other
+three lengths (72, 108, 144) and f64 retain the previous schedule.
+The `short` binary forces short-first throughout the sample. The
+`transpose` binary tries the alternative factors below and otherwise
+uses short-first.
 
-| Length | Default | rows | transpose |
-|---|---|---|---|
-| 12 | 3 × 4 | Direct radix 12 | 2 × 6 |
-| 36 | 6 × 6 | 4 × 9 | 9 × 4 |
-| 48 | 6 × 8 | 4 × 12 | 8 × 6 |
-| 54 | 6 × 9 | 3 × 18 | 9 × 6 |
-| 72 | 8 × 9 | 4 × 18 | 12 × 6 |
+AVX and AVX+FMA compare production, legacy, `rows` and `transpose`.
+Production uses 4 × 9, 4 × 12 and 4 × 18 for f32 at 36, 48 and 72.
+For f64 it uses 2 × 6, 4 × 12 and 12 × 6 at 12, 48 and 72.
+Other lengths retain the closest supported pair with the smaller
+butterfly first. The table gives the first butterfly length in each
+experimental build. Divide the transform length by it for the second.
+
+| Length | rows | transpose |
+|---|---|---|
+| 12 | Direct radix 12 | 2 |
+| 24 | 4 | 6 |
+| 36 | 4 | 9 |
+| 48 | 4 | 8 |
+| 54 | 3 | 9 |
+| 72 | 4 | 12 |
+| 80 | 4 | 10 |
+| 84 | 4 | 12 |
+| 88 | 8 | 11 |
+| 96 | 4 | 12 |
+| 108 | 6 | 12 |
+| 112 | 8 | 14 |
+| 120 | 8 | 10 |
+| 144 | 8 | 16 |
+| 192 | 8 | 16 |
 
 ### Large prime convolutions
 
 The focused jobs compare production, zero-padded Rader at 360 and 384,
-and fused Bluestein at 384. Run on a compatible backend from `avx`,
+and fused Bluestein at 384. SSE2 and AVX each run on two runners. Run on a compatible backend from `avx`,
 `fma`, `sse2` and `neon`.
 
 ```sh
@@ -323,23 +342,21 @@ alternating reference order between trials. The JSON keeps them under
 switching RustFFT planners, which can change algorithms as well as
 vector width. The production scorecard continues to use auto.
 
-### Replay the 124 and 169 regressions
+### Replay the AVX 139 regression
 
-On pushes, two jobs rerun the 9000b25 vs e7b688b comparison from
-sweep 50849336378. Each uses the original batch and eight alternating
-trials on one runner. Check the CPU model against EPYC 9V45 for AVX
-124 f64 inverse and Xeon 8573C for AVX+FMA 169 f64 in both directions.
-The regular sweep compares the new revision to its parent separately.
+On pushes, two runners independently compare e936eaf to c75c160 in
+the original 121–140 batch with eight alternating trials. In sweep
+50877348956 on EPYC 9V45, AVX 139 f32 slowed 38% forward and 115%
+inverse. Check CPU models and compare standalone 138 as a control.
+The AVX and FMA diagnostics also include 138 and 139 for the outline
+and DC experiments. The regular sweep measures the new revision separately.
 
-To reproduce on x86-64 with both revisions checked out, set `CURRENT`
-to the 9000b25 directory and `BASELINE` to the e7b688b directory.
+To reproduce with `CURRENT` pointing to e936eaf and `BASELINE` to c75c160:
 
 ```sh
 export RUSTFLAGS="-C target-cpu=native" CARGO_BUILD_JOBS=1
 python3 -B crates/benches/replay.py "$CURRENT" "$BASELINE" \
-  --backend avx_backend --sizes 121-140 --output target/replay-124
-python3 -B crates/benches/replay.py "$CURRENT" "$BASELINE" \
-  --backend avx_fma --sizes 151-170 --output target/replay-169
+  --backend avx_backend --sizes 121-140 --output target/replay-139
 ```
 
 The `replay-*` artifacts include the timed binaries, CPU details, raw
@@ -426,8 +443,9 @@ experimental wins out of the production scorecard.
 Standalone AVX and AVX+FMA mixed transforms use the
 [short-first kernel](../../src/interleaved/mixed/short_first.rs) when a
 supported factor pair exists with at least four columns. The planner
-chooses the closest pair and runs the smaller butterfly first. Rader
-inner transforms retain their previous planner. SSE2 and ARM are unchanged.
+uses the [measured standalone schedules](#standalone-mixed-radix-schedules)
+above, including the SSE2 f32 subset. Rader inner transforms and ARM
+retain their previous plans.
 
 The [117-length experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50536227559)
 compared this schedule with the previous planner. To reproduce the paired
