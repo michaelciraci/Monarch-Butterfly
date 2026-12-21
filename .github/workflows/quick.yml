@@ -35,8 +35,8 @@ jobs:
           - {check: x86-sse2-columns, runner: ubuntu-24.04}
           - {check: x86-f32-tails-avx, runner: ubuntu-24.04}
           - {check: x86-f32-tails-fma, runner: ubuntu-24.04}
-          - {check: x86-f32-acc-avx, runner: ubuntu-24.04}
-          - {check: x86-f32-acc-fma, runner: ubuntu-24.04}
+          - {check: x86-f32-rader-large-avx, runner: ubuntu-24.04}
+          - {check: x86-f32-rader-large-fma, runner: ubuntu-24.04}
           - {check: x86-f32-rader-avx, runner: ubuntu-24.04}
           - {check: x86-f32-rader-fma, runner: ubuntu-24.04}
           - {check: x86-prime-tail-sse2, runner: ubuntu-24.04}

@@ -9,15 +9,26 @@ use crate::kernels::{
 };
 use crate::{interleaved, Complex, FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_LEN};
 
+// Pre-round the normalized Rader spectrum for the measured AVX f32 plans.
+pub(crate) const fn precompute_rader_f32(n: usize, lanes: usize) -> bool {
+    cfg!(feature = "planner-audit-rader-f32")
+        || (cfg!(target_arch = "x86_64")
+            && lanes == 8
+            && matches!(n, 61 | 73 | 89 | 97 | 103 | 109 | 113))
+}
+
+// Four-lane tails won in both directions on all four AVX and AVX+FMA
+// runners for these standalone primes and their 2p and 3p stages.
+pub(crate) const fn narrow_prime_tail(n: usize, lanes: usize) -> bool {
+    cfg!(target_arch = "x86_64") && lanes == 8 && matches!(n, 37 | 41 | 74 | 82 | 123)
+}
+
 // Both directions improved by >5% in every trial on EPYC AVX and Xeon
 // AVX+FMA. Match the outer length, including the measured 2p and 3p cases.
 pub(crate) const fn overlap_prime_tail(n: usize, lanes: usize) -> bool {
     cfg!(target_arch = "x86_64")
         && lanes == 8
-        && matches!(
-            n,
-            41 | 43 | 74 | 82 | 107 | 122 | 123 | 146 | 149 | 167 | 173 | 178 | 183
-        )
+        && matches!(n, 43 | 107 | 122 | 146 | 149 | 167 | 173 | 178 | 183)
 }
 
 #[inline(always)]
@@ -312,12 +323,36 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 }
 
 #[test]
-fn prime_overlap_scope() {
+fn precomputed_rader_scope() {
+    for n in 1..=MAX_LEN {
+        for lanes in [1, 4, 8] {
+            let measured = cfg!(target_arch = "x86_64")
+                && lanes == 8
+                && [61, 73, 89, 97, 103, 109, 113].contains(&n);
+            assert_eq!(
+                precompute_rader_f32(n, lanes),
+                measured || cfg!(feature = "planner-audit-rader-f32")
+            );
+            if measured {
+                assert!(prefer_interleaved_rader::<f32>(n, lanes));
+            }
+        }
+    }
+}
+
+#[test]
+fn prime_tail_scope() {
     for n in 1..=MAX_LEN {
         assert!(!overlap_prime_tail(n, 4));
         assert!(!overlap_prime_tail(n, 2));
     }
-    for n in [41, 82, 123, 167, 173] {
+    for n in [37, 41, 74, 82, 123] {
+        assert_eq!(narrow_prime_tail(n, 8), cfg!(target_arch = "x86_64"));
+        assert!(!narrow_prime_tail(n, 4));
+        assert!(!overlap_prime_tail(n, 8));
+    }
+    for n in [43, 107, 122, 146, 149, 167, 173, 178, 183] {
+        assert!(!narrow_prime_tail(n, 8));
         assert_eq!(overlap_prime_tail(n, 8), cfg!(target_arch = "x86_64"));
     }
     for n in [17, 37, 61, 97, 179, 194] {

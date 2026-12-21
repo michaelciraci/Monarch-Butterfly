@@ -12,6 +12,11 @@ pub(crate) struct Rader<const N: usize, const INVERSE: bool>;
 pub(crate) trait RaderProduct: FftScalar {
     #[inline(always)]
     fn product<const N: usize, const INVERSE: bool>(bins: &mut [Complex<Self>]) {
+        Self::convert_product::<N, INVERSE>(bins);
+    }
+
+    #[inline(always)]
+    fn convert_product<const N: usize, const INVERSE: bool>(bins: &mut [Complex<Self>]) {
         interleaved::multiply_spectrum(
             bins,
             &Rader::<N, INVERSE>::NORMALIZED[..N - 1],
@@ -22,9 +27,12 @@ pub(crate) trait RaderProduct: FftScalar {
 
 impl RaderProduct for f64 {}
 impl RaderProduct for f32 {
-    #[cfg(feature = "planner-audit-rader-f32")]
     #[inline(always)]
     fn product<const N: usize, const INVERSE: bool>(bins: &mut [Complex<Self>]) {
+        if !const { crate::planner::precompute_rader_f32(N, Self::Simd::LANES) } {
+            Self::convert_product::<N, INVERSE>(bins);
+            return;
+        }
         // Round only after both the DFT and normalization in double precision.
         let kernel = const {
             let mut table = [Complex::new(0.0f32, 0.0); N];

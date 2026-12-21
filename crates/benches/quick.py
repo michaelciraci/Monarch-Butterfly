@@ -22,7 +22,9 @@ SSE2_COLUMNS = '60,61,70,71,72,73,78,79,88,89,96,97,112,113'
 F32_STUDIES = {
     'tails': (PRIME_TAIL, {'scalar': 'scalar-tail', 'overlap': 'prime-tail', 'narrow': 'narrow-tail'}),
     'acc': ('41,53,59,67,83,107,149,167,173,179', {'one': 'acc1', 'two': 'acc2', 'four': 'acc4'}),
-    'rader': ('60,61,72,73,88,89,96,97,102,103,108,109,112,113', {'typed': 'rader-f32'}),
+    # Remaining f32 Rader candidates paired with their inner FFT controls.
+    'rader': ('70,71,78,79,100,101,126,127,130,131,136,137,138,139,150,151', {'typed': 'rader-f32'}),
+    'rader-large': ('156,157,162,163,180,181,190,191,192,193,196,197,198,199', {'typed': 'rader-f32'}),
 }
 
 SSE2_VARIANTS = {

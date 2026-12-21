@@ -40,13 +40,20 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
 
     #[inline(always)]
     fn narrow_tail(half: usize, lanes: usize) -> bool {
-        cfg!(all(
-            feature = "planner-audit-narrow-tail",
-            target_arch = "x86_64",
-            target_feature = "avx",
-            not(feature = "simd-audit-sse2"),
-            not(feature = "planner-audit-blocked")
-        )) && core::mem::size_of::<T>() == 4
+        let forced_wide_or_scalar = cfg!(any(
+            feature = "planner-audit-prime-tail",
+            feature = "planner-audit-scalar-tail"
+        ));
+        let selected = cfg!(feature = "planner-audit-narrow-tail")
+            || (!forced_wide_or_scalar && crate::planner::narrow_prime_tail(N, lanes));
+        selected
+            && cfg!(all(
+                target_arch = "x86_64",
+                target_feature = "avx",
+                not(feature = "simd-audit-sse2"),
+                not(feature = "planner-audit-blocked")
+            ))
+            && core::mem::size_of::<T>() == 4
             && lanes == 8
             && matches!(half % lanes, 1..=4)
     }
@@ -301,7 +308,6 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             k += lanes;
         }
         #[cfg(all(
-            feature = "planner-audit-narrow-tail",
             target_arch = "x86_64",
             target_feature = "avx",
             not(feature = "simd-audit-sse2")
