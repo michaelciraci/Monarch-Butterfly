@@ -11,6 +11,35 @@ from analyze_families import planner
 
 
 class FocusedBenchmarks(unittest.TestCase):
+    def test_diagnostics_pair_rader_variants_and_reference_planners(self):
+        for backend in ('avx', 'fma', 'sse2'):
+            with self.subTest(backend=backend), TemporaryDirectory() as tmp:
+                out = Path(tmp) / 'quick.json'
+                args = ['quick.py', '--diagnose', backend, '--output', str(out)]
+                with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                        patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]) as run, \
+                        patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
+                    quick.main()
+                doc = json.loads(out.read_text())
+                variants = doc['variants']
+                sizes = variants['default']['sizes']
+                self.assertLessEqual(len(sizes), 20)
+                base = ['simd-audit-' + backend]
+                self.assertEqual(variants['default']['features'], base)
+                if backend == 'sse2':
+                    self.assertEqual(build.call_count, 1)
+                    self.assertEqual(list(doc['references']), ['auto', 'sse'])
+                    self.assertEqual([c.args[-1] for c in run.call_args_list], ['auto', 'sse', 'sse', 'auto'] * 2)
+                else:
+                    self.assertTrue({88, 89, 143, 162, 163, 192, 193}.issubset(sizes))
+                    self.assertEqual(list(doc['references']), ['auto'])
+                    dc, outline = 'planner-audit-rader-dc', 'planner-audit-outline'
+                    self.assertEqual([c.args[-1] for c in build.call_args_list],
+                                     [base, base + [dc], base + [outline], base + [dc, outline]])
+                    self.assertEqual(quick.extra_pairs(variants), [('both', 'dc'), ('both', 'outlined')])
+                    for i in range(4):
+                        self.assertCountEqual([c.args[1] for c in run.call_args_list[i::4]], list(variants))
+
     def test_rader_studies_cover_new_avx_primes_with_controls(self):
         original = {61, 73, 89, 97, 103, 109, 113}
         candidates = []
@@ -60,7 +89,7 @@ class FocusedBenchmarks(unittest.TestCase):
                     self.assertCountEqual(order[i::len(expected)], list(dict.fromkeys(order)) * (8 // len(expected)))
 
     def test_prime_tail_keeps_backend_and_alternates(self):
-        def measure(binary, name, trial):
+        def measure(binary, name, trial, reference):
             for precision in ('f32', 'f64'):
                 for direction in ('forward', 'inverse'):
                     yield dict(implementation=name, size=167, precision=precision, direction=direction,
@@ -86,7 +115,7 @@ class FocusedBenchmarks(unittest.TestCase):
     def test_rader_inner_pairs_by_trial_and_alternates_order(self):
         launches = []
 
-        def measure(binary, name, trial):
+        def measure(binary, name, trial, reference):
             launches.append((trial, name))
             for precision in ('f32', 'f64'):
                 for direction in ('forward', 'inverse'):
@@ -118,7 +147,7 @@ class FocusedBenchmarks(unittest.TestCase):
         times = {'default': [100] * 4, 'single': [100, 200, 400, 800],
                  'outlined': [50] * 4, 'both': [100, 100, 200, 800]}
 
-        def measure(binary, name, trial):
+        def measure(binary, name, trial, reference):
             for n in (112, 113):
                 for precision in ('f32', 'f64'):
                     for direction in ('forward', 'inverse'):

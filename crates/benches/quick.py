@@ -18,8 +18,24 @@ PRIME_TAIL = '17,37,41,43,61,74,82,97,107,122,123,146,149,167,173,178,179,183,19
 RADER_INNER = '96,97,108,109,138,139,180,181,190,191,192,193'
 SSE2_COLUMNS = '60,61,70,71,72,73,78,79,88,89,96,97,112,113'
 
+# Pair the outer primes with standalone inner lengths. Unrelated controls
+# include previously unstable composites and direct prime butterflies.
+RADER_DIAG = '17,36,88,89,96,97,102,103,108,109,112,113,143,145,162,163,167,179,192,193'
+SSE_DIAG = '9,12,17,18,36,48,54,58,62,72,87,89,107,143,163,167,173,179,192,193'
+
+
+def diagnostic_variants(backend):
+    base = ['simd-audit-' + backend]
+    if backend == 'sse2':
+        return {'default': base}
+    return {'default': base, 'dc': base + ['planner-audit-rader-dc'],
+            'outlined': base + ['planner-audit-outline'],
+            'both': base + ['planner-audit-rader-dc', 'planner-audit-outline']}
+
+
 # Compare each experiment to current production on the same backend.
 F32_STUDIES = {
+    'dc': ('88,89,96,97,102,103,108,109,112,113,162,163,192,193', {'dc': 'rader-dc'}),
     'tails': (PRIME_TAIL, {'scalar': 'scalar-tail', 'overlap': 'prime-tail', 'narrow': 'narrow-tail'}),
     'acc': ('41,53,59,67,83,107,149,167,173,179', {'one': 'acc1', 'two': 'acc2', 'four': 'acc4'}),
     # Newly promoted primes and their inner FFTs. Include the unrelated
@@ -52,7 +68,7 @@ def f32_study(study, backend, machine):
 
 def extra_pairs(variants):
     if 'both' in variants:
-        return [('both', 'single'), ('both', 'outlined')]
+        return [('both', 'dc' if 'dc' in variants else 'single'), ('both', 'outlined')]
     if 'one' in variants:
         return [('two', 'one'), ('four', 'one')]
     if 'narrow' in variants:
@@ -99,6 +115,8 @@ def report(rows, variants, trials):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--diagnose', choices=('avx', 'fma', 'sse2'),
+                      help='compare Rader DC and outlining, or RustFFT auto and SSE for SSE2')
     mode.add_argument('--sse2-columns', action='store_true', help='compare SSE2 Rader inner column schedules with and without outlining')
     mode.add_argument('--prime-tail', nargs='?', const='native', choices=('native', 'sse2', 'avx', 'fma', 'neon'),
                       help='compare overlapping f32 prime tails on the same backend (default native)')
@@ -112,6 +130,10 @@ def main():
     args = parser.parse_args()
     machine = platform.machine()
     sample = RADER_INNER if args.rader_inner else SAMPLE
+    if args.diagnose:
+        if machine != 'x86_64':
+            parser.error('--diagnose requires x86-64')
+        sample = SSE_DIAG if args.diagnose == 'sse2' else RADER_DIAG
     if args.sse2_columns:
         sample = SSE2_COLUMNS
     if args.prime_tail:
@@ -125,7 +147,7 @@ def main():
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
-    features = {'default': []}
+    features = diagnostic_variants(args.diagnose) if args.diagnose else {'default': []}
     if args.sse2_columns:
         if machine != 'x86_64':
             parser.error('--sse2-columns requires x86-64')
@@ -155,7 +177,8 @@ def main():
                     cmd.extend(['--features', ','.join(flags)])
                 subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, FFT_SIZES=','.join(map(str, sizes))), check=True)
             build(HARNESS, ROOT / 'target/quick', Path(tmp) / name, sizes, flags)
-        rows = []
+        references = ['auto', 'sse'] if args.diagnose == 'sse2' else ['auto']
+        rows = {ref: [] for ref in references}
         for trial in range(args.trials):
             order = list(variants)
             if len(order) == 4:
@@ -163,11 +186,14 @@ def main():
                 order = [order[(trial + offset) % 4] for offset in (0, 1, 3, 2)]
             elif trial % 2:
                 order.reverse()
-            for name in order:
-                rows.extend(measure(Path(tmp) / name, name, trial))
-        print(f'{machine}  Monarch vs RustFFT auto')
-        report(rows, variants, args.trials)
-        result['references']['auto'] = rows
+            for ref in (references[::-1] if trial % 2 else references):
+                for name in order:
+                    binary = Path(tmp) / name
+                    rows[ref].extend(measure(binary, name, trial, ref))
+        for ref, samples in rows.items():
+            print(f'{machine}  Monarch vs RustFFT {ref}')
+            report(samples, variants, args.trials)
+            result['references'][ref] = samples
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + '\n')
 

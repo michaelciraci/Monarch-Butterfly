@@ -43,8 +43,8 @@ def build(harness, target, output, sizes, features):
     shutil.copy2(target / 'release/fft', output)
 
 
-def measure(binary, name, trial):
-    text = command([str(binary)], env=dict(os.environ, FFT_TRIAL=str(trial), FFT_REFERENCE="auto"))
+def measure(binary, name, trial, reference="auto"):
+    text = command([str(binary)], env=dict(os.environ, FFT_TRIAL=str(trial), FFT_REFERENCE=reference))
     for n, precision, direction, monarch, rustfft in csv.reader(text.splitlines()):
         yield dict(size=int(n), precision=precision, direction=direction, trial=trial + 1,
                    implementation=name, monarch_ns=float(monarch), rustfft_ns=float(rustfft))

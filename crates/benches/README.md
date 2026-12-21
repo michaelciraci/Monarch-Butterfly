@@ -212,6 +212,34 @@ to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
+### Diagnose x86 losses
+
+Run on a host with AVX, FMA and SSE4.1. The focused workflow runs these
+three checks separately. Each binary checks its output before timing.
+
+```sh
+for backend in avx fma sse2; do
+  RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/quick.py \
+    --diagnose "$backend" --accuracy --trials 8 --output "target/diagnose-$backend.json"
+done
+```
+
+AVX and FMA compare production, adding the first input to the inverse DC
+bin once (dc), separating the inner FFT functions (outlined), and both.
+Below one for both/outlined favors DC folding with separate functions.
+Below one for both/dc favors separate functions with DC folding.
+Check each direction and precision. Standalone inner lengths can use
+different plans from the same lengths inside Rader. They measure drift
+and cannot be subtracted from prime timings to isolate overhead.
+For an ARM DC-only check use `--f32-study dc --backend neon`. The harness
+reports both precisions.
+
+SSE2 runs one Monarch binary against RustFFT auto and RustFFT SSE4.1,
+alternating reference order between trials. The JSON keeps them under
+`references.auto` and `references.sse`. This measures the effect of
+switching RustFFT planners, which can change algorithms as well as
+vector width. The production scorecard continues to use auto.
+
 ### Rader spectrum checks
 
 AVX and AVX+FMA precompute the normalized f32 spectrum. The two focused

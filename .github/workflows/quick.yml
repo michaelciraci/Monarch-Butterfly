@@ -35,10 +35,9 @@ jobs:
           - {check: x86-sse2-columns, runner: ubuntu-24.04}
           - {check: x86-f32-tails-avx, runner: ubuntu-24.04}
           - {check: x86-f32-tails-fma, runner: ubuntu-24.04}
-          - {check: x86-f32-rader-large-avx, runner: ubuntu-24.04}
-          - {check: x86-f32-rader-large-fma, runner: ubuntu-24.04}
-          - {check: x86-f32-rader-avx, runner: ubuntu-24.04}
-          - {check: x86-f32-rader-fma, runner: ubuntu-24.04}
+          - {check: x86-diagnose-avx, runner: ubuntu-24.04}
+          - {check: x86-diagnose-fma, runner: ubuntu-24.04}
+          - {check: x86-diagnose-sse2, runner: ubuntu-24.04}
           - {check: x86-prime-tail-sse2, runner: ubuntu-24.04}
           - {check: arm-prime-tail-neon, runner: ubuntu-24.04-arm}
           - {check: arm-rader-inner, runner: ubuntu-24.04-arm}
@@ -65,7 +64,11 @@ jobs:
             grep -Fx 'target_feature="avx"' target-cfg.txt
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
-          if [[ "$CHECK" == x86-f32-* ]]; then
+          if [[ "$CHECK" == x86-diagnose-* ]]; then
+            args=(--diagnose "${CHECK##*-}" --accuracy --trials 8)
+            if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
+            python3 -B crates/benches/quick.py "${args[@]}" --output quick.json | tee results.txt
+          elif [[ "$CHECK" == x86-f32-* ]]; then
             study=${CHECK#x86-f32-}
             args=(--f32-study "${study%-*}" --backend "${CHECK##*-}" --accuracy --trials 8)
             if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
