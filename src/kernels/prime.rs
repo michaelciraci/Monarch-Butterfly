@@ -110,6 +110,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
     #[inline(always)]
     fn vector<B: SimdBackend<T>, const C: usize>(
         _: core::marker::PhantomData<B>,
+        [roots_re, roots_im]: [&[T; MAX_ODD_HALF * MAX_ODD_HALF]; 2],
         pairs: [&[T; MAX_ODD_HALF]; 4],
         x0: [T; 2],
         k: usize,
@@ -133,8 +134,8 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
                 // use aligned full-width chunks, never overlapping tails.
                 let (wr, wi) = unsafe {
                     (
-                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset)),
-                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset)),
+                        B::load(roots_re.as_ptr().add(offset)),
+                        B::load(roots_im.as_ptr().add(offset)),
                     )
                 };
                 for j in 0..4 {
@@ -182,7 +183,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
 
     // All reads finish before the DC write, so standalone and in-place
     // stages can share the same frequency batches and tail schedule.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn combine<B: SimdBackend<T>>(
         input: Option<&CooleyBuffer<T, N>>,
         output: &mut CooleyBuffer<T, N>,
@@ -224,6 +225,11 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         let output_re = output.re.as_mut_ptr().cast::<T>();
         let output_im = output.im.as_mut_ptr().cast::<T>();
 
+        // Borrow each table once. In debug builds every separate use of
+        // these generic constants can put another 80 KB array on the stack.
+        let roots_re = &Self::TWIDDLE_RE;
+        let roots_im = &Self::TWIDDLE_IM;
+        let roots = [roots_re, roots_im];
         let mut k = 0;
         while Self::CHAINS == 0 && radix >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
             let mut er0 = B::splat(x0_re);
@@ -241,10 +247,10 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
                 let (wr0, wi0, wr1, wi1) = unsafe {
                     let offset = Self::offset(pair, k);
                     (
-                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset)),
-                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset)),
-                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset + lanes)),
-                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset + lanes)),
+                        B::load(roots_re.as_ptr().add(offset)),
+                        B::load(roots_im.as_ptr().add(offset)),
+                        B::load(roots_re.as_ptr().add(offset + lanes)),
+                        B::load(roots_im.as_ptr().add(offset + lanes)),
                     )
                 };
                 let sr = B::splat(pair_sums_re[pair]);
@@ -288,9 +294,9 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             let x0 = [x0_re, x0_im];
             let dest = (&mut *output, output_start);
             match Self::CHAINS {
-                4 => Self::vector::<B, 4>(core::marker::PhantomData, pairs, x0, k, dest),
-                2 => Self::vector::<B, 2>(core::marker::PhantomData, pairs, x0, k, dest),
-                _ => Self::vector::<B, 1>(core::marker::PhantomData, pairs, x0, k, dest),
+                4 => Self::vector::<B, 4>(core::marker::PhantomData, roots, pairs, x0, k, dest),
+                2 => Self::vector::<B, 2>(core::marker::PhantomData, roots, pairs, x0, k, dest),
+                _ => Self::vector::<B, 1>(core::marker::PhantomData, roots, pairs, x0, k, dest),
             }
             k += lanes;
         }
@@ -303,6 +309,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         if Self::narrow_tail(half, lanes) {
             Self::vector::<_, 1>(
                 B::narrow(),
+                roots,
                 [&pair_sums_re, &pair_sums_im, &pair_diffs_re, &pair_diffs_im],
                 [x0_re, x0_im],
                 half - 4,
@@ -319,10 +326,10 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             let mut pair = 0;
             while pair < half {
                 let twiddle = Self::offset(pair, k);
-                even_re = pair_sums_re[pair].mul_add(Self::TWIDDLE_RE[twiddle], even_re);
-                even_im = pair_sums_im[pair].mul_add(Self::TWIDDLE_RE[twiddle], even_im);
-                odd_re = pair_diffs_re[pair].mul_add(Self::TWIDDLE_IM[twiddle], odd_re);
-                odd_im = pair_diffs_im[pair].mul_add(Self::TWIDDLE_IM[twiddle], odd_im);
+                even_re = pair_sums_re[pair].mul_add(roots_re[twiddle], even_re);
+                even_im = pair_sums_im[pair].mul_add(roots_re[twiddle], even_im);
+                odd_re = pair_diffs_re[pair].mul_add(roots_im[twiddle], odd_re);
+                odd_im = pair_diffs_im[pair].mul_add(roots_im[twiddle], odd_im);
                 pair += 1;
             }
             let (odd_out_re, odd_out_im) = if INVERSE {
