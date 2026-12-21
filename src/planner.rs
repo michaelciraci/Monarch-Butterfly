@@ -262,20 +262,36 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         }
     }
 
-    // On AArch64, keeping the two FFTs out of the convolution improves
-    // throughput without changing how standalone transforms are inlined.
-    #[cfg_attr(
-        any(target_arch = "aarch64", feature = "planner-audit-outline"),
-        inline(never)
-    )]
-    #[cfg_attr(
-        not(any(target_arch = "aarch64", feature = "planner-audit-outline")),
-        inline(always)
-    )]
+    // N is the inner length. At prime 193, both precisions benefited
+    // from separate calls on AVX and AVX+FMA across Intel and AMD.
+    const fn outline_rader_inner<T: FftScalar>() -> bool {
+        cfg!(any(
+            target_arch = "aarch64",
+            feature = "planner-audit-outline"
+        )) || (cfg!(target_arch = "x86_64")
+            && N == 192
+            && T::Simd::LANES * core::mem::size_of::<T>() == 32)
+    }
+
+    #[inline(always)]
     pub(crate) fn apply_rader_inner<T: FftRoots<N>>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
     ) {
+        if const { Self::outline_rader_inner::<T>() } {
+            Self::outlined_rader_inner(input, output)
+        } else {
+            Self::run_rader_inner(input, output)
+        }
+    }
+
+    #[inline(never)]
+    fn outlined_rader_inner<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+        Self::run_rader_inner(input, output)
+    }
+
+    #[inline(always)]
+    fn run_rader_inner<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         match const { rader_inner(N) } {
             Some(RaderInner::Interleaved) => {
                 interleaved::apply::<T, N, INVERSE, true>(input, output)
@@ -327,6 +343,29 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         }
         .write_complex(output)
     }
+}
+
+#[test]
+fn rader_outline_scope() {
+    let all = cfg!(any(
+        target_arch = "aarch64",
+        feature = "planner-audit-outline"
+    ));
+    let avx = cfg!(all(
+        target_arch = "x86_64",
+        target_feature = "avx",
+        not(feature = "simd-audit-sse2")
+    ));
+    assert_eq!(
+        FftPlan::<192, false>::outline_rader_inner::<f32>(),
+        all || avx
+    );
+    assert_eq!(
+        FftPlan::<192, true>::outline_rader_inner::<f64>(),
+        all || avx
+    );
+    assert_eq!(FftPlan::<190, false>::outline_rader_inner::<f32>(), all);
+    assert_eq!(FftPlan::<190, true>::outline_rader_inner::<f64>(), all);
 }
 
 #[test]

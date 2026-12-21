@@ -205,6 +205,9 @@ per trial. On x86-64 it also builds with `planner-audit-outline` to test
 separate calls. Launch order alternates each trial on x86-64.
 The median paired `outlined/default` ratio measures
 the change, with values below one favoring separate calls.
+At length 193, AVX and AVX+FMA already use separate calls for both
+precisions. On those backends, `outlined/default` at 193 measures
+build and timing variation. Use the parent sweep to evaluate promotion.
 Compare CPU models before interpreting differences across runs.
 
 On x86-64, use `simd-audit-sse2`, `simd-audit-avx` or `simd-audit-fma`
