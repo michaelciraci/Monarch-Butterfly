@@ -11,6 +11,94 @@ RustFFT uses automatic planning and `process_immutable_with_scratch`.
 Planning, allocation and output checks are outside the timer. A ratio of
 0.80 means Monarch took 20% less time. Local timings are a quick check.
 
+## Measuring whole plans
+
+The full sweep keeps the five automatic-reference scores. Each x86 shard
+also runs the current forced SSE2 binary with RustFFT's SSE4.1 planner.
+The extra launch alternates before and after the paired block. Both
+backends use 128-bit vectors, but native compiler flags still apply.
+This diagnostic does not simulate an SSE2-only processor. Use
+`scorecard.py --sse` with the same revision and shard directory and
+different output paths. The workflow saves `sse.csv` and `sse-cases.csv`
+alongside the primary results. Older shards lack this reference.
+
+The focused workflow uploads **plan-headroom**. Reproduce it from the
+quick artifacts of one run with
+
+```sh
+python3 -B crates/benches/headroom.py target/quick-RUN --csv target/headroom.csv
+```
+
+Each row compares candidates from a single job, length, direction and
+precision. The best observed plan minimizes median paired Monarch time
+relative to production. The last column counts cases where any variant
+beats its own RustFFT reference. These two choices can differ when the
+reference drifts. Check the CSV for reference drift and individual
+slowdowns. Replicas count as separate measurements.
+
+The offline selector groups observations by study, backend, inferred
+production family, precision and direction. It estimates relative cost
+from the geometric mean of per-length median ratios. It retains production
+unless at least two other lengths predict a saving above 3%. This margin
+is an experimental parameter. No measurements from the test length enter
+the estimate. With multiple CPU models the second evaluation excludes
+both the test length and all measurements from the test CPU model.
+For direct prime transforms the additional scaled model fits the ratio
+after dividing by `M log2(M) / N²`, where M is the padded FFT length.
+It restores this factor for the unseen length. Rader cases retain their
+own family estimates. This measures selection among the available binaries. Historical
+size-specific overrides inside those binaries can still affect results.
+
+### Family experiments
+
+From the repository root on AArch64, run
+
+```sh
+export CARGO_BUILD_JOBS=1 RUSTFLAGS='-C target-cpu=native'
+python3 -B crates/benches/quick.py --tiles neon --accuracy --trials 8 --output target/tiles.json
+python3 -B crates/benches/quick.py --strip neon --accuracy --trials 6 --output target/strip.json
+```
+
+On x86-64 substitute `sse2`, `avx` or `fma` for `neon` on a suitable
+host. These are benchmark features. Normal builds keep existing plans.
+
+* **Tiles** covers all 19 primes from 97 through 192. The natural-order
+  Bluestein control and both grouped variants use identical chirps,
+  precision and the smallest of 256, 320 and 384 that fits the linear
+  convolution. Grouped execution keeps four adjacent frequencies together
+  through the product and first inverse pass. It reuses the input work
+  array. The reversed variant swaps the two factors. At 256 both factors
+  are 16. Compare both with production, which can already use Rader.
+  Without a custom sample, CI then runs `--future-tiles` on all primes
+  from 201 through 240 with 448 and 480 as additional padding choices.
+  The headroom report keeps the entire larger range out of training.
+  Pass the same backend to both commands when reproducing this locally.
+* **Strip** compares production, a forced native SIMD schedule and the
+  experimental compile-time cost selector. A first pass as tall as the
+  SIMD lane count supplies one vector per component to the second pass.
+  Other shapes fall back to production. The cost estimate charges vector
+  butterfly work, register overflow and intermediate traffic. It is a
+  proxy for the existing schedule and does not model every instruction.
+  Compare the cost binary separately from offline held-out predictions.
+
+### Scaling check
+
+The opt-in `planner-audit-extended` build exercises lengths 201–256.
+The default API and five-backend scorecard still cover 1–200. On pushes,
+the focused workflow runs these lengths separately on native x86 and
+Linux ARM. Reproduce locally with
+
+```sh
+for sizes in 201-220 221-240 241-256; do
+  python3 -B crates/benches/quick.py --extended --sizes "$sizes" --accuracy \
+    --trials 4 --output "target/scale-$sizes.json"
+done
+```
+
+This range tests existing dispatch beyond the original tuning sample.
+Keep its scores separate because the larger build changes static table
+bounds. Extending further requires revisiting the stage and prime limits.
+
 ## FFT plan lab
 
 Use [plan_lab.py](plan_lab.py) to compare alternative implementations on

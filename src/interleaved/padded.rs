@@ -4,6 +4,22 @@ use super::Row;
 use crate::{interleaved, Complex, FftRoots, Roots};
 
 pub(crate) const fn length(n: usize) -> Option<usize> {
+    // Compare the same smooth padding in both layouts. Leave primes
+    // outside the capacity of these tiles on their production paths.
+    if cfg!(feature = "planner-audit-natural") && !cfg!(feature = "planner-audit-linear-rader") {
+        if n < 97 || !crate::factors::is_prime(n) {
+            return None;
+        }
+        let lengths = [256, 320, 384, 448, 480];
+        let mut i = 0;
+        while i < lengths.len() {
+            if lengths[i] >= 2 * n - 1 {
+                return Some(lengths[i]);
+            }
+            i += 1;
+        }
+        return None;
+    }
     match n {
         167 | 173 | 179 if cfg!(feature = "planner-audit-padded-384") => Some(384),
         167 | 173 | 179 => Some(360),
@@ -119,7 +135,7 @@ pub(crate) fn apply<
     }
     let zero = Complex::new(T::zero(), T::zero());
     let mut values = [zero; M];
-    let mut spectrum = [zero; M];
+
     let chirp = &Bluestein::<N, INVERSE, M>::CHIRP;
     if cfg!(feature = "planner-audit-padded-fused") {
         chirp_copy(input, &mut values[..N], &T::CHIRP);
@@ -127,6 +143,30 @@ pub(crate) fn apply<
         values[..N].copy_from_slice(input);
         interleaved::multiply_spectrum(&mut values[..N], chirp, T::from_f64);
     }
+    #[cfg(feature = "planner-audit-tiled")]
+    if !cfg!(feature = "planner-audit-linear-rader") {
+        // Const selection prevents code generation for unused shapes.
+        let run = const {
+            type Product<S, const L: usize> = fn(&mut [Complex<S>; L], &[Complex<S>; L]);
+            let product: Product<T, M> = match (M, cfg!(feature = "planner-audit-reversed")) {
+                (256, _) => tiled::<T, M, 16, 16>,
+                (320, false) => tiled::<T, M, 16, 20>,
+                (320, true) => tiled::<T, M, 20, 16>,
+                (384, false) => tiled::<T, M, 16, 24>,
+                (384, true) => tiled::<T, M, 24, 16>,
+                (448, false) => tiled::<T, M, 16, 28>,
+                (448, true) => tiled::<T, M, 28, 16>,
+                (480, false) => tiled::<T, M, 20, 24>,
+                (480, true) => tiled::<T, M, 24, 20>,
+                _ => unreachable!(),
+            };
+            product
+        };
+        run(&mut values, &T::KERNEL);
+        chirp_copy(&values[..N], output, &T::CHIRP);
+        return;
+    }
+    let mut spectrum = [zero; M];
     interleaved::apply::<T, M, false, false>(&values, &mut spectrum);
     if cfg!(feature = "planner-audit-padded-fused") {
         interleaved::multiply_spectrum(&mut spectrum, &T::KERNEL, core::convert::identity);
@@ -146,9 +186,60 @@ pub(crate) fn apply<
     }
 }
 
+// The first pass maps input r*W+c to (k,c). Each group of four k
+// values then owns a complete W-point FFT, product and inverse FFT.
+// Bin k+H*j has contiguous coefficients even though the spectrum never
+// leaves the group. Reverse the first pass to return to r*W+c.
+#[cfg(feature = "planner-audit-tiled")]
+#[inline(never)]
+fn tiled<T: FftRoots<M>, const M: usize, const H: usize, const W: usize>(
+    values: &mut [Complex<T>; M],
+    kernel: &[Complex<T>; M],
+) {
+    use super::mixed::butterfly;
+    use core::array::from_fn;
+    const { assert!(H * W == M && H.is_multiple_of(4) && W.is_multiple_of(4)) }
+    for c in (0..W).step_by(4) {
+        let bins = butterfly::<_, M, false, H, _>(|r| Row(from_fn(|i| values[r * W + c + i])));
+        for (k, row) in bins.into_iter().enumerate() {
+            values[k * W + c..][..4].copy_from_slice(&row.twiddle::<M, false>(k, c).0);
+        }
+    }
+    for k in (0..H).step_by(4) {
+        let bins = butterfly::<_, M, false, W, _>(|c| Row(from_fn(|i| values[(k + i) * W + c])));
+        let rows = butterfly::<_, M, true, W, _>(|j| {
+            bins[j].mul_roots(from_fn(|i| kernel[j * H + k + i]))
+        });
+        for (c, row) in rows.into_iter().enumerate() {
+            for (i, x) in row.0.into_iter().enumerate() {
+                values[(k + i) * W + c] = x;
+            }
+        }
+    }
+    for c in (0..W).step_by(4) {
+        let rows = butterfly::<_, M, true, H, _>(|k| {
+            Row(from_fn(|i| values[k * W + c + i])).twiddle::<M, true>(k, c)
+        });
+        for (r, row) in rows.into_iter().enumerate() {
+            values[r * W + c..][..4].copy_from_slice(&row.0);
+        }
+    }
+}
+
 #[test]
 fn padding_scope() {
     for n in 1..=crate::MAX_LEN {
+        if cfg!(feature = "planner-audit-natural") && !cfg!(feature = "planner-audit-linear-rader")
+        {
+            assert_eq!(
+                length(n).is_some(),
+                (97..=240).contains(&n) && crate::factors::is_prime(n)
+            );
+            if let Some(m) = length(n) {
+                assert!(m >= 2 * n && m - 64 < 2 * n && interleaved::supports(m));
+            }
+            continue;
+        }
         let expected = if cfg!(feature = "planner-audit-padded-384") {
             384
         } else {

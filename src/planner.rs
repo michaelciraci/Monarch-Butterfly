@@ -79,7 +79,7 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     output: &mut [Complex<T>],
 ) {
     const {
-        assert!(N >= 1 && N <= MAX_LEN, "FFT size must be between 1 and 200");
+        assert!(N >= 1 && N <= MAX_LEN, "FFT size outside supported range");
     }
     let input: &[_; N] = input.try_into().expect("input length must match FFT size");
     let output: &mut [_; N] = output
@@ -163,17 +163,17 @@ const fn rader_inner(m: usize) -> Option<RaderInner> {
     None
 }
 
-// There are 40 primes in 17..=200. Reserve a slot for each so extending
-// the butterfly catalog never requires adding a dispatch case.
+// Reserve one slot for each prime in 17..=256 so extending the
+// butterfly catalog does not require adding a dispatch case.
 pub(crate) struct RaderPlans {
     pub(crate) slot: [usize; MAX_LEN + 1],
-    pub(crate) inner: [usize; 40],
+    pub(crate) inner: [usize; 48],
 }
 
 pub(crate) const RADER_PLANS: RaderPlans = {
     let mut plans = RaderPlans {
         slot: [usize::MAX; MAX_LEN + 1],
-        inner: [0; 40],
+        inner: [0; 48],
     };
     let mut count = 0;
     let mut n = 17;

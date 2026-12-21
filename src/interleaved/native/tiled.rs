@@ -278,6 +278,70 @@ fn passes<
     }
 }
 
+// For H == W one transposed tile already holds complete second-pass
+// inputs. Keep the pairs of vectors together up to the final join.
+#[cfg(feature = "planner-audit-strip")]
+#[inline(always)]
+pub(crate) fn strip<
+    T: FftRoots<N>,
+    B: Tile<T, W>,
+    const N: usize,
+    const INVERSE: bool,
+    const C: usize,
+    const W: usize,
+>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    const {
+        assert!(B::LANES == W && N == C * W && C >= W);
+    }
+    // Lay out complete rows of twiddles at compile time so a partial
+    // final tile can use the same contiguous load as an interior tile.
+    let roots = &const {
+        let mut table = [T::VALUES[0]; N];
+        let mut i = 0;
+        while i < N {
+            table[i] = T::VALUES[(i / C) * (i % C)];
+            i += 1;
+        }
+        table
+    };
+    let zero = B::splat(T::zero());
+    let mut columns = [Pack::<T, B> { re: zero, im: zero }; C];
+    first_tiles::<W, C, W>(|c, live| {
+        let bins = butterfly::<Pack<T, B>, N, INVERSE, W, _>(|r| {
+            let (re, im) = B::split(input[r * C + c..].first_chunk().unwrap());
+            Pack { re, im }
+        });
+        let tile: [_; W] = super::super::mixed::unrolled(|k| {
+            let x = bins[k];
+            if k == 0 {
+                return x;
+            }
+            let (a, b) = B::split(roots[k * C + c..].first_chunk().unwrap());
+            let neg_b = B::sub(B::splat(-T::zero()), b);
+            let (minus_sin, sin) = if INVERSE { (neg_b, b) } else { (b, neg_b) };
+            Pack::<T, B> {
+                re: B::mul_add(x.re, a, B::mul(x.im, minus_sin)),
+                im: B::mul_add(x.im, a, B::mul(x.re, sin)),
+            }
+        });
+        let re = B::transpose(tile.map(|x| x.re));
+        let im = B::transpose(tile.map(|x| x.im));
+        for j in live {
+            columns[c + j] = Pack {
+                re: re[j],
+                im: im[j],
+            };
+        }
+    });
+    let bins = butterfly::<Pack<T, B>, N, INVERSE, C, _>(|i| columns[i]);
+    for (row, x) in output.as_chunks_mut::<W>().0.iter_mut().zip(bins) {
+        B::join(x.re, x.im, row);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

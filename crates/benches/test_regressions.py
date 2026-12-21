@@ -45,7 +45,7 @@ class RegressionReport(unittest.TestCase):
                         patch.object(sweep, 'run_group') as run, \
                         patch.multiple(sweep, prepare=lambda src, dst: src,
                                        comparison_metadata=lambda *a: {}, command=lambda *a, **kw: '',
-                                       focused_comparison=lambda *a: []), redirect_stdout(io.StringIO()):
+                                       focused_comparison=lambda *a: [], reusable_trials=lambda *a: {}), redirect_stdout(io.StringIO()):
                     sweep.main()
                 batches = [call.args[2] for call in run.call_args_list]
                 self.assertEqual(list(map(len, batches)), lengths)
@@ -58,8 +58,9 @@ class RegressionReport(unittest.TestCase):
             def build(harness, target, output, sizes, features):
                 builds[output.name] = harness, features
 
-            def measure(binary, name, trial):
-                order.append((trial, binary.name))
+            def measure(binary, name, trial, reference='auto'):
+                if reference == 'auto':
+                    order.append((trial, binary.name))
                 for n in [21, 27]:
                     for p in ('f32', 'f64'):
                         for d in ('forward', 'inverse'):
@@ -77,6 +78,7 @@ class RegressionReport(unittest.TestCase):
                     redirect_stdout(io.StringIO()):
                 sweep.main()
             doc = json.loads((path / 'results.json').read_text())
+            self.assertEqual(len(doc['rustfft_sse']), 16)
             self.assertEqual(len(builds), 6)
             for name in ('candidate', 'avx_backend', 'avx_fma'):
                 control = 'previous_' + name

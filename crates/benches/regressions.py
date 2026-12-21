@@ -19,12 +19,12 @@ def command(args, **kwargs):
     return subprocess.check_output(args, text=True, **kwargs).strip()
 
 
-def sizes_from_spec(spec):
+def sizes_from_spec(spec, *, limit=200):
     sizes = set()
     for item in spec.split(','):
         first, _, last = item.partition('-')
         low, high = int(first), int(last or first)
-        if not 1 <= low <= high <= 200 or item.endswith('-'):
+        if not 1 <= low <= high <= limit or item.endswith('-'):
             raise ValueError(f'invalid length or range: {item}')
         sizes.update(range(low, high + 1))
     return sorted(sizes)

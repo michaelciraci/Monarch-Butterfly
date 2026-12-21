@@ -25,11 +25,23 @@ jobs:
   benchmark:
     name: ${{ matrix.check }}${{ matrix.replica }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ (contains(matrix.check, '-tiles-') || contains(matrix.check, '-strip-')) && 90 || 30 }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          - {check: x86-strip-avx, runner: ubuntu-24.04}
+          - {check: x86-strip-fma, runner: ubuntu-24.04}
+          - {check: x86-strip-sse2, runner: ubuntu-24.04}
+          - {check: x86-strip-sse2, runner: ubuntu-24.04, replica: '-2'}
+          - {check: arm-strip-neon, runner: ubuntu-24.04-arm}
+          - {check: x86-tiles-avx, runner: ubuntu-24.04}
+          - {check: x86-tiles-fma, runner: ubuntu-24.04}
+          - {check: x86-tiles-sse2, runner: ubuntu-24.04}
+          - {check: arm-tiles-neon, runner: ubuntu-24.04-arm}
+          - {check: x86-tiles-avx, runner: ubuntu-24.04, replica: '-2'}
+          - {check: x86-tiles-fma, runner: ubuntu-24.04, replica: '-2'}
+          - {check: x86-tiles-sse2, runner: ubuntu-24.04, replica: '-2'}
           - {check: x86-convolution-avx, runner: ubuntu-24.04}
           - {check: x86-convolution-fma, runner: ubuntu-24.04}
           - {check: x86-convolution-sse2, runner: ubuntu-24.04}
@@ -77,11 +89,23 @@ jobs:
             grep -Fx 'target_feature="avx"' target-cfg.txt
             grep -Fx 'target_feature="fma"' target-cfg.txt
           fi
-          if [[ "$CHECK" == *-convolution-* || "$CHECK" == x86-schedule-* || "$CHECK" == x86-diagnose-* ]]; then
+          if [[ "$CHECK" == *-tiles-* && -n "$SIZES" ]]; then
+            SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*(n for n in quick.sizes_from_spec(os.environ["SIZES"]) if n in quick.TILED_PRIMES), sep=",")')
+            if [[ -z "$SIZES" ]]; then
+              echo 'No eligible primes in the requested sample.' | tee results.txt
+              exit 0
+            fi
+          fi
+          if [[ "$CHECK" == *-strip-* || "$CHECK" == *-tiles-* || "$CHECK" == *-convolution-* || "$CHECK" == x86-schedule-* || "$CHECK" == x86-diagnose-* ]]; then
             study=${CHECK#*-}
             args=("--${study%-*}" "${CHECK##*-}" --accuracy --trials 8)
+            if [[ "$CHECK" == *-strip-* ]]; then args=(--strip "${CHECK##*-}" --accuracy --trials 6); fi
             if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
             python3 -B crates/benches/quick.py "${args[@]}" --output quick.json | tee results.txt
+            if [[ "$CHECK" == *-tiles-* && -z "$SIZES" ]]; then
+              python3 -B crates/benches/quick.py --future-tiles "${CHECK##*-}" --accuracy --trials 4 \
+                --output quick-future.json | tee -a results.txt
+            fi
           elif [[ "$CHECK" == x86-f32-* ]]; then
             study=${CHECK#x86-f32-}
             args=(--f32-study "${study%-*}" --backend "${CHECK##*-}" --accuracy --trials 8)
@@ -135,6 +159,60 @@ jobs:
             results.txt
             target-cfg.txt
             cpu.txt
+          if-no-files-found: error
+
+  scaling:
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      CARGO_BUILD_JOBS: '1'
+      RUSTFLAGS: '-C target-cpu=native'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate and time the extended range
+        run: |
+          set -eo pipefail
+          rustup update stable --no-self-update
+          rustup default stable
+          LC_ALL=C lscpu > cpu.txt
+          for sizes in 201-220 221-240 241-256; do
+            python3 -B crates/benches/quick.py --extended --sizes "$sizes" --accuracy --trials 4 \
+              --output "scale-$sizes.json" | tee "scale-$sizes.txt"
+            tail -4 "scale-$sizes.txt" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scaling-${{ matrix.runner }}
+          path: |
+            scale-*
+            cpu.txt
+          if-no-files-found: error
+
+  headroom:
+    needs: benchmark
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: quick-*
+          path: ${{ runner.temp }}/focused
+      - name: Compare observed and held-out plans
+        run: |
+          set -o pipefail
+          python3 -B crates/benches/headroom.py "$RUNNER_TEMP/focused" --csv headroom.csv \
+            | tee headroom.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan-headroom
+          path: |
+            headroom.csv
+            headroom.md
           if-no-files-found: error
 
   family-audit:

@@ -17,7 +17,7 @@ def factors(n):
 # Both axes draw from the same butterfly catalogue. A four-column
 # tile must fit in the second axis. Orientation only affects scheduling.
 RADICES = (*range(2, 22), 23, 24, 25, 28, 29, 31)
-INTERLEAVED_SIZES = {h * w for h in RADICES for w in RADICES if w >= 4 and h * w <= 200}
+INTERLEAVED_SIZES = {h * w for h in RADICES for w in RADICES if w >= 4 and h * w <= 256}
 
 
 def planner(n, precision, interleaved, backend=None, direction=None):

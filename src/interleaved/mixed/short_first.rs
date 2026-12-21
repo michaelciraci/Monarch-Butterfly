@@ -58,7 +58,7 @@ const AVX: bool = cfg!(all(
 // Compare different factorizations in the same fully unrolled schedule.
 // Prefer four live complex lanes per row in the first variant. The second
 // puts the longer butterfly first where the second pass has enough columns.
-const fn selected_height(n: usize, lanes: usize) -> Option<usize> {
+pub(super) const fn selected_height(n: usize, lanes: usize) -> Option<usize> {
     if cfg!(feature = "planner-audit-rows") {
         match n {
             24 | 36 | 48 | 72 | 80 | 84 | 96 => return Some(4),
@@ -166,7 +166,14 @@ fn covers_every_mixed_shape() {
             assert!(RADICES.contains(&h) && RADICES.contains(&w));
         }
     }
-    assert_eq!(count, 119);
+    assert_eq!(
+        count,
+        if cfg!(feature = "planner-audit-extended") {
+            144
+        } else {
+            119
+        }
+    );
     for (h, w) in [
         (4, 6),
         (3, 9),

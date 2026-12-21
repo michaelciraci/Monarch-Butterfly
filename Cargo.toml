@@ -36,11 +36,19 @@ planner-audit-linear-rader-384 = ["planner-audit-linear-rader", "planner-audit-p
 planner-audit-padded = []
 planner-audit-padded-384 = ["planner-audit-padded"]
 planner-audit-padded-fused = ["planner-audit-padded-384"]
+# Matched Bluestein controls with a shared family of smooth inner FFTs.
+planner-audit-natural = ["planner-audit-padded-fused"]
+planner-audit-tiled = ["planner-audit-natural"]
+planner-audit-reversed = ["planner-audit-tiled"]
 # Extend the standalone SSE2 f64 column schedule to Rader inner FFTs.
 planner-audit-columns = ["simd-audit-sse2"]
 
 # Paired planner comparisons. Production uses the measured defaults.
 plan-lab = []
+# Out-of-range validation only. The published default remains 1..=200.
+planner-audit-extended = []
+planner-audit-strip = []
+planner-audit-cost = ["planner-audit-strip"]
 planner-audit-legacy-inverse = []
 planner-audit-radix3 = []
 planner-audit-blocked = []

@@ -50,7 +50,7 @@ def measure(binary, name, trial, reference="auto"):
                    implementation=name, monarch_ns=float(monarch), rustfft_ns=float(rustfft))
 
 
-def run_group(work, builds, sizes, trials, current, control):
+def run_group(work, builds, sizes, trials, current, control, sse=None):
     # Compile before measuring so the compiler never competes with the benchmark.
     for binary, (harness, features) in builds.items():
         build(harness, work / 'target', work / binary, sizes, features)
@@ -58,10 +58,16 @@ def run_group(work, builds, sizes, trials, current, control):
         order = list(builds)
         if trial % 2:
             order.reverse()
+        # Keep the primary launches adjacent. Alternate the extra
+        # reference before and after the entire block on the same binary.
+        if sse is not None and trial % 2:
+            sse.extend(measure(work / 'candidate', 'candidate', trial, 'sse'))
         for binary in order:
             name = binary.removeprefix('previous_')
             records = current if name == binary else control
             records.extend(measure(work / binary, name, trial))
+        if sse is not None and not trial % 2:
+            sse.extend(measure(work / 'candidate', 'candidate', trial, 'sse'))
 
 
 def focused_comparison(document):
@@ -111,6 +117,7 @@ def main():
 
     args.output.mkdir(parents=True, exist_ok=True)
     current, control = [], []
+    sse = [] if variants['candidate'] == 'simd-audit-sse2' else None
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         new = prepare(ROOT, work / 'current')
@@ -130,9 +137,12 @@ def main():
         for start in range(0, len(sizes), batch_size):
             batch = sizes[start:start + batch_size]
             print(f'Building lengths {batch}', file=sys.stderr, flush=True)
-            run_group(work, builds, batch, args.trials, current, control)
+            run_group(work, builds, batch, args.trials, current, control, sse)
 
     document = {'metadata': meta, 'reusable': current, 'previous_reusable': control}
+    if sse is not None:
+        reusable_trials(sse, {'candidate': meta['variants']['candidate']}, args.trials)
+        document['rustfft_sse'] = sse
     rows = list(focused_comparison(document))
     (args.output / 'results.json').write_text(json.dumps(document, indent=2) + '\n')
     print('backend size precision direction current/previous RustFFT_drift Monarch/RustFFT trials>5%slower')

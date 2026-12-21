@@ -16,6 +16,10 @@ class FocusedBenchmarks(unittest.TestCase):
             ('schedule', ['sse2'], quick.MIXED_SAMPLE, ['legacy-schedule', 'short', 'transpose']),
             ('schedule', ['avx', 'fma'], '12,24,36,48,54,72,80,84,88,96,108,112,120,144,192',
              ['legacy-schedule', 'rows', 'transpose']),
+            ('strip', ['avx', 'fma'], quick.AVX_STRIP_SAMPLE, ['strip', 'cost']),
+            ('strip', ['sse2', 'neon'], quick.STRIP_SAMPLE, ['strip', 'cost']),
+            ('tiles', ['avx', 'fma', 'sse2', 'neon'], ','.join(map(str, quick.TILED_PRIMES)),
+             ['natural', 'tiled', 'reversed']),
             ('convolution', ['avx', 'fma', 'sse2', 'neon'], '167,173,179',
              ['linear-rader', 'linear-rader-384', 'padded-fused']),
         ]:
@@ -36,6 +40,34 @@ class FocusedBenchmarks(unittest.TestCase):
                         variants = json.loads(out.read_text())['variants']
                         self.assertEqual(quick.extra_pairs(variants),
                                          [('rader384', 'rader360'), ('rader384', 'fused')])
+
+    def test_extended_sizes_are_opt_in(self):
+        with self.assertRaises(ValueError):
+            quick.sizes_from_spec('201')
+        with self.assertRaises(ValueError):
+            quick.sizes_from_spec('257', limit=256)
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'quick.json'
+            args = ['quick.py', '--extended', '--sizes', '241-256', '--output', str(out)]
+            with patch('sys.argv', args), patch.object(quick, 'build') as build, \
+                    patch.object(quick, 'measure', return_value=[]), patch.object(quick, 'report'), \
+                    redirect_stdout(io.StringIO()):
+                quick.main()
+            self.assertEqual(build.call_args.args[-2:], (list(range(241, 257)), ['planner-audit-extended']))
+
+    def test_extrapolation_keeps_the_same_backend(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'quick.json'
+            args = ['quick.py', '--future-tiles', 'avx', '--output', str(out)]
+            with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                    patch.object(quick, 'build'), patch.object(quick, 'measure', return_value=[]), \
+                    patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
+                quick.main()
+            variants = json.loads(out.read_text())['variants']
+            self.assertEqual(set(variants), {'default', 'natural', 'tiled', 'reversed'})
+            for v in variants.values():
+                self.assertEqual(v['sizes'], [211, 223, 227, 229, 233, 239])
+                self.assertEqual(v['features'][:2], ['simd-audit-avx', 'planner-audit-extended'])
 
     def test_bluestein_variants_share_backend_and_sizes(self):
         for backend in ('avx', 'fma', 'sse2', 'neon'):

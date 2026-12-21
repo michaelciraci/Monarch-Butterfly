@@ -561,7 +561,9 @@ fn supported_lengths_fit_the_stage_dispatch() {
     for n in 1..=crate::MAX_LEN {
         let plan = factorize(n);
         let factors = &plan.factors[..plan.len];
-        assert!(factors.len() <= 7 && factors.is_sorted(), "length {n}");
+        // Powers of two bypass the seven-stage mixed kernel.
+        assert!(factors.len() <= 7 || n.is_power_of_two(), "length {n}");
+        assert!(factors.is_sorted());
         assert_eq!(factors.iter().product::<usize>(), n);
         for (depth, &radix) in factors.iter().enumerate() {
             assert!(crate::factors::is_prime(radix));

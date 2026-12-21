@@ -31,8 +31,8 @@ pub(crate) const fn kernel<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
         };
     }
     match height(N, T::Simd::LANES) {
-        Some(4) => widths!(4, 37, 41, 43, 47),
-        Some(3) => widths!(3, 37, 41, 43, 47, 53, 59, 61),
+        Some(4) => widths!(4, 37, 41, 43, 47, 53, 59, 61),
+        Some(3) => widths!(3, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83),
         _ => None,
     }
 }
@@ -85,14 +85,17 @@ fn transform<
 }
 
 #[test]
-fn only_measured_shapes_are_selected() {
+fn packed_shapes_match_supported_widths() {
     for n in 1..=crate::MAX_LEN {
         for lanes in [2, 4, 8] {
-            let expected = match n {
-                148 | 164 | 172 | 188 => Some(4),
-                111 | 123 | 129 | 141 | 159 | 177 | 183 if lanes == 2 => Some(3),
-                _ => None,
-            };
+            let expected = [4, 3].into_iter().find(|&h| {
+                (h == 4 || lanes == 2)
+                    && n.is_multiple_of(h)
+                    && matches!(
+                        n / h,
+                        37 | 41 | 43 | 47 | 53 | 59 | 61 | 67 | 71 | 73 | 79 | 83
+                    )
+            });
             assert_eq!(height(n, lanes), expected, "n={n}, lanes={lanes}");
         }
     }

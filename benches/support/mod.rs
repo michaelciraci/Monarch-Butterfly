@@ -12,7 +12,7 @@ pub const fn sizes(default: &str) -> ([usize; 20], usize) {
     let mut i = 0;
     while i <= spec.len() {
         if i == spec.len() || spec.as_bytes()[i] == b',' {
-            assert!(n > 0, "FFT_SIZES expects lengths from 1 to 200");
+            assert!(n > 0, "FFT_SIZES expects positive lengths");
             assert!(count < lengths.len(), "select at most 20 lengths per build");
             lengths[count] = n;
             count += 1;
@@ -24,7 +24,7 @@ pub const fn sizes(default: &str) -> ([usize; 20], usize) {
                 "FFT_SIZES expects a comma-separated list"
             );
             n = n * 10 + (digit - b'0') as usize;
-            assert!(n <= 200, "FFT_SIZES exceeds 200");
+            assert!(n <= 256, "FFT_SIZES exceeds the audit limit of 256");
         }
         i += 1;
     }

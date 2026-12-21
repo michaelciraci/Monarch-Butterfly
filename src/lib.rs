@@ -17,7 +17,11 @@ use planner::{transform, RADER_PLANS};
 #[doc(hidden)]
 pub use simd::{ScalarBackend, SimdBackend};
 
-const MAX_LEN: usize = 200;
+const MAX_LEN: usize = if cfg!(feature = "planner-audit-extended") {
+    256
+} else {
+    200
+};
 const MAX_ODD_HALF: usize = MAX_LEN / 2;
 const MAX_FACTORS: usize = 8;
 const MAX_SIMD_LANES: usize = 16;
@@ -133,6 +137,17 @@ impl FftScalar for f64 {
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 
+    #[cfg(all(
+        feature = "planner-audit-strip",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    fn try_strip<const INVERSE: bool, const C: usize>(
+        _input: &[Complex<Self>; N],
+        _output: &mut [Complex<Self>; N],
+    ) -> bool {
+        false
+    }
+
     /// Optional native tiled kernel. Other scalar types retain their usual plan.
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     fn try_tiles<const INVERSE: bool, const H: usize, const C: usize>(
@@ -200,6 +215,26 @@ macro_rules! rader_kernel {
 macro_rules! impl_fft_roots {
     ($scalar:ty, $narrow:ident) => {
         impl<const N: usize> FftRoots<N> for $scalar {
+            #[cfg(all(
+                feature = "planner-audit-strip",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            #[inline(always)]
+            fn try_strip<const INVERSE: bool, const C: usize>(
+                input: &[Complex<Self>; N],
+                output: &mut [Complex<Self>; N],
+            ) -> bool {
+                interleaved::native::tiled::strip::<
+                    Self,
+                    Self::Simd,
+                    N,
+                    INVERSE,
+                    C,
+                    { <Self::Simd as SimdBackend<Self>>::LANES },
+                >(input, output);
+                true
+            }
+
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             #[inline(always)]
             fn try_tiles<const INVERSE: bool, const H: usize, const C: usize>(
@@ -252,11 +287,23 @@ macro_rules! impl_fft_roots {
                 let Some(run) = (const {
                     type Kernel<S, const P: usize> = fn(&[Complex<S>; P], &mut [Complex<S>; P]);
                     match padded::length(N) {
+                        Some(256) => {
+                            Some(padded::apply::<Self, N, INVERSE, 256> as Kernel<Self, N>)
+                        }
+                        Some(320) => {
+                            Some(padded::apply::<Self, N, INVERSE, 320> as Kernel<Self, N>)
+                        }
                         Some(360) => {
                             Some(padded::apply::<Self, N, INVERSE, 360> as Kernel<Self, N>)
                         }
                         Some(384) => {
                             Some(padded::apply::<Self, N, INVERSE, 384> as Kernel<Self, N>)
+                        }
+                        Some(448) => {
+                            Some(padded::apply::<Self, N, INVERSE, 448> as Kernel<Self, N>)
+                        }
+                        Some(480) => {
+                            Some(padded::apply::<Self, N, INVERSE, 480> as Kernel<Self, N>)
                         }
                         _ => None,
                     }
@@ -274,7 +321,8 @@ macro_rules! impl_fft_roots {
             ) -> bool {
                 let Some(run) = rader_kernel!(
                     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-                    22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39
+                    22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
+                    42, 43, 44, 45, 46, 47
                 ) else {
                     return false;
                 };

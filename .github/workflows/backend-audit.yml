@@ -113,6 +113,8 @@ jobs:
           python3 -B crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$(git rev-parse HEAD)" \
             --csv reusable.csv --cases-csv reusable-cases.csv \
             | tee reusable.md >> "$GITHUB_STEP_SUMMARY"
+          python3 -B crates/benches/scorecard.py "$RUNNER_TEMP/shards" --revision "$(git rev-parse HEAD)" --sse \
+            --csv sse.csv --cases-csv sse-cases.csv | tee sse.md >> "$GITHUB_STEP_SUMMARY"
           python3 -B crates/benches/regressions.py "$RUNNER_TEMP/shards" --revision "$(git rev-parse HEAD)" \
             --baseline "$(git rev-parse "$BENCHMARK_BASELINE")" --affected-sizes "$AFFECTED_SIZES" \
             | tee regressions.md >> "$GITHUB_STEP_SUMMARY"
@@ -120,6 +122,9 @@ jobs:
         with:
           name: ${{ env.ARTIFACT_PREFIX }}backend-scorecard
           path: |
+            sse.md
+            sse.csv
+            sse-cases.csv
             reusable.md
             reusable.csv
             reusable-cases.csv
