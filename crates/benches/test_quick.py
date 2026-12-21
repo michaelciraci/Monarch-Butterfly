@@ -11,6 +11,28 @@ from analyze_families import planner
 
 
 class FocusedBenchmarks(unittest.TestCase):
+    def test_f32_studies_check_and_time_matching_variants(self):
+        for study, flags in [('tails', ['scalar-tail', 'prime-tail', 'narrow-tail']),
+                             ('acc', ['acc1', 'acc2', 'acc4']), ('rader', ['rader-f32'])]:
+            with self.subTest(study=study), TemporaryDirectory() as tmp:
+                args = ['quick.py', '--f32-study', study, '--backend', 'fma', '--accuracy',
+                        '--trials', '8', '--output', str(Path(tmp) / 'quick.json')]
+                with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                        patch.object(quick.subprocess, 'run') as check, patch.object(quick, 'build') as build, \
+                        patch.object(quick, 'measure', return_value=[]) as measure, patch.object(quick, 'report'), \
+                        redirect_stdout(io.StringIO()):
+                    quick.main()
+                base = ['simd-audit-fma']
+                expected = [base] + [base + ['planner-audit-' + f] for f in flags]
+                self.assertEqual([c.args[-1] for c in build.call_args_list], expected)
+                self.assertEqual([c.args[0][-1] for c in check.call_args_list], [','.join(v) for v in expected])
+                for test, bench in zip(check.call_args_list, build.call_args_list):
+                    self.assertEqual(test.kwargs['env']['FFT_SIZES'], ','.join(map(str, bench.args[-2])))
+                order = [c.args[1] for c in measure.call_args_list]
+                self.assertEqual(len(order), 8 * len(expected))
+                for i in range(len(expected)):
+                    self.assertCountEqual(order[i::len(expected)], list(dict.fromkeys(order)) * (8 // len(expected)))
+
     def test_prime_tail_keeps_backend_and_alternates(self):
         def measure(binary, name, trial):
             for precision in ('f32', 'f64'):

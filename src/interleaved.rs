@@ -141,15 +141,16 @@ impl<T: FftScalar> Row<T> {
 // Rader's inner length is even but may end in a half row. Keep the
 // spectral product on the same SIMD backend even with no_std math.
 #[inline(always)]
-pub(super) fn multiply_spectrum<T: FftScalar>(
+pub(super) fn multiply_spectrum<T: FftScalar, K: Copy>(
     spectrum: &mut [Complex<T>],
-    kernel: &[Complex<f64>],
+    kernel: &[Complex<K>],
+    convert: impl Fn(K) -> T,
 ) {
     for (xs, ks) in spectrum.chunks_mut(4).zip(kernel.chunks(4)) {
         let values = Row(from_fn(|i| xs[i % xs.len()]));
         let roots = from_fn(|i| {
             let k = ks[i % ks.len()];
-            Complex::new(T::from_f64(k.re), T::from_f64(k.im))
+            Complex::new(convert(k.re), convert(k.im))
         });
         xs.copy_from_slice(&values.mul_roots(roots).0[..xs.len()]);
     }

@@ -1,6 +1,6 @@
 //! Vectorized symmetric-pair transforms for large odd radices.
 use super::{CooleyBuffer, CooleyTukey, Split};
-use crate::{FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_ODD_HALF, MAX_SIMD_LANES};
+use crate::{FftRoots, SimdBackend, MAX_FACTORS, MAX_ODD_HALF, MAX_SIMD_LANES};
 
 // Large odd DFTs use the same symmetric-pair butterfly whether they appear as
 // a standalone transform or as a Cooley-Tukey stage. Its roots are laid out by
@@ -29,12 +29,41 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
     // split this vector across two blocks, so keep its original tail.
     #[inline(always)]
     fn overlap_tail(half: usize, lanes: usize) -> bool {
-        cfg!(feature = "planner-audit-prime-tail")
+        (cfg!(feature = "planner-audit-prime-tail") || crate::planner::overlap_prime_tail(N, lanes))
+            && !cfg!(feature = "planner-audit-scalar-tail")
+            && !Self::narrow_tail(half, lanes)
             && !cfg!(feature = "planner-audit-blocked")
             && core::mem::size_of::<T>() == core::mem::size_of::<f32>()
             && half >= lanes
             && !half.is_multiple_of(lanes)
     }
+
+    #[inline(always)]
+    fn narrow_tail(half: usize, lanes: usize) -> bool {
+        cfg!(all(
+            feature = "planner-audit-narrow-tail",
+            target_arch = "x86_64",
+            target_feature = "avx",
+            not(feature = "simd-audit-sse2"),
+            not(feature = "planner-audit-blocked")
+        )) && core::mem::size_of::<T>() == 4
+            && lanes == 8
+            && matches!(half % lanes, 1..=4)
+    }
+
+    // Hold the number of frequency vectors at one when comparing chains.
+    const CHAINS: usize =
+        if DEPTH != MAX_FACTORS || N < MIN_BATCHED_PRIME_RADIX || core::mem::size_of::<T>() != 4 {
+            0
+        } else if cfg!(feature = "planner-audit-acc4") {
+            4
+        } else if cfg!(feature = "planner-audit-acc2") {
+            2
+        } else if cfg!(feature = "planner-audit-acc1") {
+            1
+        } else {
+            0
+        };
 
     // Store one two-vector frequency block for all input pairs contiguously.
     // The final partial block retains pair-major order with a shorter stride.
@@ -76,6 +105,71 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         table
     }
 
+    // One contiguous frequency vector. Each chain accumulates a disjoint
+    // subset of pairs. Only the first includes the unpaired DC input.
+    #[inline(always)]
+    fn vector<B: SimdBackend<T>, const C: usize>(
+        _: core::marker::PhantomData<B>,
+        pairs: [&[T; MAX_ODD_HALF]; 4],
+        x0: [T; 2],
+        k: usize,
+        (output, start): (&mut CooleyBuffer<T, N>, usize),
+    ) {
+        let half = Self::RADIX / 2;
+        let lanes = B::LANES;
+        assert!(k + lanes <= half && start + Self::RADIX <= N);
+        let zero = B::splat(T::zero());
+        let mut sums = [[zero; 4]; C];
+        sums[0][0] = B::splat(x0[0]);
+        sums[0][1] = B::splat(x0[1]);
+        let mut pair = 0;
+        while pair < half {
+            for acc in &mut sums {
+                if pair == half {
+                    break;
+                }
+                let offset = Self::offset(pair, k);
+                // SAFETY: the vector fits in the row. Blocked tables only
+                // use aligned full-width chunks, never overlapping tails.
+                let (wr, wi) = unsafe {
+                    (
+                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset)),
+                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset)),
+                    )
+                };
+                for j in 0..4 {
+                    acc[j] = B::mul_add(
+                        B::splat(pairs[j][pair]),
+                        if j < 2 { wr } else { wi },
+                        acc[j],
+                    );
+                }
+                pair += 1;
+            }
+        }
+        let [er, ei, or, oi] = sums
+            .into_iter()
+            .reduce(|a, b| core::array::from_fn(|j| B::add(a[j], b[j])))
+            .unwrap();
+        let (re, im) = if INVERSE {
+            (B::sub(zero, oi), or)
+        } else {
+            (oi, B::sub(zero, or))
+        };
+        let low = start + k + 1;
+        let high = start + Self::RADIX - k - lanes;
+        // SAFETY: the bounds above keep both mirrored spans within output.
+        unsafe {
+            for (ptr, even, odd) in [
+                (output.re.as_mut_ptr().cast::<T>(), er, re),
+                (output.im.as_mut_ptr().cast::<T>(), ei, im),
+            ] {
+                B::store(ptr.add(low), B::add(even, odd));
+                B::store(ptr.add(high), B::reverse_lanes(B::sub(even, odd)));
+            }
+        }
+    }
+
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn combine_in_place<B: SimdBackend<T>>(
@@ -83,182 +177,19 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         output_start: usize,
         radix: usize,
     ) {
-        debug_assert_eq!(radix, Self::RADIX);
-        debug_assert!(radix > 13 && radix % 2 == 1);
-        const { assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES) };
-
-        let lanes = B::LANES;
-        let half = radix / 2;
-        let zero = B::splat(T::zero());
-        let mut pair_sums_re = [T::zero(); MAX_ODD_HALF];
-        let mut pair_sums_im = [T::zero(); MAX_ODD_HALF];
-        let mut pair_diffs_re = [T::zero(); MAX_ODD_HALF];
-        let mut pair_diffs_im = [T::zero(); MAX_ODD_HALF];
-        let x0_re = buffer.read_re(output_start);
-        let x0_im = buffer.read_im(output_start);
-        let mut dc_re = x0_re;
-        let mut dc_im = x0_im;
-        let mut pair = 0;
-        while pair < half {
-            let a = output_start + pair + 1;
-            let b = output_start + radix - pair - 1;
-            pair_sums_re[pair] = buffer.read_re(a) + buffer.read_re(b);
-            pair_sums_im[pair] = buffer.read_im(a) + buffer.read_im(b);
-            pair_diffs_re[pair] = buffer.read_re(a) - buffer.read_re(b);
-            pair_diffs_im[pair] = buffer.read_im(a) - buffer.read_im(b);
-            dc_re = dc_re + pair_sums_re[pair];
-            dc_im = dc_im + pair_sums_im[pair];
-            pair += 1;
-        }
-        buffer.write_re(output_start, dc_re);
-        buffer.write_im(output_start, dc_im);
-
-        // Take raw pointers after the DC write; the SIMD loops do not reborrow the buffer.
-        let output_re = buffer.re.as_mut_ptr().cast::<T>();
-        let output_im = buffer.im.as_mut_ptr().cast::<T>();
-
-        let mut k = 0;
-        while radix >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
-            let mut er0 = B::splat(x0_re);
-            let mut ei0 = B::splat(x0_im);
-            let mut or0 = zero;
-            let mut oi0 = zero;
-            let mut er1 = er0;
-            let mut ei1 = ei0;
-            let mut or1 = zero;
-            let mut oi1 = zero;
-            let mut pair = 0;
-            while pair < half {
-                // Both batches lie within the initialized row of twiddles.
-                let (wr0, wi0, wr1, wi1) = unsafe {
-                    let offset = pair * half + k;
-                    (
-                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset)),
-                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset)),
-                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset + lanes)),
-                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset + lanes)),
-                    )
-                };
-                let sr = B::splat(pair_sums_re[pair]);
-                let si = B::splat(pair_sums_im[pair]);
-                let dr = B::splat(pair_diffs_re[pair]);
-                let di = B::splat(pair_diffs_im[pair]);
-                er0 = B::mul_add(sr, wr0, er0);
-                ei0 = B::mul_add(si, wr0, ei0);
-                or0 = B::mul_add(dr, wi0, or0);
-                oi0 = B::mul_add(di, wi0, oi0);
-                er1 = B::mul_add(sr, wr1, er1);
-                ei1 = B::mul_add(si, wr1, ei1);
-                or1 = B::mul_add(dr, wi1, or1);
-                oi1 = B::mul_add(di, wi1, oi1);
-                pair += 1;
-            }
-            for (offset, er, ei, or, oi) in [(0, er0, ei0, or0, oi0), (lanes, er1, ei1, or1, oi1)] {
-                let (odd_re, odd_im) = if INVERSE {
-                    (B::sub(zero, oi), or)
-                } else {
-                    (oi, B::sub(zero, or))
-                };
-                let low = output_start + k + offset + 1;
-                let high = output_start + radix - k - offset - lanes;
-                // SAFETY: both low and high batches are within the output buffer.
-                unsafe {
-                    B::store(output_re.add(low), B::add(er, odd_re));
-                    B::store(output_im.add(low), B::add(ei, odd_im));
-                    B::store(output_re.add(high), B::reverse_lanes(B::sub(er, odd_re)));
-                    B::store(output_im.add(high), B::reverse_lanes(B::sub(ei, odd_im)));
-                }
-            }
-            k += 2 * lanes;
-        }
-        let overlap = Self::overlap_tail(half, lanes);
-        while k + lanes <= half || (overlap && k < half) {
-            if overlap {
-                k = k.min(half - lanes);
-            }
-            let mut even_re = B::splat(x0_re);
-            let mut even_im = B::splat(x0_im);
-            let mut odd_re = zero;
-            let mut odd_im = zero;
-            let mut pair = 0;
-            while pair < half {
-                // SAFETY: k + lanes <= half, so this contiguous twiddle slice
-                // is initialized in the const table.
-                let (wr, wi) = unsafe {
-                    (
-                        B::load(Self::TWIDDLE_RE.as_ptr().add(pair * half + k)),
-                        B::load(Self::TWIDDLE_IM.as_ptr().add(pair * half + k)),
-                    )
-                };
-                even_re = B::mul_add(B::splat(pair_sums_re[pair]), wr, even_re);
-                even_im = B::mul_add(B::splat(pair_sums_im[pair]), wr, even_im);
-                odd_re = B::mul_add(B::splat(pair_diffs_re[pair]), wi, odd_re);
-                odd_im = B::mul_add(B::splat(pair_diffs_im[pair]), wi, odd_im);
-                pair += 1;
-            }
-
-            let (odd_out_re, odd_out_im) = if INVERSE {
-                (B::sub(zero, odd_im), odd_re)
-            } else {
-                (odd_im, B::sub(zero, odd_re))
-            };
-            let low_start = output_start + k + 1;
-            let high_start = output_start + radix - k - lanes;
-            // SAFETY: low output frequencies are contiguous; reverse lanes
-            // orders the paired high frequencies contiguously too.
-            unsafe {
-                B::store(output_re.add(low_start), B::add(even_re, odd_out_re));
-                B::store(output_im.add(low_start), B::add(even_im, odd_out_im));
-                B::store(
-                    output_re.add(high_start),
-                    B::reverse_lanes(B::sub(even_re, odd_out_re)),
-                );
-                B::store(
-                    output_im.add(high_start),
-                    B::reverse_lanes(B::sub(even_im, odd_out_im)),
-                );
-            }
-            k += lanes;
-        }
-
-        while k < half {
-            let mut even_re = x0_re;
-            let mut even_im = x0_im;
-            let mut odd_re = T::zero();
-            let mut odd_im = T::zero();
-            let mut pair = 0;
-            while pair < half {
-                let twiddle = pair * half + k;
-                even_re = pair_sums_re[pair].mul_add(Self::TWIDDLE_RE[twiddle], even_re);
-                even_im = pair_sums_im[pair].mul_add(Self::TWIDDLE_RE[twiddle], even_im);
-                odd_re = pair_diffs_re[pair].mul_add(Self::TWIDDLE_IM[twiddle], odd_re);
-                odd_im = pair_diffs_im[pair].mul_add(Self::TWIDDLE_IM[twiddle], odd_im);
-                pair += 1;
-            }
-            let (odd_out_re, odd_out_im) = if INVERSE {
-                (-odd_im, odd_re)
-            } else {
-                (odd_im, -odd_re)
-            };
-            let frequency = k + 1;
-            buffer.write_re(output_start + frequency, even_re + odd_out_re);
-            buffer.write_im(output_start + frequency, even_im + odd_out_im);
-            buffer.write_re(output_start + radix - frequency, even_re - odd_out_re);
-            buffer.write_im(output_start + radix - frequency, even_im - odd_out_im);
-            k += 1;
-        }
+        Self::combine::<B>(None, buffer, output_start, radix);
     }
 
-    #[cfg_attr(debug_assertions, inline)]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn combine_out_of_place<B: SimdBackend<T>>(
-        scratch: &CooleyBuffer<T, N>,
+    // All reads finish before the DC write, so standalone and in-place
+    // stages can share the same frequency batches and tail schedule.
+    #[inline(always)]
+    fn combine<B: SimdBackend<T>>(
+        input: Option<&CooleyBuffer<T, N>>,
         output: &mut CooleyBuffer<T, N>,
         output_start: usize,
         radix: usize,
-    ) where
-        T: FftScalar<Simd = B>,
-    {
+    ) {
+        let scratch = input.unwrap_or(output);
         debug_assert_eq!(radix, Self::RADIX);
         debug_assert!(radix > 13 && radix % 2 == 1);
         const { assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES) };
@@ -289,12 +220,12 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         output.write_re(output_start, dc_re);
         output.write_im(output_start, dc_im);
 
-        // Take raw pointers after the DC write; the SIMD loops do not reborrow the buffer.
+        // Take raw pointers after the DC write; only the two-vector loop uses them.
         let output_re = output.re.as_mut_ptr().cast::<T>();
         let output_im = output.im.as_mut_ptr().cast::<T>();
 
         let mut k = 0;
-        while N >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
+        while Self::CHAINS == 0 && radix >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
             let mut er0 = B::splat(x0_re);
             let mut ei0 = B::splat(x0_im);
             let mut or0 = zero;
@@ -353,49 +284,31 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             if overlap {
                 k = k.min(half - lanes);
             }
-            let mut even_re = B::splat(x0_re);
-            let mut even_im = B::splat(x0_im);
-            let mut odd_re = zero;
-            let mut odd_im = zero;
-            let mut pair = 0;
-            while pair < half {
-                // SAFETY: the last block contains at least one full vector here.
-                let offset = Self::offset(pair, k);
-                let (wr, wi) = unsafe {
-                    (
-                        B::load(Self::TWIDDLE_RE.as_ptr().add(offset)),
-                        B::load(Self::TWIDDLE_IM.as_ptr().add(offset)),
-                    )
-                };
-                even_re = B::mul_add(B::splat(pair_sums_re[pair]), wr, even_re);
-                even_im = B::mul_add(B::splat(pair_sums_im[pair]), wr, even_im);
-                odd_re = B::mul_add(B::splat(pair_diffs_re[pair]), wi, odd_re);
-                odd_im = B::mul_add(B::splat(pair_diffs_im[pair]), wi, odd_im);
-                pair += 1;
-            }
-
-            let (odd_out_re, odd_out_im) = if INVERSE {
-                (B::sub(zero, odd_im), odd_re)
-            } else {
-                (odd_im, B::sub(zero, odd_re))
-            };
-            let low_start = output_start + k + 1;
-            let high_start = output_start + radix - k - lanes;
-            // SAFETY: low output frequencies are contiguous; reverse lanes
-            // orders the paired high frequencies contiguously too.
-            unsafe {
-                B::store(output_re.add(low_start), B::add(even_re, odd_out_re));
-                B::store(output_im.add(low_start), B::add(even_im, odd_out_im));
-                B::store(
-                    output_re.add(high_start),
-                    B::reverse_lanes(B::sub(even_re, odd_out_re)),
-                );
-                B::store(
-                    output_im.add(high_start),
-                    B::reverse_lanes(B::sub(even_im, odd_out_im)),
-                );
+            let pairs = [&pair_sums_re, &pair_sums_im, &pair_diffs_re, &pair_diffs_im];
+            let x0 = [x0_re, x0_im];
+            let dest = (&mut *output, output_start);
+            match Self::CHAINS {
+                4 => Self::vector::<B, 4>(core::marker::PhantomData, pairs, x0, k, dest),
+                2 => Self::vector::<B, 2>(core::marker::PhantomData, pairs, x0, k, dest),
+                _ => Self::vector::<B, 1>(core::marker::PhantomData, pairs, x0, k, dest),
             }
             k += lanes;
+        }
+        #[cfg(all(
+            feature = "planner-audit-narrow-tail",
+            target_arch = "x86_64",
+            target_feature = "avx",
+            not(feature = "simd-audit-sse2")
+        ))]
+        if Self::narrow_tail(half, lanes) {
+            Self::vector::<_, 1>(
+                B::narrow(),
+                [&pair_sums_re, &pair_sums_im, &pair_diffs_re, &pair_diffs_im],
+                [x0_re, x0_im],
+                half - 4,
+                (output, output_start),
+            );
+            return;
         }
 
         while k < half {
@@ -430,7 +343,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
     pub(crate) fn split(input: Split<T, N>) -> Split<T, N> {
         let scratch = CooleyBuffer::from_split(input);
         let mut output = CooleyBuffer::uninit();
-        Self::combine_out_of_place::<T::Simd>(&scratch, &mut output, 0, N);
+        Self::combine::<T::Simd>(Some(&scratch), &mut output, 0, N);
         output.into_split()
     }
 }

@@ -9,6 +9,17 @@ use crate::kernels::{
 };
 use crate::{interleaved, Complex, FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_LEN};
 
+// Both directions improved by >5% in every trial on EPYC AVX and Xeon
+// AVX+FMA. Match the outer length, including the measured 2p and 3p cases.
+pub(crate) const fn overlap_prime_tail(n: usize, lanes: usize) -> bool {
+    cfg!(target_arch = "x86_64")
+        && lanes == 8
+        && matches!(
+            n,
+            41 | 43 | 74 | 82 | 107 | 122 | 123 | 146 | 149 | 167 | 173 | 178 | 183
+        )
+}
+
 #[inline(always)]
 pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     input: &[Complex<T>],
@@ -297,6 +308,20 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             Algorithm::Composite => CooleyTukey::<N, INVERSE>::split(input),
         }
         .write_complex(output)
+    }
+}
+
+#[test]
+fn prime_overlap_scope() {
+    for n in 1..=MAX_LEN {
+        assert!(!overlap_prime_tail(n, 4));
+        assert!(!overlap_prime_tail(n, 2));
+    }
+    for n in [41, 82, 123, 167, 173] {
+        assert_eq!(overlap_prime_tail(n, 8), cfg!(target_arch = "x86_64"));
+    }
+    for n in [17, 37, 61, 97, 179, 194] {
+        assert!(!overlap_prime_tail(n, 8));
     }
 }
 

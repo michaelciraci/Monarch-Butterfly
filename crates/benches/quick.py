@@ -2,7 +2,9 @@
 """Small performance checks using cached Cargo builds and paired trials."""
 import argparse
 import json
+import os
 import platform
+import subprocess
 from pathlib import Path
 from statistics import geometric_mean, median
 from tempfile import TemporaryDirectory
@@ -16,12 +18,29 @@ PRIME_TAIL = '17,37,41,43,61,74,82,97,107,122,123,146,149,167,173,178,179,183,19
 RADER_INNER = '96,97,108,109,138,139,180,181,190,191,192,193'
 SSE2_COLUMNS = '60,61,70,71,72,73,78,79,88,89,96,97,112,113'
 
+# Compare each experiment to current production on the same backend.
+F32_STUDIES = {
+    'tails': (PRIME_TAIL, {'scalar': 'scalar-tail', 'overlap': 'prime-tail', 'narrow': 'narrow-tail'}),
+    'acc': ('41,53,59,67,83,107,149,167,173,179', {'one': 'acc1', 'two': 'acc2', 'four': 'acc4'}),
+    'rader': ('60,61,72,73,88,89,96,97,102,103,108,109,112,113', {'typed': 'rader-f32'}),
+}
+
 SSE2_VARIANTS = {
     'default': ['simd-audit-sse2'],
     'single': ['planner-audit-columns'],
     'outlined': ['simd-audit-sse2', 'planner-audit-outline'],
     'both': ['planner-audit-columns', 'planner-audit-outline'],
 }
+
+
+def extra_pairs(variants):
+    if 'both' in variants:
+        return [('both', 'single'), ('both', 'outlined')]
+    if 'one' in variants:
+        return [('two', 'one'), ('four', 'one')]
+    if 'narrow' in variants:
+        return [('narrow', 'scalar'), ('narrow', 'overlap')]
+    return []
 
 
 def compare(rows, variants, trials):
@@ -38,9 +57,8 @@ def compare(rows, variants, trials):
                     candidate = samples(name)
                     ratios += [median(m / r for m, r in candidate),
                                median(b[0] / a[0] for a, b in zip(base, candidate))]
-                if 'both' in variants:
-                    for other in ('single', 'outlined'):
-                        ratios.append(median(b[0] / a[0] for a, b in zip(samples(other), samples('both'))))
+                for candidate, control in extra_pairs(variants):
+                    ratios.append(median(b[0] / a[0] for a, b in zip(samples(control), samples(candidate))))
                 yield (n, precision, direction), ratios
 
 
@@ -50,8 +68,8 @@ def report(rows, variants, trials):
     for name in variants:
         if name != 'default':
             header += f'  {name}/ref  {name}/default'
-    if 'both' in variants:
-        header += '  both/single  both/outlined'
+    for candidate, control in extra_pairs(variants):
+        header += f'  {candidate}/{control}'
     print('length type direction  ' + header)
     for (n, precision, direction), ratios in cases:
         print(f'{n:6} {precision}  {direction:9}', *(f'{x:11.3f}' for x in ratios))
@@ -67,6 +85,9 @@ def main():
     mode.add_argument('--sse2-columns', action='store_true', help='compare SSE2 Rader inner column schedules with and without outlining')
     mode.add_argument('--prime-tail', nargs='?', const='native', choices=('native', 'sse2', 'avx', 'fma', 'neon'),
                       help='compare overlapping f32 prime tails on the same backend (default native)')
+    mode.add_argument('--f32-study', choices=F32_STUDIES, help='compare f32 schedules with production')
+    parser.add_argument('--backend', choices=('avx', 'fma', 'neon', 'sse2'), help='backend for --f32-study')
+    parser.add_argument('--accuracy', action='store_true', help='check each variant before timing')
     mode.add_argument('--rader-inner', action='store_true', help='measure Rader and its inner FFTs, comparing outlining on x86-64')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
     parser.add_argument('--trials', type=int, default=4, help='default 4')
@@ -78,6 +99,12 @@ def main():
         sample = SSE2_COLUMNS
     if args.prime_tail:
         sample = PRIME_TAIL
+    if args.backend and not args.f32_study:
+        parser.error('--backend requires --f32-study')
+    if args.f32_study:
+        sample, experiments = F32_STUDIES[args.f32_study]
+        if args.f32_study == 'tails' and args.backend not in ('avx', 'fma'):
+            parser.error('narrow tails require --backend avx or fma')
     sizes = sizes_from_spec(args.sizes or sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
@@ -86,13 +113,18 @@ def main():
         if machine != 'x86_64':
             parser.error('--sse2-columns requires x86-64')
         features = SSE2_VARIANTS
-    if args.prime_tail:
-        if args.prime_tail in ('sse2', 'avx', 'fma'):
+    backend = args.prime_tail or args.backend
+    if backend:
+        if backend in ('sse2', 'avx', 'fma'):
             if machine != 'x86_64':
-                parser.error(f'--prime-tail {args.prime_tail} requires x86-64')
-            features['default'] = ['simd-audit-' + args.prime_tail]
-        elif args.prime_tail == 'neon' and machine not in ('aarch64', 'arm64'):
-            parser.error('--prime-tail neon requires AArch64')
+                parser.error(f'{backend} requires x86-64')
+            features['default'] = ['simd-audit-' + backend]
+        elif backend == 'neon' and machine not in ('aarch64', 'arm64'):
+            parser.error('neon requires AArch64')
+    if args.f32_study:
+        for name, feature in experiments.items():
+            features[name] = [*features['default'], 'planner-audit-' + feature]
+    if args.prime_tail:
         features['overlap'] = [*features['default'], 'planner-audit-prime-tail']
     if args.rader_inner and machine == 'x86_64':
         features['outlined'] = ['planner-audit-outline']
@@ -100,11 +132,16 @@ def main():
     result = dict(machine=machine, trials=args.trials, variants=variants, references={})
     with TemporaryDirectory() as tmp:
         for name, flags in features.items():
+            if args.accuracy:
+                cmd = ['cargo', 'test', '--release', '--lib', '--test', 'accuracy']
+                if flags:
+                    cmd.extend(['--features', ','.join(flags)])
+                subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, FFT_SIZES=','.join(map(str, sizes))), check=True)
             build(HARNESS, ROOT / 'target/quick', Path(tmp) / name, sizes, flags)
         rows = []
         for trial in range(args.trials):
             order = list(variants)
-            if args.sse2_columns:
+            if len(order) == 4:
                 # Balance positions and immediate predecessors over four trials.
                 order = [order[(trial + offset) % 4] for offset in (0, 1, 3, 2)]
             elif trial % 2:

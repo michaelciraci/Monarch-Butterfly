@@ -29,6 +29,14 @@ planner-audit-radix3 = []
 planner-audit-blocked = []
 # Finish f32 prime butterflies with an overlapping SIMD vector.
 planner-audit-prime-tail = []
+# Compare scalar and half-width tails against measured production choices.
+planner-audit-scalar-tail = []
+planner-audit-narrow-tail = []
+# Single frequency vector with independent partial sums over input pairs.
+planner-audit-acc1 = []
+planner-audit-acc2 = []
+planner-audit-acc4 = []
+planner-audit-rader-f32 = []
 planner-audit-grouped = ["simd-audit-sse2"]
 
 [dependencies]

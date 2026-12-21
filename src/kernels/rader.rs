@@ -2,12 +2,43 @@
 use super::Split;
 use crate::factors::{factorize, smallest_factor};
 use crate::planner::{supports_rader, FftPlan, RADER_PLANS};
-use crate::{interleaved, Complex, FftRoots, Roots, SimdBackend, MAX_SIMD_LANES};
+use crate::{interleaved, Complex, FftRoots, FftScalar, Roots, SimdBackend, MAX_SIMD_LANES};
 
 // Rader reduces a prime-length transform to a cyclic convolution of length N-1.
 // The inner transform uses fixed N-element storage because stable Rust cannot
 // express N-1 as a generic array length or FFT type.
 pub(crate) struct Rader<const N: usize, const INVERSE: bool>;
+
+pub(crate) trait RaderProduct: FftScalar {
+    #[inline(always)]
+    fn product<const N: usize, const INVERSE: bool>(bins: &mut [Complex<Self>]) {
+        interleaved::multiply_spectrum(
+            bins,
+            &Rader::<N, INVERSE>::NORMALIZED[..N - 1],
+            Self::from_f64,
+        );
+    }
+}
+
+impl RaderProduct for f64 {}
+impl RaderProduct for f32 {
+    #[cfg(feature = "planner-audit-rader-f32")]
+    #[inline(always)]
+    fn product<const N: usize, const INVERSE: bool>(bins: &mut [Complex<Self>]) {
+        // Round only after both the DFT and normalization in double precision.
+        let kernel = const {
+            let mut table = [Complex::new(0.0f32, 0.0); N];
+            let mut i = 0;
+            while i + 1 < N {
+                let z = Rader::<N, INVERSE>::NORMALIZED[i];
+                table[i] = Complex::new(z.re as f32, z.im as f32);
+                i += 1;
+            }
+            table
+        };
+        interleaved::multiply_spectrum(bins, &kernel[..N - 1], core::convert::identity);
+    }
+}
 
 impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     const ACTIVE: bool = RADER_PLANS.slot[N] != usize::MAX || (N >= 160 && supports_rader(N));
@@ -82,9 +113,19 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         spectrum
     };
 
-    // Fold normalization into
-    // the fixed spectrum so the final permutation only adds the DC offset.
-    pub(crate) fn convolve<T: FftRoots<M>, const M: usize>(
+    // Fold normalization into the fixed spectrum before rounding.
+    const NORMALIZED: [Complex<f64>; N] = {
+        let mut k = Self::KERNEL_FFT;
+        let mut i = 0;
+        while i < Self::LEN {
+            k[i].re /= Self::LEN as f64;
+            k[i].im /= Self::LEN as f64;
+            i += 1;
+        }
+        k
+    };
+
+    pub(crate) fn convolve<T: FftRoots<M> + RaderProduct, const M: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
     ) {
@@ -94,23 +135,13 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         FftPlan::<M, false>::apply_rader_inner::<T>(&values, &mut spectrum);
         // The inner DC bin already sums every sample except input[0].
         output[0] = input[0] + spectrum[0];
-        let kernel = const {
-            let mut k = Self::KERNEL_FFT;
-            let mut i = 0;
-            while i < Self::LEN {
-                k[i].re /= Self::LEN as f64;
-                k[i].im /= Self::LEN as f64;
-                i += 1;
-            }
-            k
-        };
         if let Some(run) = const { interleaved::fused::select::<T, M>() } {
             if cfg!(feature = "planner-audit-grouped") {
-                interleaved::multiply_spectrum(&mut spectrum, &kernel[..M]);
+                T::product::<N, INVERSE>(&mut spectrum);
             }
-            run(&spectrum, &mut values, &kernel[..M]);
+            run(&spectrum, &mut values, &Self::NORMALIZED[..M]);
         } else {
-            interleaved::multiply_spectrum(&mut spectrum, &kernel[..M]);
+            T::product::<N, INVERSE>(&mut spectrum);
             FftPlan::<M, true>::apply_rader_inner::<T>(&spectrum, &mut values);
         }
         output[1] = input[0] + values[0];
