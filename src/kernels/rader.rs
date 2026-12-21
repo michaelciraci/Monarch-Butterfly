@@ -29,7 +29,7 @@ impl RaderProduct for f64 {}
 impl RaderProduct for f32 {
     #[inline(always)]
     fn product<const N: usize, const INVERSE: bool>(bins: &mut [Complex<Self>]) {
-        if !const { crate::planner::precompute_rader_f32(N, Self::Simd::LANES) } {
+        if !const { crate::planner::precompute_rader_f32(Self::Simd::LANES) } {
             Self::convert_product::<N, INVERSE>(bins);
             return;
         }

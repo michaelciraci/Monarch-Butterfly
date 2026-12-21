@@ -22,8 +22,9 @@ SSE2_COLUMNS = '60,61,70,71,72,73,78,79,88,89,96,97,112,113'
 F32_STUDIES = {
     'tails': (PRIME_TAIL, {'scalar': 'scalar-tail', 'overlap': 'prime-tail', 'narrow': 'narrow-tail'}),
     'acc': ('41,53,59,67,83,107,149,167,173,179', {'one': 'acc1', 'two': 'acc2', 'four': 'acc4'}),
-    # Remaining f32 Rader candidates paired with their inner FFT controls.
-    'rader': ('70,71,78,79,100,101,126,127,130,131,136,137,138,139,150,151', {'typed': 'rader-f32'}),
+    # Newly promoted primes and their inner FFTs. Include the unrelated
+    # 145, 152 and 160 regressions as controls alongside 136.
+    'rader': ('70,71,78,79,100,101,126,127,130,131,136,137,138,139,145,150,151,152,160', {'typed': 'rader-f32'}),
     'rader-large': ('156,157,162,163,180,181,190,191,192,193,196,197,198,199', {'typed': 'rader-f32'}),
 }
 
@@ -33,6 +34,20 @@ SSE2_VARIANTS = {
     'outlined': ['simd-audit-sse2', 'planner-audit-outline'],
     'both': ['planner-audit-columns', 'planner-audit-outline'],
 }
+
+
+def f32_study(study, backend, machine):
+    sample, experiments = F32_STUDIES[study]
+    if study in ('rader', 'rader-large'):
+        # Production already uses pre-rounded kernels on AVX. Compare
+        # against runtime conversion there. Native x86 can select either
+        # SSE2 or AVX depending on compiler flags, so expose both controls.
+        converted = {'converted': 'rader-convert'}
+        if backend in ('avx', 'fma'):
+            experiments = converted
+        elif machine == 'x86_64' and backend is None:
+            experiments = {**experiments, **converted}
+    return sample, experiments
 
 
 def extra_pairs(variants):
@@ -104,7 +119,7 @@ def main():
     if args.backend and not args.f32_study:
         parser.error('--backend requires --f32-study')
     if args.f32_study:
-        sample, experiments = F32_STUDIES[args.f32_study]
+        sample, experiments = f32_study(args.f32_study, args.backend, machine)
         if args.f32_study == 'tails' and args.backend not in ('avx', 'fma'):
             parser.error('narrow tails require --backend avx or fma')
     sizes = sizes_from_spec(args.sizes or sample)

@@ -212,6 +212,27 @@ to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
+### Rader spectrum checks
+
+AVX and AVX+FMA precompute the normalized f32 spectrum. The two focused
+samples cover the 15 most recently promoted primes and their inner FFTs.
+Lengths 136, 145, 152 and 160 also serve as regression controls.
+
+```sh
+for backend in avx fma; do
+  for study in rader rader-large; do
+    python3 -B crates/benches/quick.py --f32-study "$study" --backend "$backend" \
+      --accuracy --trials 8 --output "target/$study-$backend.json"
+  done
+done
+```
+
+On these backends, `converted/default` above one favors production.
+The `converted` build converts f64 coefficients during multiplication.
+On SSE2 and NEON, production still performs that conversion, so
+`typed/default` below one favors precomputation. Without an explicit
+backend on x86-64 the harness includes both controls.
+
 ### Paired planner experiments
 
 On a matching branch push, **Focused FFT benchmarks** runs four paired

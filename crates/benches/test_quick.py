@@ -11,23 +11,35 @@ from analyze_families import planner
 
 
 class FocusedBenchmarks(unittest.TestCase):
-    def test_rader_studies_cover_remaining_avx_primes_with_inner_controls(self):
-        promoted = {61, 73, 89, 97, 103, 109, 113}
+    def test_rader_studies_cover_new_avx_primes_with_controls(self):
+        original = {61, 73, 89, 97, 103, 109, 113}
         candidates = []
         for study in ('rader', 'rader-large'):
             sizes = quick.sizes_from_spec(quick.F32_STUDIES[study][0])
-            primes = sizes[1::2]
-            self.assertEqual(sizes[::2], [p - 1 for p in primes])
+            primes = [n for n in sizes if planner(n, 'f32', True, 'AVX') == 'interleaved-rader']
+            controls = [145, 152, 160] if study == 'rader' else []
+            self.assertCountEqual(sizes, primes + [p - 1 for p in primes] + controls)
+            self.assertLessEqual(len(sizes), 20)
             candidates.extend(primes)
         for backend in ('AVX', 'AVX+FMA'):
-            expected = [n for n in range(1, 201) if n not in promoted
+            expected = [n for n in range(1, 201) if n not in original
                         and planner(n, 'f32', True, backend) == 'interleaved-rader']
             self.assertCountEqual(candidates, expected)
 
+    def test_rader_controls_follow_backend(self):
+        for study in ('rader', 'rader-large'):
+            typed = {'typed': 'rader-f32'}
+            converted = {'converted': 'rader-convert'}
+            for backend in ('avx', 'fma'):
+                self.assertEqual(quick.f32_study(study, backend, 'x86_64')[1], converted)
+            self.assertEqual(quick.f32_study(study, 'sse2', 'x86_64')[1], typed)
+            self.assertEqual(quick.f32_study(study, 'neon', 'arm64')[1], typed)
+            self.assertEqual(quick.f32_study(study, None, 'x86_64')[1], {**typed, **converted})
+
     def test_f32_studies_check_and_time_matching_variants(self):
         for study, flags in [('tails', ['scalar-tail', 'prime-tail', 'narrow-tail']),
-                             ('acc', ['acc1', 'acc2', 'acc4']), ('rader', ['rader-f32']),
-                             ('rader-large', ['rader-f32'])]:
+                             ('acc', ['acc1', 'acc2', 'acc4']), ('rader', ['rader-convert']),
+                             ('rader-large', ['rader-convert'])]:
             with self.subTest(study=study), TemporaryDirectory() as tmp:
                 args = ['quick.py', '--f32-study', study, '--backend', 'fma', '--accuracy',
                         '--trials', '8', '--output', str(Path(tmp) / 'quick.json')]

@@ -36,7 +36,9 @@ planner-audit-narrow-tail = []
 planner-audit-acc1 = []
 planner-audit-acc2 = []
 planner-audit-acc4 = []
+# Force a pre-rounded spectrum or the runtime conversion baseline.
 planner-audit-rader-f32 = []
+planner-audit-rader-convert = []
 planner-audit-grouped = ["simd-audit-sse2"]
 
 [dependencies]

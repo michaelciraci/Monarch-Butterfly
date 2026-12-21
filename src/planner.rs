@@ -9,12 +9,13 @@ use crate::kernels::{
 };
 use crate::{interleaved, Complex, FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_LEN};
 
-// Pre-round the normalized Rader spectrum for the measured AVX f32 plans.
-pub(crate) const fn precompute_rader_f32(n: usize, lanes: usize) -> bool {
+// All AVX f32 Rader plans use pre-rounded spectra. Other backends
+// still convert the normalized f64 coefficients during multiplication.
+pub(crate) const fn precompute_rader_f32(lanes: usize) -> bool {
     cfg!(feature = "planner-audit-rader-f32")
         || (cfg!(target_arch = "x86_64")
             && lanes == 8
-            && matches!(n, 61 | 73 | 89 | 97 | 103 | 109 | 113))
+            && !cfg!(feature = "planner-audit-rader-convert"))
 }
 
 // Four-lane tails won in both directions on all four AVX and AVX+FMA
@@ -324,19 +325,16 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 
 #[test]
 fn precomputed_rader_scope() {
-    for n in 1..=MAX_LEN {
-        for lanes in [1, 4, 8] {
-            let measured = cfg!(target_arch = "x86_64")
-                && lanes == 8
-                && [61, 73, 89, 97, 103, 109, 113].contains(&n);
-            assert_eq!(
-                precompute_rader_f32(n, lanes),
-                measured || cfg!(feature = "planner-audit-rader-f32")
-            );
-            if measured {
-                assert!(prefer_interleaved_rader::<f32>(n, lanes));
-            }
-        }
+    for lanes in [1, 2, 4, 8] {
+        let avx = cfg!(target_arch = "x86_64") && lanes == 8;
+        let expected = if cfg!(feature = "planner-audit-rader-f32") {
+            true
+        } else if cfg!(feature = "planner-audit-rader-convert") {
+            false
+        } else {
+            avx
+        };
+        assert_eq!(precompute_rader_f32(lanes), expected);
     }
 }
 
