@@ -205,6 +205,48 @@ jobs:
             cpu.txt
           if-no-files-found: error
 
+  power-x86:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2]
+    env:
+      CARGO_BUILD_JOBS: '1'
+      RUSTFLAGS: '-C target-cpu=native'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare x86 power-of-two kernels
+        run: |
+          set -eo pipefail
+          rustup update stable --no-self-update
+          rustup default stable
+          LC_ALL=C lscpu > cpu.txt
+          rustc -vV > compiler.txt
+          rustc --print cfg -C target-cpu=native >> compiler.txt
+          grep -Fx 'target_feature="avx"' compiler.txt
+          grep -Fx 'target_feature="fma"' compiler.txt
+          python3 -B crates/benches/quick.py --power-audit --accuracy --perf --trials 12 \
+            --output audit.json | tee audit.txt
+          {
+            echo '### x86 powers (default is balanced radix-8)'
+            grep 'Model name' cpu.txt
+            tail -33 audit.txt | sed 's/^/    /'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 -B crates/benches/power_asm.py --power-audit --output assembly
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: power-x86-${{ matrix.replica }}
+          path: |
+            audit.*
+            cpu.txt
+            compiler.txt
+            assembly/
+          if-no-files-found: error
+
   headroom:
     needs: benchmark
     runs-on: ubuntu-24.04

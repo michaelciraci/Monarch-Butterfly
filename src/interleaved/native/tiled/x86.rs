@@ -59,6 +59,25 @@ impl Tile<f64, 2> for crate::simd::sse2::F64 {
 
 #[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
 impl Tile<f32, 8> for crate::simd::F32 {
+    #[cfg(feature = "planner-audit-power-packed")]
+    #[inline(always)]
+    fn packed_product(x: [Complex<f32>; 4], roots: [Complex<f32>; 4]) -> [Complex<f32>; 4] {
+        // SAFETY: AVX is enabled. Four repr(C) complex pairs occupy one
+        // vector. FMA is used only when enabled for this backend.
+        unsafe {
+            let a: __m256 = core::mem::transmute(x);
+            let b: __m256 = core::mem::transmute(roots);
+            let re = _mm256_moveldup_ps(b);
+            let cross = _mm256_mul_ps(_mm256_permute_ps::<0xb1>(a), _mm256_movehdup_ps(b));
+            let y = if crate::simd::USE_FMA {
+                _mm256_fmaddsub_ps(a, re, cross)
+            } else {
+                _mm256_addsub_ps(_mm256_mul_ps(a, re), cross)
+            };
+            core::mem::transmute::<__m256, [Complex<f32>; 4]>(y)
+        }
+    }
+
     #[inline(always)]
     fn split(x: &[Complex<f32>; 8]) -> (__m256, __m256) {
         // SAFETY: AVX is enabled. The two loads cover eight repr(C) pairs.
@@ -112,6 +131,28 @@ impl Tile<f32, 8> for crate::simd::F32 {
 
 #[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
 impl Tile<f64, 4> for crate::simd::F64 {
+    #[cfg(feature = "planner-audit-power-packed")]
+    #[inline(always)]
+    fn packed_product(x: [Complex<f64>; 4], roots: [Complex<f64>; 4]) -> [Complex<f64>; 4] {
+        // SAFETY: AVX is enabled. Each 256-bit half holds two repr(C)
+        // pairs. USE_FMA guards the alternating fused operation.
+        unsafe {
+            let a: [__m256d; 2] = core::mem::transmute(x);
+            let b: [__m256d; 2] = core::mem::transmute(roots);
+            let y = core::array::from_fn(|i| {
+                let re = _mm256_movedup_pd(b[i]);
+                let im = _mm256_permute_pd::<0xf>(b[i]);
+                let cross = _mm256_mul_pd(_mm256_permute_pd::<0x5>(a[i]), im);
+                if crate::simd::USE_FMA {
+                    _mm256_fmaddsub_pd(a[i], re, cross)
+                } else {
+                    _mm256_addsub_pd(_mm256_mul_pd(a[i], re), cross)
+                }
+            });
+            core::mem::transmute::<[__m256d; 2], [Complex<f64>; 4]>(y)
+        }
+    }
+
     #[inline(always)]
     fn split(x: &[Complex<f64>; 4]) -> (__m256d, __m256d) {
         // SAFETY: AVX is enabled. The two loads cover four repr(C) pairs.

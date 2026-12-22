@@ -5,6 +5,7 @@
 use super::{butterfly, Complex, FftRoots, FftScalar, Pack, SimdBackend};
 use crate::factors::factorize;
 use core::array::from_fn;
+use core::mem::MaybeUninit;
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
@@ -14,6 +15,12 @@ pub(crate) mod power;
 mod x86;
 
 pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
+    #[cfg(feature = "planner-audit-power-packed")]
+    #[inline(always)]
+    fn packed_product(x: [Complex<T>; 4], roots: [Complex<T>; 4]) -> [Complex<T>; 4] {
+        crate::interleaved::Row(x).mul_roots(roots).0
+    }
+
     fn split(x: &[Complex<T>; W]) -> (Self::Vector, Self::Vector);
     fn join(re: Self::Vector, im: Self::Vector, out: &mut [Complex<T>; W]);
     fn transpose(rows: [Self::Vector; W]) -> [Self::Vector; W];
@@ -187,15 +194,20 @@ fn column_fft<
     const POWER: bool,
     F: Fn(usize) -> Pack<T, B>,
 >(
-    bins: &mut [Pack<T, B>; D],
+    bins: &mut [MaybeUninit<Pack<T, B>>; D],
     read: F,
-) {
+) -> &[Pack<T, B>] {
     // Select before monomorphization. The small butterfly catalogue is bounded.
     let run = const {
-        let kernel: fn(&mut [Pack<T, B>; D], F) = match POWER {
+        type Kernel<V, Reader, const LEN: usize> = fn(&mut [MaybeUninit<V>; LEN], Reader) -> &[V];
+        let kernel: Kernel<Pack<T, B>, F, D> = match POWER {
             #[cfg(feature = "planner-audit-power-block")]
-            true => power::columns::<T, B, N, INVERSE, D, F>,
-            _ => |out, read| *out = butterfly::<Pack<T, B>, N, INVERSE, D, F>(read),
+            true => |out, read| {
+                power::columns::<T, _, N, INVERSE, D>(out, read, super::MixedValue::mul_root)
+            },
+            _ => |out, read| {
+                out.write_copy_of_slice(&butterfly::<Pack<T, B>, N, INVERSE, D, F>(read))
+            },
         };
         kernel
     };
@@ -219,7 +231,6 @@ fn passes<
 ) {
     assert_eq!(B::LANES, W);
     assert_eq!(H * C, N);
-    use core::mem::MaybeUninit;
     let initial = if POWER {
         const {
             assert!(!POWER || (H == STRIDE && H.is_multiple_of(W) && C.is_multiple_of(W)));
@@ -256,11 +267,16 @@ fn passes<
         re: B::splat(T::zero()),
         im: B::splat(T::zero()),
     };
-    let mut bins = [zero; H];
+    let slot = if POWER && cfg!(feature = "planner-audit-power-nozero") {
+        MaybeUninit::uninit()
+    } else {
+        MaybeUninit::new(zero)
+    };
+    let mut storage = [slot; H];
     first_tiles::<H, C, W>(
         #[inline(always)]
         |c, columns| {
-            column_fft::<T, B, N, INVERSE, H, POWER, _>(&mut bins, |r| {
+            let bins = column_fft::<T, B, N, INVERSE, H, POWER, _>(&mut storage, |r| {
                 let (re, im) = B::split(input[r * C + c..].first_chunk().unwrap());
                 Pack { re, im }
             });
@@ -315,10 +331,10 @@ fn passes<
             &*im.as_ptr().cast::<[[T; STRIDE]; C]>(),
         )
     };
-    let mut bins = [zero; C];
+    let mut storage = [slot; C];
     for g in 0..H.div_ceil(W) {
         let c = start::<H, W>(g);
-        column_fft::<T, B, N, INVERSE, C, POWER, _>(&mut bins, |r| Pack {
+        let bins = column_fft::<T, B, N, INVERSE, C, POWER, _>(&mut storage, |r| Pack {
             re: load(&re[r], c),
             im: load(&im[r], c),
         });

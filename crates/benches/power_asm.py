@@ -9,7 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 import plan_asm
-from quick import POWERS, POWER_FEATURES, ROOT
+from quick import POWERS, POWER_AUDIT, POWER_FEATURES, ROOT
 
 
 def counts(body):
@@ -18,6 +18,7 @@ def counts(body):
     ops = [line.strip() for line in body.splitlines() if re.match(r'^\s*[a-z]', line)]
     stats['memory_sites'] = sum(bool(re.search(r'\([^)]*%|\[(?:sp|x\d+)', line))
                                 and not line.startswith(('lea', 'nop')) for line in ops)
+    stats['alternating_fma'] = sum(line.startswith(('vfmaddsub', 'vfmsubadd')) for line in ops)
     for name in ('memcpy', 'memset', 'memmove'):
         stats[name] = sum(name in line for line in ops)
     return stats
@@ -26,6 +27,7 @@ def counts(body):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--power-audit', action='store_true')
     parser.add_argument('--target')
     parser.add_argument('--flags', default=os.environ.get('RUSTFLAGS', '-C target-cpu=native'))
     args = parser.parse_args()
@@ -33,7 +35,8 @@ def main():
     target = ['--target', args.target] if args.target else []
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
-        for name, features in POWER_FEATURES.items():
+        variants = POWER_AUDIT if args.power_audit else POWER_FEATURES
+        for name, features in variants.items():
             artifacts = subprocess.check_output(
                 ['cargo', 'build', '--release', '--locked', '--lib', *target, '--features',
                  ','.join(features), '--message-format=json-render-diagnostics'],

@@ -4,7 +4,9 @@ import argparse
 import json
 import os
 import platform
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from statistics import geometric_mean, median
 from tempfile import TemporaryDirectory
@@ -15,6 +17,10 @@ from sweep import HARNESS, ROOT, build, measure, reusable_trials, sizes_from_spe
 POWERS = [1 << bits for bits in range(8, 15)]
 POWER_FEATURES = {'default': ['planner-audit-powers'], 'thin8': ['planner-audit-power-thin'],
                   'block4': ['planner-audit-power-block'], 'block8': ['planner-audit-power-eight']}
+
+# Every candidate changes one property of the balanced radix-8 control.
+POWER_AUDIT = {name: ['planner-audit-power-' + ('eight' if name == 'default' else name)]
+               for name in ('default', 'nozero', 'pressure', 'packed', 'rows16', 'rows32')}
 
 # Small, prime, power of two, four-row, and pressure-sensitive transforms.
 SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
@@ -140,6 +146,30 @@ def report(rows, variants, trials):
         print(f'{precision} wins / {len(groups):2}       ', *(f'{sum(x < 1 for x in c):11}' for c in zip(*groups)))
 
 
+def power_counters(directory, variants, sizes):
+    """Optional Linux counters. Store perf's raw CSV including multiplexing coverage."""
+    if not shutil.which('perf'):
+        return {'unavailable': 'perf not installed'}
+    command = ['perf', 'stat', '-x,', '-e', 'cycles:u,instructions:u,cache-references:u,cache-misses:u']
+    env = dict(os.environ, LC_ALL='C', FFT_TRIAL='0')
+    check = subprocess.run([*command, '--', 'true'], env=env, capture_output=True, text=True)
+    if check.returncode or '<not supported>' in check.stderr:
+        return {'unavailable': check.stderr.strip()}
+    counters = {}
+    for name in variants:
+        counters[name] = {}
+        for n in sizes:
+            for precision in ('f32', 'f64'):
+                for direction in ('Forward', 'Inverse'):
+                    case = f'{n},{precision},{direction}'
+                    result = subprocess.run([*command, '--', str(directory / name)],
+                                            env=dict(env, FFT_PROFILE=case), capture_output=True, text=True)
+                    if result.returncode or result.stdout.strip() != case + ',2048':
+                        raise RuntimeError(f'{name} profiling failed for {case}: {result.stderr}')
+                    counters[name][case] = result.stderr.strip()
+    return counters
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -147,6 +177,7 @@ def main():
                       help='compare standalone mixed-radix schedules')
     mode.add_argument('--strip', choices=('avx', 'fma', 'sse2', 'neon'),
                       help='compare the single-vector schedule and cost selector')
+    mode.add_argument('--power-audit', action='store_true', help='compare radix-8 storage, schedule, layout and shapes')
     mode.add_argument('--powers', action='store_true', help='compare staged and blocked powers of two, 256 to 16384')
     mode.add_argument('--power-8192', action='store_true', help='compare radix-2 and radix-4 upper stages at 8192')
     mode.add_argument('--extended', action='store_true', help='test unseen lengths 201 through 256')
@@ -165,12 +196,17 @@ def main():
                       help='compare overlapping f32 prime tails on the same backend (default native)')
     mode.add_argument('--f32-study', choices=F32_STUDIES, help='compare f32 schedules with production')
     parser.add_argument('--backend', choices=('avx', 'fma', 'neon', 'sse2'), help='backend for --f32-study')
+    parser.add_argument('--perf', action='store_true', help='collect optional Linux counters after --power-audit')
     parser.add_argument('--accuracy', action='store_true', help='check each variant before timing')
     mode.add_argument('--rader-inner', action='store_true', help='measure Rader and its inner FFTs, comparing outlining on x86-64')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
-    parser.add_argument('--trials', type=int, default=4, help='default 4')
+    parser.add_argument('--trials', type=int, help='default 6 for --power-audit, otherwise 4')
     parser.add_argument('--output', type=Path, default=ROOT / 'target/quick.json')
     args = parser.parse_args()
+    if args.trials is None:
+        args.trials = 6 if args.power_audit else 4
+    if args.perf and not args.power_audit:
+        parser.error('--perf requires --power-audit')
     machine = platform.machine()
     sample = RADER_INNER if args.rader_inner else SAMPLE
     experiments = {}
@@ -211,12 +247,12 @@ def main():
         if args.sizes:
             parser.error('--power-8192 fixes the length at 8192')
         sizes = [8192]
-    elif args.powers:
+    elif args.powers or args.power_audit:
         if machine not in ('x86_64', 'arm64', 'aarch64'):
-            parser.error('--powers needs native x86-64 or ARM64 tiles')
+            parser.error('power studies need native x86-64 or ARM64 tiles')
         sizes = sizes_from_spec(args.sizes, limit=16384) if args.sizes else POWERS
         if not set(sizes).issubset(POWERS):
-            parser.error('--powers requires powers of two from 256 to 16384')
+            parser.error('power studies require powers of two from 256 to 16384')
     else:
         sizes = sizes_from_spec(args.sizes or sample, limit=256 if args.extended or args.future_tiles else 200)
     if args.extended and min(sizes) <= 200:
@@ -233,8 +269,8 @@ def main():
     if args.power_8192:
         features = {'default': ['planner-audit-8192'], 'radix4': ['planner-audit-8192-radix4'],
                     'gather': ['planner-audit-8192-gather'], 'unity': ['planner-audit-8192-unity']}
-    if args.powers:
-        features = POWER_FEATURES
+    if args.powers or args.power_audit:
+        features = POWER_AUDIT if args.power_audit else POWER_FEATURES
     if args.extended:
         features['default'] = ['planner-audit-extended']
     backend = (args.strip or args.tiles or args.schedule or args.convolution or args.bluestein
@@ -263,7 +299,7 @@ def main():
                 if flags:
                     cmd.extend(['--features', ','.join(flags)])
                 env = dict(os.environ, FFT_SIZES=','.join(map(str, sizes)))
-                if args.powers:
+                if args.powers or args.power_audit:
                     env.setdefault('RUST_MIN_STACK', '16777216')
                 subprocess.run(cmd, cwd=ROOT, env=env, check=True)
             build(HARNESS, ROOT / 'target/quick', Path(tmp) / name, sizes, flags)
@@ -279,6 +315,9 @@ def main():
                 order = order[i:] + order[:i]
                 if trial % 6 >= 3:
                     order.reverse()
+            elif len(order) == 6:
+                # Each plan follows every other plan once per six trials.
+                order = [order[(trial + offset) % 6] for offset in (0, 1, 5, 2, 4, 3)]
             elif len(order) == 4:
                 # Balance positions and immediate predecessors over four trials.
                 order = [order[(trial + offset) % 4] for offset in (0, 1, 3, 2)]
@@ -293,6 +332,10 @@ def main():
             print(f'{machine}  Monarch vs RustFFT {label}')
             report(samples, variants, args.trials)
             result['references'][ref] = samples
+        if args.perf:
+            result['perf'] = power_counters(Path(tmp), variants, sizes)
+            if 'unavailable' in result['perf']:
+                print('Skipping hardware counters.', result['perf']['unavailable'], file=sys.stderr)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + '\n')
 

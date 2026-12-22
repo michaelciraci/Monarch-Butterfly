@@ -50,6 +50,27 @@ fn compare<T: FftRoots<N> + FftNum, const N: usize, const INVERSE: bool>(trial: 
     } else {
         FftDirection::Forward
     };
+    // A separate perf-stat launch runs only the requested Monarch case.
+    // Keep the regular paired measurements and reference setup out of it.
+    if N >= 256 {
+        if let Ok(case) = std::env::var("FFT_PROFILE") {
+            let precision = std::any::type_name::<T>();
+            if case == format!("{N},{precision},{direction:?}") {
+                for _ in 0..2048 {
+                    let x = black_box(&input.0);
+                    let y = black_box(&mut output.0);
+                    if INVERSE {
+                        ifft::<N, _>(x, y);
+                    } else {
+                        fft::<N, _>(x, y);
+                    }
+                    black_box(&output.0);
+                }
+                println!("{case},2048");
+            }
+            return;
+        }
+    }
     let plan = match std::env::var("FFT_REFERENCE").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("auto") => {
             FftPlanner::<T>::new().plan_fft(N, direction)

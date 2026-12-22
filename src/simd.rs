@@ -148,7 +148,7 @@ pub(crate) type F64 = ScalarBackend<f64>;
 // The AVX-only benchmark separates vector width from fused arithmetic.
 // SSE2 overrides both features when all audit switches are enabled.
 #[cfg(target_arch = "x86_64")]
-const USE_FMA: bool = cfg!(all(
+pub(crate) const USE_FMA: bool = cfg!(all(
     target_feature = "avx",
     target_feature = "fma",
     not(feature = "simd-audit-sse2"),

@@ -1,4 +1,5 @@
 import io
+from collections import Counter
 import json
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 import quick
 import power_asm
+import plan_asm
 from analyze_families import planner
 
 
@@ -55,6 +57,53 @@ class FocusedBenchmarks(unittest.TestCase):
             self.assertEqual([c.args[-2:] for c in build.call_args_list],
                              [([8192], ['planner-audit-8192' + suffix]) for suffix in ('', '-radix4', '-gather', '-unity')])
             self.assertEqual(list(json.loads(out.read_text())['references']), ['auto'])
+
+    def test_power_audit_balances_positions_and_predecessors(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'audit.json'
+            args = ['quick.py', '--power-audit', '--sizes', '256,8192', '--output', str(out)]
+            with patch('sys.argv', args), patch.object(quick, 'build') as build, \
+                    patch.object(quick, 'measure', return_value=[]) as measure, patch.object(quick, 'report'), \
+                    patch.object(quick.platform, 'machine', return_value='x86_64'), redirect_stdout(io.StringIO()):
+                quick.main()
+            self.assertEqual([c.args[-2:] for c in build.call_args_list],
+                             [([256, 8192], ['planner-audit-power-' + f])
+                              for f in ('eight', 'nozero', 'pressure', 'packed', 'rows16', 'rows32')])
+            names = [c.args[1] for c in measure.call_args_list]
+            self.assertEqual(len(names), 36)
+            launches = [names[i:i + 6] for i in range(0, 36, 6)]
+            for position in zip(*launches):
+                self.assertEqual(set(position), set(quick.POWER_AUDIT))
+            pairs = Counter(pair for row in launches for pair in zip(row, row[1:]))
+            self.assertEqual(len(pairs), 30)
+            self.assertEqual(set(pairs.values()), {1})
+
+    def test_power_counter_fallback_and_grid(self):
+        with patch.object(quick.shutil, 'which', return_value=None):
+            self.assertIn('unavailable', quick.power_counters(Path('.'), ['packed'], [8192]))
+
+        def launch(cmd, env, **kwargs):
+            case = env.get('FFT_PROFILE')
+            return quick.subprocess.CompletedProcess(cmd, 0, case + ',2048' if case else '', '123,,cycles:u')
+
+        with patch.object(quick.shutil, 'which', return_value='perf'), \
+                patch.object(quick.subprocess, 'run', side_effect=launch):
+            samples = quick.power_counters(Path('.'), ['packed'], [8192])
+            self.assertEqual(len(samples['packed']), 4)
+            self.assertEqual(samples['packed']['8192,f64,Inverse'], '123,,cycles:u')
+
+    def test_power_spills(self):
+        remarks = """note: stack-frame-layout (analysis):
+      Function: probe_forward
+      Offset: [SP-8], Type: Spill, Align: 16, Size: 8
+      Offset: [SP-72], Type: Variable, Align: 8, Size: 64
+      Offset: [SP-104], Type: Spill, Align: 32, Size: 32
+note: stack-frame-layout (analysis):
+      Function: _probe_inverse
+      Offset: [SP-8], Type: Variable, Align: 8, Size: 8
+"""
+        self.assertEqual(plan_asm.spill_slots(remarks), {'probe_forward': 40, 'probe_inverse': 0})
+        self.assertEqual(power_asm.counts('vfmaddsub231pd %ymm2, %ymm1, %ymm0')['alternating_fma'], 1)
 
     def test_power_memory_sites(self):
         stats = power_asm.counts("leaq 8(%rsp), %rax\nvmovups (%rax), %ymm0\n"

@@ -64,6 +64,23 @@ def symbols(sizes):
             for direction, fn in [('forward', 'fft'), ('inverse', 'ifft')]}
 
 
+def spill_slots(remarks):
+    """LLVM frame slots, including saved registers. These are static sizes."""
+    slots = {}
+    current = None
+    for line in remarks.splitlines():
+        if line.startswith('note:'):
+            current = None
+        name = re.match(r"\s*Function: _?(probe_\w+)", line)
+        if name:
+            current = name[1]
+            slots[current] = 0
+        size = re.search(r"Type: Spill,.*Size: (\d+)", line)
+        if current and size:
+            slots[current] += int(size[1])
+    return slots
+
+
 def probe(work, artifacts, sizes, flags, archive, *, counter=counts, obj=None, stack=False):
     libs = {}
     for line in artifacts.splitlines():
@@ -89,7 +106,7 @@ def probe(work, artifacts, sizes, flags, archive, *, counter=counts, obj=None, s
     else:
         cmd.append(f'--emit=asm={dest},obj={obj}')
     if stack:
-        cmd.extend(['-C', 'remark=prolog-epilog'])
+        cmd.extend(['-C', 'remark=prolog-epilog stack-frame-layout'])
     result = subprocess.run([*cmd, str(src)], stderr=subprocess.PIPE if stack else None, text=True)
     if result.returncode and result.stderr:
         raise RuntimeError(result.stderr)
@@ -100,6 +117,9 @@ def probe(work, artifacts, sizes, flags, archive, *, counter=counts, obj=None, s
         frames = re.findall(r"(\d+) stack bytes in function '_?(probe_\w+)'", result.stderr)
         for size, name in frames:
             stats[name]['stack_bytes'] = int(size)
+        for name, size in spill_slots(result.stderr).items():
+            if name in stats:
+                stats[name]['spill_slot_bytes'] = size
         if not frames:
             raise ValueError('missing LLVM stack size remarks')
     with gzip.open(archive, 'wt') as f:

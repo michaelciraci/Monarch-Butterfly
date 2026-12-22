@@ -89,6 +89,57 @@ measurement. To inspect x86 code on an ARM host with the target installed,
 pass `--target x86_64-unknown-linux-gnu --flags '-C target-cpu=x86-64-v3'`
 to `power_asm.py`.
 
+### x86 power-of-two experiments
+
+The two `power-x86` jobs run independently on push. Check the CPU models
+in `power-x86-1` and `power-x86-2` before drawing conclusions across
+processors. GitHub can assign both jobs the same model. Each artifact
+includes the compiler configuration, raw trial times in `audit.json`,
+the ratio table in `audit.txt` and isolated code generation in `assembly/`.
+
+```sh
+export RUSTFLAGS="-C target-cpu=native"
+python3 -B crates/benches/quick.py --power-audit --accuracy --perf --trials 12 \
+  --output target/power-audit.json
+python3 -B crates/benches/power_asm.py --power-audit --output target/power-audit-asm
+```
+
+The control changes between studies. Here `default` is the balanced
+radix-8 plan called `block8` in `--powers`. Each candidate changes one
+aspect of that plan. All six builds use the same seven powers of two.
+Select a subset with `--sizes 4096,8192,16384`.
+
+| Build | What changes | Shape at 8192 |
+|---|---|---|
+| default | Split real and imaginary vectors with initialized column scratch | 128 × 64 |
+| nozero | First butterflies initialize every scratch slot directly | 128 × 64 |
+| pressure | Compute twiddled radix-8 stages as separate even and odd radix-4 passes followed by a merge | 128 × 64 |
+| packed | Keep complex pairs interleaved during arithmetic, transpose and storage | 128 × 64 |
+| rows16 | Hold the first pass at 16 rows | 16 × 512 |
+| rows32 | Hold the first pass at 32 rows | 32 × 256 |
+
+Each six-trial cycle puts every build in every position once and balances
+immediate predecessors. Read `/ref` for wins against RustFFT and `/default`
+for the paired effect of each change. At small lengths some controls
+coincide. The pressure schedule first changes a balanced column at 2048
+(64 × 32). The 16-row plan coincides with the control at 256, and the
+32-row plan coincides at 512 and 1024.
+
+The x86 jobs require AVX and FMA. The packed kernel uses alternating
+subtract/add FMA on adjacent real and imaginary lanes. An AVX-only build
+uses separate multiply and add/subtract. ARM can check the algorithm
+using the portable product. The assembly reports include alternating
+FMA sites and the total bytes LLVM labels as spill slots, including
+saved registers. These sizes do not count dynamic reloads.
+
+Optional `--perf` starts a separate process per case after timing. Offsets
+from process startup and input preparation are included in the counters.
+Each process runs 2048 Monarch transforms for one size, precision and
+direction. The `perf` field stores raw Linux perf CSV for user-mode cycles,
+instructions, cache references and cache misses, including event coverage.
+On hosts without perf or permission to read the counters, check
+`perf.unavailable`. Timing and assembly collection still run.
+
 ### Focused plan headroom
 
 The focused workflow uploads **plan-headroom**. Reproduce it from the
