@@ -34,7 +34,7 @@ def counts(body):
     return out
 
 
-def summarize(asm, names):
+def summarize(asm, names, counter=counts):
     # LLVM can merge identical functions (e.g. forward and inverse at N=1).
     aliases = dict(re.findall(r'(?m)^\s*(?:\.set\s+)?_?(probe_\w+)\s*[,=]\s*_?(probe_\w+)', asm))
     bodies = {}
@@ -51,7 +51,7 @@ def summarize(asm, names):
     stats = {}
     for name in names:
         symbol = aliases.get(name, name)
-        row = counts('\n'.join(bodies.get(symbol, [])))
+        row = counter('\n'.join(bodies.get(symbol, [])))
         if not row['instructions']:
             raise ValueError(f'missing assembly for {name}')
         stats[name] = row
@@ -64,7 +64,7 @@ def symbols(sizes):
             for direction, fn in [('forward', 'fft'), ('inverse', 'ifft')]}
 
 
-def probe(work, artifacts, sizes, flags, archive):
+def probe(work, artifacts, sizes, flags, archive, *, counter=counts, obj=None, stack=False):
     libs = {}
     for line in artifacts.splitlines():
         msg = json.loads(line)
@@ -78,15 +78,30 @@ def probe(work, artifacts, sizes, flags, archive):
         f'#[no_mangle] pub fn {name}(x: &[num_complex::Complex<{p}>; {n}], '
         f'y: &mut [num_complex::Complex<{p}>; {n}]) {{ monarch_butterfly::{fn}::<{n}, {p}>(x,y); }}\n'
         for name, (n, p, fn) in names.items()))
-    cmd = ['rustc', '--edition=2021', '--crate-type=lib', '--emit=asm', '-C', 'opt-level=3', *flags.split()]
+    cmd = ['rustc', '--edition=2021', '--crate-type=lib', '-C', 'opt-level=3', *flags.split()]
     for directory in sorted({p.parent for p in libs.values()}):
         cmd.extend(['-L', f'dependency={directory}'])
     for crate in ('monarch_butterfly', 'num_complex'):
         cmd.extend(['--extern', f'{crate}={libs[crate]}'])
     dest = work / 'probe.s'
-    subprocess.run([*cmd, str(src), '-o', str(dest)], check=True)
+    if obj is None:
+        cmd.extend(['--emit=asm', '-o', str(dest)])
+    else:
+        cmd.append(f'--emit=asm={dest},obj={obj}')
+    if stack:
+        cmd.extend(['-C', 'remark=prolog-epilog'])
+    result = subprocess.run([*cmd, str(src)], stderr=subprocess.PIPE if stack else None, text=True)
+    if result.returncode and result.stderr:
+        raise RuntimeError(result.stderr)
+    result.check_returncode()
     asm = dest.read_text()
-    stats = summarize(asm, names)
+    stats = summarize(asm, names, counter)
+    if stack:
+        frames = re.findall(r"(\d+) stack bytes in function '_?(probe_\w+)'", result.stderr)
+        for size, name in frames:
+            stats[name]['stack_bytes'] = int(size)
+        if not frames:
+            raise ValueError('missing LLVM stack size remarks')
     with gzip.open(archive, 'wt') as f:
         f.write(asm)
     return stats

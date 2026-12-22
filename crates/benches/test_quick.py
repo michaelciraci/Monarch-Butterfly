@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import quick
+import power_asm
 from analyze_families import planner
 
 
@@ -54,6 +55,30 @@ class FocusedBenchmarks(unittest.TestCase):
             self.assertEqual([c.args[-2:] for c in build.call_args_list],
                              [([8192], ['planner-audit-8192' + suffix]) for suffix in ('', '-radix4', '-gather', '-unity')])
             self.assertEqual(list(json.loads(out.read_text())['references']), ['auto'])
+
+    def test_power_memory_sites(self):
+        stats = power_asm.counts("leaq 8(%rsp), %rax\nvmovups (%rax), %ymm0\n"
+                                 "ldr q0, [sp, #16]\nbl memcpy\nstr q0, [x1]")
+        self.assertEqual(stats['memory_sites'], 3)
+        self.assertEqual(stats['memcpy'], 1)
+        self.assertEqual(stats['memset'], 0)
+
+    def test_blocked_powers(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'quick.json'
+            args = ['quick.py', '--powers', '--output', str(out)]
+            with patch('sys.argv', args), patch.object(quick, 'build') as build, \
+                    patch.object(quick, 'measure', return_value=[]), patch.object(quick, 'report'), \
+                    patch.object(quick.platform, 'machine', return_value='arm64'), redirect_stdout(io.StringIO()):
+                quick.main()
+            self.assertEqual([c.args[-2:] for c in build.call_args_list],
+                             [([256, 512, 1024, 2048, 4096, 8192, 16384], ['planner-audit-' + feature])
+                              for feature in ('powers', 'power-thin', 'power-block', 'power-eight')])
+            self.assertEqual(quick.extra_pairs(json.loads(out.read_text())['variants']),
+                             [('block8', 'block4'), ('block8', 'thin8')])
+            with patch('sys.argv', args + ['--sizes', '256,300']), redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                quick.main()
 
     def test_extended_sizes_are_opt_in(self):
         with self.assertRaises(ValueError):

@@ -12,6 +12,10 @@ from tempfile import TemporaryDirectory
 from analyze_families import factors
 from sweep import HARNESS, ROOT, build, measure, reusable_trials, sizes_from_spec
 
+POWERS = [1 << bits for bits in range(8, 15)]
+POWER_FEATURES = {'default': ['planner-audit-powers'], 'thin8': ['planner-audit-power-thin'],
+                  'block4': ['planner-audit-power-block'], 'block8': ['planner-audit-power-eight']}
+
 # Small, prime, power of two, four-row, and pressure-sensitive transforms.
 SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
 # Direct primes, 2p and 3p stages, plus full-vector and unrelated controls.
@@ -81,6 +85,8 @@ def f32_study(study, backend, machine):
 
 
 def extra_pairs(variants):
+    if 'block8' in variants:
+        return [('block8', 'block4'), ('block8', 'thin8')]
     if 'gather' in variants:
         return [('gather', 'radix4'), ('unity', 'gather')]
     if 'tiled' in variants:
@@ -141,6 +147,7 @@ def main():
                       help='compare standalone mixed-radix schedules')
     mode.add_argument('--strip', choices=('avx', 'fma', 'sse2', 'neon'),
                       help='compare the single-vector schedule and cost selector')
+    mode.add_argument('--powers', action='store_true', help='compare staged and blocked powers of two, 256 to 16384')
     mode.add_argument('--power-8192', action='store_true', help='compare radix-2 and radix-4 upper stages at 8192')
     mode.add_argument('--extended', action='store_true', help='test unseen lengths 201 through 256')
     mode.add_argument('--future-tiles', choices=('avx', 'fma', 'sse2', 'neon'),
@@ -204,6 +211,12 @@ def main():
         if args.sizes:
             parser.error('--power-8192 fixes the length at 8192')
         sizes = [8192]
+    elif args.powers:
+        if machine not in ('x86_64', 'arm64', 'aarch64'):
+            parser.error('--powers needs native x86-64 or ARM64 tiles')
+        sizes = sizes_from_spec(args.sizes, limit=16384) if args.sizes else POWERS
+        if not set(sizes).issubset(POWERS):
+            parser.error('--powers requires powers of two from 256 to 16384')
     else:
         sizes = sizes_from_spec(args.sizes or sample, limit=256 if args.extended or args.future_tiles else 200)
     if args.extended and min(sizes) <= 200:
@@ -220,6 +233,8 @@ def main():
     if args.power_8192:
         features = {'default': ['planner-audit-8192'], 'radix4': ['planner-audit-8192-radix4'],
                     'gather': ['planner-audit-8192-gather'], 'unity': ['planner-audit-8192-unity']}
+    if args.powers:
+        features = POWER_FEATURES
     if args.extended:
         features['default'] = ['planner-audit-extended']
     backend = (args.strip or args.tiles or args.schedule or args.convolution or args.bluestein
@@ -247,7 +262,10 @@ def main():
                 cmd = ['cargo', 'test', '--release', '--lib', '--test', 'accuracy']
                 if flags:
                     cmd.extend(['--features', ','.join(flags)])
-                subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, FFT_SIZES=','.join(map(str, sizes))), check=True)
+                env = dict(os.environ, FFT_SIZES=','.join(map(str, sizes)))
+                if args.powers:
+                    env.setdefault('RUST_MIN_STACK', '16777216')
+                subprocess.run(cmd, cwd=ROOT, env=env, check=True)
             build(HARNESS, ROOT / 'target/quick', Path(tmp) / name, sizes, flags)
         references = ['sse'] if 'simd-audit-sse2' in features['default'] else ['auto']
         if args.diagnose == 'sse2':

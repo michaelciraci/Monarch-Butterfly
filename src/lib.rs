@@ -136,6 +136,16 @@ impl FftScalar for f64 {
 #[doc(hidden)]
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
+    #[cfg(all(
+        feature = "planner-audit-power-block",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    fn try_power<const INVERSE: bool>(
+        _input: &[Complex<Self>; N],
+        _output: &mut [Complex<Self>; N],
+    ) -> bool {
+        false
+    }
 
     #[cfg(all(
         feature = "planner-audit-strip",
@@ -215,6 +225,24 @@ macro_rules! rader_kernel {
 macro_rules! impl_fft_roots {
     ($scalar:ty, $narrow:ident) => {
         impl<const N: usize> FftRoots<N> for $scalar {
+            #[cfg(all(
+                feature = "planner-audit-power-block",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            #[inline(always)]
+            fn try_power<const INVERSE: bool>(
+                input: &[Complex<Self>; N],
+                output: &mut [Complex<Self>; N],
+            ) -> bool {
+                interleaved::native::tiled::power::transform::<
+                    Self,
+                    Self::Simd,
+                    N,
+                    INVERSE,
+                    { <Self::Simd as SimdBackend<Self>>::LANES },
+                >(input, output);
+                true
+            }
             #[cfg(all(
                 feature = "planner-audit-strip",
                 any(target_arch = "aarch64", target_arch = "x86_64")

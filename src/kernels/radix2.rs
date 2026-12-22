@@ -58,7 +58,10 @@ macro_rules! radix4_butterfly {
             let load = |i: usize, power: usize| {
                 let re = $output.re[i];
                 let im = $output.im[i];
-                if cfg!(feature = "planner-audit-8192-unity") && N == 8192 && $len == 4 {
+                if cfg!(feature = "planner-audit-8192-unity")
+                    && crate::planner::audit_power(N)
+                    && $len == 4
+                {
                     (re, im)
                 } else {
                     let tw = scalar_twiddle::<N, INVERSE, T>(power * $j * (N / $len));
@@ -132,7 +135,8 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
         bits
     };
 
-    const DEEP_RADIX4: bool = cfg!(feature = "planner-audit-8192-radix4") && N == 8192;
+    const DEEP_RADIX4: bool =
+        cfg!(feature = "planner-audit-8192-radix4") && crate::planner::audit_power(N);
 
     const DIGIT_REVERSED: [usize; N] = {
         let bits = Self::BITS;
@@ -402,6 +406,8 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
                 radix4_stage!(output, 256);
                 radix4_stage!(output, 1024);
                 radix4_stage!(output, 4096);
+                #[cfg(feature = "planner-audit-powers")]
+                radix4_stage!(output, 16384);
             } else {
                 radix2_stage!(output, 32);
                 radix2_stage!(output, 64);
@@ -416,7 +422,11 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
                 }
             }
             #[cfg(feature = "planner-audit-8192")]
-            radix2_stage!(output, 8192);
+            if Self::DEEP_RADIX4 && Self::BITS % 2 == 1 {
+                radix2_stage!(output, N);
+            } else if !Self::DEEP_RADIX4 {
+                radix2_stage!(output, 8192);
+            }
         }
         output
     }

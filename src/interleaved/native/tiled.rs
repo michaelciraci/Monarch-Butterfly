@@ -8,6 +8,8 @@ use core::array::from_fn;
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
+#[cfg(feature = "planner-audit-power-block")]
+pub(crate) mod power;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
@@ -169,10 +171,35 @@ pub(crate) fn transform<
     output: &mut [Complex<T>; N],
 ) {
     if const { H < W } {
-        passes::<T, B, N, INVERSE, H, C, W, W>(input, output);
+        passes::<T, B, N, INVERSE, H, C, W, W, false>(input, output);
     } else {
-        passes::<T, B, N, INVERSE, H, C, W, H>(input, output);
+        passes::<T, B, N, INVERSE, H, C, W, H, false>(input, output);
     }
+}
+
+#[inline(always)]
+fn column_fft<
+    T: FftRoots<N>,
+    B: SimdBackend<T>,
+    const N: usize,
+    const INVERSE: bool,
+    const D: usize,
+    const POWER: bool,
+    F: Fn(usize) -> Pack<T, B>,
+>(
+    bins: &mut [Pack<T, B>; D],
+    read: F,
+) {
+    // Select before monomorphization. The small butterfly catalogue is bounded.
+    let run = const {
+        let kernel: fn(&mut [Pack<T, B>; D], F) = match POWER {
+            #[cfg(feature = "planner-audit-power-block")]
+            true => power::columns::<T, B, N, INVERSE, D, F>,
+            _ => |out, read| *out = butterfly::<Pack<T, B>, N, INVERSE, D, F>(read),
+        };
+        kernel
+    };
+    run(bins, read)
 }
 
 #[inline(always)]
@@ -185,14 +212,24 @@ fn passes<
     const C: usize,
     const W: usize,
     const STRIDE: usize,
+    const POWER: bool,
 >(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
     assert_eq!(B::LANES, W);
     assert_eq!(H * C, N);
-    let mut re = [[T::zero(); STRIDE]; C];
-    let mut im = [[T::zero(); STRIDE]; C];
+    use core::mem::MaybeUninit;
+    let initial = if POWER {
+        const {
+            assert!(!POWER || (H == STRIDE && H.is_multiple_of(W) && C.is_multiple_of(W)));
+        }
+        MaybeUninit::uninit()
+    } else {
+        MaybeUninit::new(T::zero())
+    };
+    let mut re = [[initial; STRIDE]; C];
+    let mut im = [[initial; STRIDE]; C];
     let (wr, wi) = &const {
         let mut re = [[T::ROOT_RE[0]; C]; H];
         let mut im = [[T::ROOT_IM[0]; C]; H];
@@ -213,10 +250,17 @@ fn passes<
         // SAFETY: W equals the backend width and the whole chunk is initialized.
         unsafe { B::load(lanes.as_ptr()) }
     };
+    // Reuse column storage across tiles. Returning long arrays by value
+    // can leave a copy per column group even in optimized builds.
+    let zero = Pack::<T, B> {
+        re: B::splat(T::zero()),
+        im: B::splat(T::zero()),
+    };
+    let mut bins = [zero; H];
     first_tiles::<H, C, W>(
         #[inline(always)]
         |c, columns| {
-            let bins = butterfly::<Pack<T, B>, N, INVERSE, H, _>(|r| {
+            column_fft::<T, B, N, INVERSE, H, POWER, _>(&mut bins, |r| {
                 let (re, im) = B::split(input[r * C + c..].first_chunk().unwrap());
                 Pack { re, im }
             });
@@ -253,20 +297,32 @@ fn passes<
                     let dst_im = im[c + j][r..].first_chunk_mut::<W>().unwrap();
                     // SAFETY: Each destination is a complete writable vector.
                     unsafe {
-                        B::store(dst_re.as_mut_ptr(), real[j]);
-                        B::store(dst_im.as_mut_ptr(), imag[j]);
+                        B::store(dst_re.as_mut_ptr().cast(), real[j]);
+                        B::store(dst_im.as_mut_ptr().cast(), imag[j]);
                     }
                 }
             }
         },
     );
+    // SAFETY: Small plans initialize both matrices before the first pass.
+    // Power plans have exact W-by-W tiles. first_tiles visits every column
+    // group with lanes 0..W, and start visits every row group without
+    // overlap or padding. The two stores above fill every element of both
+    // matrices before this point. MaybeUninit<T> has the layout of T.
+    let (re, im) = unsafe {
+        (
+            &*re.as_ptr().cast::<[[T; STRIDE]; C]>(),
+            &*im.as_ptr().cast::<[[T; STRIDE]; C]>(),
+        )
+    };
+    let mut bins = [zero; C];
     for g in 0..H.div_ceil(W) {
         let c = start::<H, W>(g);
-        let bins = butterfly::<Pack<T, B>, N, INVERSE, C, _>(|r| Pack {
+        column_fft::<T, B, N, INVERSE, C, POWER, _>(&mut bins, |r| Pack {
             re: load(&re[r], c),
             im: load(&im[r], c),
         });
-        for (r, x) in bins.into_iter().enumerate() {
+        for (r, x) in bins.iter().enumerate() {
             if H < W {
                 let mut row = [Complex::new(T::zero(), T::zero()); W];
                 B::join(x.re, x.im, &mut row);

@@ -189,6 +189,14 @@ jobs:
             --output scale-8192.json | tee scale-8192.txt
           echo '### 8192-point FFT (default uses radix-2 upper stages)' >> "$GITHUB_STEP_SUMMARY"
           tail -9 scale-8192.txt | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare power-of-two decompositions
+        run: |
+          set -eo pipefail
+          python3 -B crates/benches/quick.py --powers --accuracy --trials 12 \
+            --output scale-powers.json | tee scale-powers.txt
+          echo '### Power-of-two time ratios (default is staged radix-4)' >> "$GITHUB_STEP_SUMMARY"
+          tail -33 scale-powers.txt | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+          python3 -B crates/benches/power_asm.py --output scale-assembly
       - uses: actions/upload-artifact@v4
         with:
           name: scaling-${{ matrix.runner }}

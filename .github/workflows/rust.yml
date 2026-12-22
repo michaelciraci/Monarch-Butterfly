@@ -51,3 +51,4 @@ jobs:
     - name: Check FFT memory safety
       run: |
         cargo +nightly miri test --test miri_safety
+        cargo +nightly miri test --features planner-audit-power-eight --test miri_safety power_matrix

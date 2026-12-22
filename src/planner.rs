@@ -9,6 +9,11 @@ use crate::kernels::{
 };
 use crate::{interleaved, Complex, FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_LEN};
 
+pub(crate) const fn audit_power(n: usize) -> bool {
+    (cfg!(feature = "planner-audit-8192") && n == 8192)
+        || (cfg!(feature = "planner-audit-powers") && n >= 256 && n <= 16384 && n.is_power_of_two())
+}
+
 // Standalone schedules only. On SSE2, the unrolled passes improved both
 // directions in every paired f32 trial at these lengths. Keep f64 tiled.
 #[cfg(any(target_arch = "x86_64", feature = "planner-audit-short", test))]
@@ -80,7 +85,7 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
 ) {
     const {
         assert!(
-            (N >= 1 && N <= MAX_LEN) || (cfg!(feature = "planner-audit-8192") && N == 8192),
+            (N >= 1 && N <= MAX_LEN) || audit_power(N),
             "FFT size outside supported range"
         );
     }
@@ -95,7 +100,7 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     {
         type Run<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
         let run = const {
-            if N == 8192 {
+            if audit_power(N) {
                 large_power::<N, INVERSE, T> as Run<T, N>
             } else {
                 small::<N, INVERSE, T> as Run<T, N>
@@ -113,6 +118,13 @@ fn large_power<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
+    #[cfg(all(
+        feature = "planner-audit-power-block",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    if T::try_power::<INVERSE>(input, output) {
+        return;
+    }
     #[cfg(feature = "planner-audit-8192-gather")]
     Radix2Butterfly::<N, INVERSE>::gather(input).write_complex(output);
     #[cfg(not(feature = "planner-audit-8192-gather"))]

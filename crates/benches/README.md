@@ -51,6 +51,46 @@ nanoseconds per transform. Accuracy checks exercise broadband input per
 component and the high-dynamic-range ramp by relative L2 error.
 Use release mode with ample stack space for the split buffers.
 
+### Power-of-two decomposition study
+
+Run the seven powers from 256 through 16384 on native ARM64 or x86-64.
+Use `--sizes 4096,8192` to time a subset. These audit builds leave the
+public size range at 1–200.
+
+```sh
+python3 -B crates/benches/quick.py --powers --accuracy --trials 12 \
+  --output target/scale-powers.json
+python3 -B crates/benches/power_asm.py --output target/scale-assembly
+```
+
+| Build | Plan | Shape at 8192 |
+|---|---|---|
+| default | Generalized unity control with a final radix-2 pass for odd bit counts | One staged FFT |
+| thin8 | Radix-8 first pass followed by long SIMD columns | 8 × 1024 |
+| block4 | Split the address bits evenly and prefer radix-4 | 128 × 64 |
+| block8 | Same balanced shape with radix-8 | 128 × 64 |
+
+The three matrix plans load the first butterfly in digit order, multiply by
+cross twiddles while transposing full SIMD tiles, and join the second pass
+directly into the output. Each pass reuses a column buffer. The two passes
+share a split intermediate matrix. Residual stages use radix-2 or radix-4.
+
+The scaling job records paired trials in `scale-powers.json`. Use each
+`/ref` column to judge wins against RustFFT. The extra ratios compare radix
+choice at fixed shape and shape at fixed radix. Four trials balance launch
+positions once. Accuracy uses the broadband and ramp checks above.
+
+`scale-assembly/` contains compressed assembly and JSON per build for
+isolated Monarch wrappers. Linux native probes include symbol bytes from
+`nm`. LLVM reports stack frame bytes, excluding callees. Memory sites,
+stack references, shuffles and references to memory routines are static
+counts. Loop trips, indirect calls and cache behavior require separate
+measurement. To inspect x86 code on an ARM host with the target installed,
+pass `--target x86_64-unknown-linux-gnu --flags '-C target-cpu=x86-64-v3'`
+to `power_asm.py`.
+
+### Focused plan headroom
+
 The focused workflow uploads **plan-headroom**. Reproduce it from the
 quick artifacts of one run with
 
