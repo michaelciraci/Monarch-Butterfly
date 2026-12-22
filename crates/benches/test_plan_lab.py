@@ -195,7 +195,8 @@ _probe_c:
             built[binary] = key
             return doc['targets'][key]['assembly'][name]
 
-        def measure(binary, name, trial):
+        def measure(binary, name, trial, reference):
+            self.assertEqual(reference, 'sse')
             self.assertEqual(len(built), len(targets) * len(doc['variants']))
             key = built[binary]
             launches.append((key, name))

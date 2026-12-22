@@ -73,7 +73,13 @@ def check_revision_build(meta):
         raise ValueError('expected revision benchmarks without planner overrides')
 
 
-def collect(directory, revision, *, sse=False):
+def collect(directory, revision, *, sse=False, auto=False):
+    backends = BACKENDS
+    if sse:
+        backends = (('SSE2 vs SSE4.1', 'x86', 'candidate'),)
+    elif not auto:
+        backends = tuple(('SSE2 vs SSE4.1' if label == 'SSE2' else label, host, metric)
+                         for label, host, metric in BACKENDS)
     scores = {}
     for path in sorted(directory.glob('*/results.json')):
         document = json.loads(path.read_text())
@@ -82,16 +88,20 @@ def collect(directory, revision, *, sse=False):
         if meta['revision'] != revision or meta['dirty_checkout']:
             raise ValueError(f'{path}: expected a clean build of {revision}')
         platform = runner(meta)
-        if sse:
-            if platform != 'x86':
-                continue
+        if sse and platform != 'x86':
+            continue
+        if platform == 'x86' and not auto:
             variant = meta['variants']['candidate']
             if variant.get('feature') != 'simd-audit-sse2' or 'rustfft_sse' not in document:
                 raise ValueError(f'{path}: expected forced SSE2 and RustFFT SSE4.1')
-            document = dict(metadata=dict(meta, variants={'candidate': variant}),
-                            reusable=document['rustfft_sse'])
+            # Replace complete trial pairs, never just the denominator.
+            if sse:
+                document = dict(metadata=dict(meta, variants={'candidate': variant}),
+                                reusable=document['rustfft_sse'])
+            else:
+                others = [r for r in document['reusable'] if r['implementation'] != 'candidate']
+                document = dict(document, reusable=others + document['rustfft_sse'])
         rows = reusable_rows(document)
-        backends = (('SSE2 vs SSE4.1', 'x86', 'candidate'),) if sse else BACKENDS
         if not scores:
             scores = {label: {} for label, _, _ in backends}
         for label, host, metric in backends:
@@ -113,8 +123,9 @@ def collect(directory, revision, *, sse=False):
     return scores
 
 
-def report(scores, revision, output, *, sse=False):
-    print(f'## Reusable buffers — Monarch vs RustFFT at `{revision[:7]}`\n')
+def report(scores, revision, output, *, auto=False):
+    mode = 'automatic reference' if auto else '128-bit SSE reference'
+    print(f'## Reusable buffers — Monarch vs RustFFT ({mode}) at `{revision[:7]}`\n')
     print('| Backend | Monarch wins | RustFFT wins | Ties | Monarch win rate |')
     print('|---|---:|---:|---:|---:|')
     with output.open('w', newline='') as file:
@@ -129,12 +140,10 @@ def report(scores, revision, output, *, sse=False):
             print(f'| {label} | {wins} | {losses} | {ties} | {rate:.2%} |')
     print('\nEach row covers 200 lengths × two precisions × two directions. '
           'The median within-trial time ratio determines the winner.')
-    if sse:
-        print('Diagnostic only. Monarch SSE2 and RustFFT SSE4.1 use 128-bit backends. '
-              'Native compiler flags remain enabled. The automatic scorecard is unchanged.\n')
-        return
-    print('Both libraries reuse the same aligned input and output buffers. '
-          'RustFFT uses automatic planning and `process_immutable_with_scratch`.\n')
+    if not auto:
+        print('Monarch SSE2 and RustFFT SSE4.1 use 128-bit backends with native compiler flags.')
+    print('All other comparisons use automatic planning. ' if not auto else 'RustFFT uses automatic planning. ',
+          'Both libraries reuse aligned buffers with RustFFT `process_immutable_with_scratch`.\n', sep='')
 
 
 if __name__ == '__main__':
@@ -143,10 +152,12 @@ if __name__ == '__main__':
     parser.add_argument('--revision', required=True, help='full commit SHA expected in every shard')
     parser.add_argument('--csv', type=Path, required=True)
     parser.add_argument('--cases-csv', type=Path, help='also save per-case median time ratios')
-    parser.add_argument('--sse', action='store_true', help='score forced SSE2 against RustFFT SSE4.1')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--auto', action='store_true', help='use unrestricted RustFFT for every backend')
+    mode.add_argument('--sse', action='store_true', help='score forced SSE2 against RustFFT SSE4.1')
     args = parser.parse_args()
-    scores = collect(args.directory, args.revision, sse=args.sse)
-    report(scores, args.revision, args.csv, sse=args.sse)
+    scores = collect(args.directory, args.revision, sse=args.sse, auto=args.auto)
+    report(scores, args.revision, args.csv, auto=args.auto)
     if args.cases_csv:
         with args.cases_csv.open('w', newline='') as file:
             writer = csv.writer(file)

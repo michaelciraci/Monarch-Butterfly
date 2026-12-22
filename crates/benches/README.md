@@ -13,14 +13,43 @@ Planning, allocation and output checks are outside the timer. A ratio of
 
 ## Measuring whole plans
 
-The full sweep keeps the five automatic-reference scores. Each x86 shard
-also runs the current forced SSE2 binary with RustFFT's SSE4.1 planner.
-The extra launch alternates before and after the paired block. Both
-backends use 128-bit vectors, but native compiler flags still apply.
-This diagnostic does not simulate an SSE2-only processor. Use
-`scorecard.py --sse` with the same revision and shard directory and
-different output paths. The workflow saves `sse.csv` and `sse-cases.csv`
-alongside the primary results. Older shards lack this reference.
+The primary sweep compares forced Monarch SSE2 with RustFFT SSE4.1.
+Both planners use 128-bit backends. Native compiler flags still apply,
+so the comparison does not simulate an SSE2-only CPU. Other backends
+use automatic RustFFT planning. Each x86 shard times both references
+on the same SSE2 binary, keeping each Monarch timing paired with the
+RustFFT timing from that launch. The paired revision comparison continues
+to use the automatic runs for both revisions.
+
+Use `scorecard.py --auto` for historical comparisons and shards without
+SSE samples. Use `--sse` for the isolated SSE row. Forced SSE2 jobs in
+Quick, Family Audit and Plan Lab use SSE4.1. The SSE diagnostic retains
+both planners. Archived Quick files with only `references.auto` still
+replay against their original reference.
+
+### 8192-point experiment
+
+The focused scaling job runs this separately on Linux x86 and ARM.
+The public range remains 1–200. Only the audit features enable 8192.
+
+```sh
+RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/quick.py \
+  --power-8192 --accuracy --trials 12 --output target/scale-8192.json
+```
+
+| Build | Change from previous row |
+|---|---|
+| default | Extend the split kernel with radix-4 stages through 16 and radix-2 stages through 8192 |
+| radix4 | Use radix-4 through 4096 and one final radix-2 stage |
+| gather | Combine the input permutation and complex-to-split copy |
+| unity | Skip multiplication by 1 + 0i in the first four-point butterflies |
+
+Each trial covers both directions and precisions with reusable buffers
+and RustFFT automatic planning. Each build occupies each launch position
+three times. The report shows paired time ratios. The JSON retains
+nanoseconds per transform. Accuracy checks exercise broadband input per
+component and the high-dynamic-range ramp by relative L2 error.
+Use release mode with ample stack space for the split buffers.
 
 The focused workflow uploads **plan-headroom**. Reproduce it from the
 quick artifacts of one run with
@@ -117,7 +146,7 @@ python3 -B crates/benches/plan_lab.py report target/lab --sizes 9,11,24 > target
 
 Use `native` on ARM. On x86 use `sse2`, `avx` and `fma` in separate
 runs on the same machine. These select Monarch's backend with
-`target-cpu=native`. RustFFT keeps its automatic planner. Avoid concurrent
+`target-cpu=native`. Forced SSE2 uses RustFFT SSE4.1. Other backends use automatic planning. Avoid concurrent
 measurements or builds on that machine. Each invocation creates new files.
 Keep the raw JSON outside disposable build directories for long-term use.
 
@@ -400,7 +429,7 @@ Other sizes passed through `--sizes` serve as unchanged controls.
 Ratios below one favor the numerator. Use `pad384/pad360` to measure
 the effect of convolution length and `fused/pad384` for the combined
 copy and coefficient changes. Check `/default` and `/ref` separately
-to compare with production and automatic RustFFT.
+to compare with production and the selected RustFFT planner.
 
 ### Diagnose x86 losses
 
@@ -428,7 +457,7 @@ SSE2 runs one Monarch binary against RustFFT auto and RustFFT SSE4.1,
 alternating reference order between trials. The JSON keeps them under
 `references.auto` and `references.sse`. This measures the effect of
 switching RustFFT planners, which can change algorithms as well as
-vector width. The production scorecard continues to use auto.
+vector width. The primary scorecard uses SSE4.1 for this row.
 
 ### Replay the AVX 139 regression
 
@@ -520,7 +549,7 @@ python3 -B crates/benches/family_audit.py grouped sse2 family-grouped-x86-1/sse2
 ```
 
 Time changes are geometric means of per-case median candidate/default
-ratios. Wins compare each build with its own RustFFT auto timings. Check
+ratios. Wins compare each build with its own paired RustFFT timings. Check
 reference drift, losses and consistent slowdowns separately from controls.
 Packed Rader at 149 and 173 f64 is a control
 in the direct-prime study. Compare repeated runs separately and keep
@@ -565,7 +594,7 @@ Compare the standalone 112 FFT and its Rader caller at 113 on x86-64.
 python3 -B crates/benches/quick.py --sse2-columns --sizes 112,113 --trials 8
 ```
 
-All four binaries force Monarch SSE2. RustFFT selects its backend automatically.
+All four binaries force Monarch SSE2 and RustFFT SSE4.1.
 Standalone FFTs use the production schedule in every build. The experimental
 `planner-audit-columns` feature enables `simd-audit-sse2` and extends the
 standalone f64 column schedule to Rader's inner FFTs. The experiment also
@@ -614,6 +643,7 @@ combines all four jobs and requires all 800 cases per backend.
 | --- | --- |
 | `reusable.csv` | Wins, losses and ties over 800 cases per backend |
 | `reusable-cases.csv` | Median Monarch/RustFFT ratio for each case |
+| `auto.csv`, `auto-cases.csv` | Same reports using unrestricted RustFFT throughout |
 | `regressions.csv` | Geometric mean time change against the control build |
 | `regression-cases.csv` | Paired ratios and repeated slowdowns by case |
 

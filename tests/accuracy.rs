@@ -14,11 +14,52 @@ mod support;
 
 fn compare<const N: usize, T: FftRoots<N> + rustfft::FftNum>(tolerance: T) {
     let cast = <T as FftScalar>::from_f64;
-    let input: [_; N] =
-        std::array::from_fn(|i| Complex::new(cast(i as f64 + 7.0), cast((i * i % 31) as f64)));
+    // A long ramp has a large DC term and severe cancellation in individual
+    // components. Exercise every bin with bounded, broadband input as well.
+    let mut state = 17u32;
+    let mut sample = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        cast(state as f64 / u32::MAX as f64 - 0.5)
+    };
+    let input: [_; N] = std::array::from_fn(|i| {
+        if N == 8192 {
+            Complex::new(sample(), sample())
+        } else {
+            Complex::new(cast(i as f64 + 7.0), cast((i * i % 31) as f64))
+        }
+    });
     let mut planner = ReferencePlanner::new();
     let forward = planner.plan_fft_forward(N);
     let inverse = planner.plan_fft_inverse(N);
+    if N == 8192 {
+        let ramp: Vec<_> = (0..N)
+            .map(|i| Complex::new(cast(i as f64 + 7.0), cast((i * i % 31) as f64)))
+            .collect();
+        for (transform, plan) in [
+            (fft::<N, T> as Transform<T>, &forward),
+            (ifft::<N, T>, &inverse),
+        ] {
+            let mut actual = ramp.clone();
+            let mut expected = ramp.clone();
+            transform(&ramp, &mut actual);
+            plan.process(&mut expected);
+            let mut error = T::zero();
+            let mut energy = T::zero();
+            for (a, b) in actual.iter().zip(expected) {
+                error = error + (*a - b).norm_sqr();
+                energy = energy + b.norm_sqr();
+            }
+            let bound = if size_of::<T>() == 4 {
+                cast(1e-6)
+            } else {
+                cast(1e-12)
+            };
+            assert!(
+                error < bound * bound * energy,
+                "8192-point relative L2 error too large"
+            );
+        }
+    }
     let mut spectrum = input;
     forward.process(&mut spectrum);
     let mut output = [Complex::new(T::zero(), T::zero()); N];

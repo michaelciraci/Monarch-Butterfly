@@ -173,6 +173,7 @@ def build(work, target, binary, plan, backend, flags, archive):
 
 def collect(sizes, trials, meta, output, targets):
     plans = variants(sizes, meta['backend'])
+    reference = 'sse' if meta['backend'] == 'sse2' else 'auto'
     run = uuid4().hex
     started = datetime.now(timezone.utc).isoformat()
     builds = {key: dict(info, samples=[], assembly={}) for key, info in targets.items()}
@@ -191,8 +192,8 @@ def collect(sizes, trials, meta, output, targets):
             raise ValueError('source changed during compilation')
         for trial in range(trials):
             for key, name in schedule(binaries, trial):
-                builds[key]['samples'].extend(measure(binaries[key, name], name, trial))
-        doc = dict(schema=SCHEMA, run=run, started=started, metadata=meta, sizes=sizes,
+                builds[key]['samples'].extend(measure(binaries[key, name], name, trial, reference))
+        doc = dict(schema=SCHEMA, run=run, started=started, metadata=dict(meta, reference=reference), sizes=sizes,
                    variants=plans, trials=trials, targets=builds)
         validate(doc)
         for archive in work.glob('*.s.gz'):
@@ -275,6 +276,7 @@ def target_results(doc, key, times, native):
                                factor_sum_w=sum(factors(w)) if w else None,
                                trials=len(values), median_ns=median(values), over_production=median(ratios),
                                over_rustfft=median(relative), reference_drift=median(drift),
+                               rustfft_reference=m.get('reference', 'auto'),
                                faster=sum(r < 1 for r in ratios),
                                **{metric: stats.get(metric) for metric in plan_asm.METRICS})
 

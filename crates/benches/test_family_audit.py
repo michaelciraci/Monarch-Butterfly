@@ -64,10 +64,19 @@ class FamilyAudit(unittest.TestCase):
         self.assertTrue(audit.is_target(doc, 9, 'f64', 'inverse'))
         self.assertFalse(audit.is_target(doc, 6, 'f64', 'inverse'))
 
+    def test_sse_reference(self):
+        with patch.object(audit.platform, 'machine', return_value='x86_64'), \
+                patch.object(audit.subprocess, 'run'), patch('sweep.build'), \
+                patch('sweep.measure', return_value=[]) as measure:
+            doc = audit.measure('blocked', 'sse2')
+        self.assertEqual(doc['reference'], 'sse')
+        self.assertEqual({c.args[-1] for c in measure.call_args_list}, {'sse'})
+
     def test_paired_report_and_validation(self):
         events = []
 
-        def measure(binary, name, trial):
+        def measure(binary, name, trial, reference):
+            self.assertEqual(reference, 'auto')
             events.append(name)
             for n in audit.configuration('blocked', 'avx')['default']['sizes']:
                 for p in ('f32', 'f64'):

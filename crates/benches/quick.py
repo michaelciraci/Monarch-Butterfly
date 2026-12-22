@@ -81,6 +81,8 @@ def f32_study(study, backend, machine):
 
 
 def extra_pairs(variants):
+    if 'gather' in variants:
+        return [('gather', 'radix4'), ('unity', 'gather')]
     if 'tiled' in variants:
         return [('tiled', 'natural'), ('reversed', 'natural'), ('reversed', 'tiled')]
     if 'rader384' in variants:
@@ -139,6 +141,7 @@ def main():
                       help='compare standalone mixed-radix schedules')
     mode.add_argument('--strip', choices=('avx', 'fma', 'sse2', 'neon'),
                       help='compare the single-vector schedule and cost selector')
+    mode.add_argument('--power-8192', action='store_true', help='compare radix-2 and radix-4 upper stages at 8192')
     mode.add_argument('--extended', action='store_true', help='test unseen lengths 201 through 256')
     mode.add_argument('--future-tiles', choices=('avx', 'fma', 'sse2', 'neon'),
                       help='test grouped spectra on unseen primes above 200')
@@ -197,7 +200,12 @@ def main():
         sample, experiments = f32_study(args.f32_study, args.backend, machine)
         if args.f32_study == 'tails' and args.backend not in ('avx', 'fma'):
             parser.error('narrow tails require --backend avx or fma')
-    sizes = sizes_from_spec(args.sizes or sample, limit=256 if args.extended or args.future_tiles else 200)
+    if args.power_8192:
+        if args.sizes:
+            parser.error('--power-8192 fixes the length at 8192')
+        sizes = [8192]
+    else:
+        sizes = sizes_from_spec(args.sizes or sample, limit=256 if args.extended or args.future_tiles else 200)
     if args.extended and min(sizes) <= 200:
         parser.error('--extended requires sizes above 200')
     if args.tiles and not set(sizes).issubset(primes):
@@ -209,6 +217,9 @@ def main():
         if machine != 'x86_64':
             parser.error('--sse2-columns requires x86-64')
         features = SSE2_VARIANTS
+    if args.power_8192:
+        features = {'default': ['planner-audit-8192'], 'radix4': ['planner-audit-8192-radix4'],
+                    'gather': ['planner-audit-8192-gather'], 'unity': ['planner-audit-8192-unity']}
     if args.extended:
         features['default'] = ['planner-audit-extended']
     backend = (args.strip or args.tiles or args.schedule or args.convolution or args.bluestein
@@ -238,7 +249,9 @@ def main():
                     cmd.extend(['--features', ','.join(flags)])
                 subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, FFT_SIZES=','.join(map(str, sizes))), check=True)
             build(HARNESS, ROOT / 'target/quick', Path(tmp) / name, sizes, flags)
-        references = ['auto', 'sse'] if args.diagnose == 'sse2' else ['auto']
+        references = ['sse'] if 'simd-audit-sse2' in features['default'] else ['auto']
+        if args.diagnose == 'sse2':
+            references = ['auto', 'sse']
         rows = {ref: [] for ref in references}
         for trial in range(args.trials):
             order = list(variants)
@@ -258,7 +271,8 @@ def main():
                     binary = Path(tmp) / name
                     rows[ref].extend(measure(binary, name, trial, ref))
         for ref, samples in rows.items():
-            print(f'{machine}  Monarch vs RustFFT {ref}')
+            label = 'SSE4.1' if ref == 'sse' else ref
+            print(f'{machine}  Monarch vs RustFFT {label}')
             report(samples, variants, args.trials)
             result['references'][ref] = samples
     args.output.parent.mkdir(parents=True, exist_ok=True)

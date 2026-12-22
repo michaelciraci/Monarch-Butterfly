@@ -60,10 +60,11 @@ def measure(study, backend):
     subprocess.run(['cargo', 'test', '--release', '--features', flags, '--lib', '--test', 'accuracy'],
                    cwd=ROOT, stdout=sys.stderr, env=dict(os.environ, FFT_SIZES=','.join(map(str, sizes))), check=True)
     builds = {name: (HARNESS, variant['features']) for name, variant in variants.items()}
+    reference = 'sse' if backend == 'sse2' else 'auto'
     samples = []
     with TemporaryDirectory() as tmp:
-        run_group(Path(tmp), builds, sizes, TRIALS, samples, [])
-    return dict(study=study, backend=backend, machine=platform.machine(), system=platform.system(),
+        run_group(Path(tmp), builds, sizes, TRIALS, samples, [], reference=reference)
+    return dict(study=study, backend=backend, reference=reference, machine=platform.machine(), system=platform.system(),
                 variants=variants, trials=TRIALS, samples=samples)
 
 
@@ -113,6 +114,7 @@ def report(doc, output):
         writer = csv.DictWriter(file, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+    print('RustFFT reference', 'SSE4.1' if doc.get('reference') == 'sse' else 'automatic', end='\n\n')
     print('Group | Type | Cases | Wins before | Wins after | Gained | Lost | Time | Faster every trial | >5% slower every trial | RustFFT drift')
     print('---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:')
     for group in ('target', 'control'):

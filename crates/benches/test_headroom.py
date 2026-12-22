@@ -19,6 +19,12 @@ class Headroom(unittest.TestCase):
                             for name, cost, ref in [('default', 10, 11), ('tiled', 8, 7)]
                             for i in (1, 2, 3)]))
 
+    def test_sse_uses_paired_samples_and_replays_old_files(self):
+        refs = self.doc['references']
+        self.assertEqual(next(cases(self.doc, 'CPU', 'SSE2'))['references']['default'], 10 / 11)
+        refs['sse'] = [dict(row, monarch_ns=3, rustfft_ns=4) for row in refs['auto']]
+        self.assertEqual(next(cases(self.doc, 'CPU', 'SSE2'))['references']['default'], 0.75)
+
     def test_best_time_and_best_reference_are_distinct(self):
         data = list(cases(self.doc, 'CPU', 'AVX'))
         rows = list(evaluate(data))

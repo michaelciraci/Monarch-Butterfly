@@ -47,12 +47,17 @@ class ReusableScorecard(unittest.TestCase):
                            if row['implementation'] == 'candidate']
                 shard = Path(directory) / cpu
                 shard.mkdir()
-                (shard / 'results.json').write_text(json.dumps({'metadata': meta, 'reusable': samples}))
+                doc = dict(metadata=meta, reusable=samples)
+                if cpu == 'x86_64':
+                    meta['variants']['candidate']['feature'] = 'simd-audit-sse2'
+                    doc['rustfft_sse'] = [dict(r, monarch_ns=7) for r in samples if r['implementation'] == 'candidate']
+                (shard / 'results.json').write_text(json.dumps(doc))
             scores = collect(Path(directory), 'test')
             self.assertEqual(len(scores), 5)
             self.assertEqual(set(scores['NEON — Apple Silicon'].values()), {4})
             self.assertEqual(set(scores['NEON — Linux ARM'].values()), {5})
-            self.assertEqual(set(scores['SSE2'].values()), {1})
+            self.assertEqual(set(scores['SSE2 vs SSE4.1'].values()), {7})
+            self.assertEqual(set(collect(Path(directory), 'test', auto=True)['SSE2'].values()), {1})
             self.assertEqual(set(scores['AVX'].values()), {2})
             self.assertEqual(set(scores['AVX+FMA'].values()), {3})
 

@@ -21,7 +21,8 @@ class ReplayTests(unittest.TestCase):
                 self.assertEqual(features, [feature])
                 binary.write_text(source.name)
 
-            def measure(binary, implementation, trial):
+            def measure(binary, implementation, trial, reference):
+                self.assertEqual(reference, 'auto')
                 ns = 120 if binary.read_text() == 'new' else 100
                 for n in sizes:
                     for p in ('f32', 'f64'):

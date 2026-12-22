@@ -1,30 +1,30 @@
 //! Power-of-two transforms with radix-4 and radix-2 stages.
 use super::Split;
-use crate::{scalar_twiddle, FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_ODD_HALF};
+use crate::{scalar_twiddle, FftRoots, FftScalar, SimdBackend};
 
 pub(crate) struct Radix2Butterfly<const N: usize, const INVERSE: bool>;
 
-// Fixed-capacity, stage-specific twiddles in the order consumed by SIMD lanes.
+// Stage-sized twiddles in the order consumed by SIMD lanes.
 // The active stage length is const, so the strided root gather is performed
 // while evaluating these constants rather than inside every butterfly batch.
 struct StageTwiddles<T, const N: usize, const LEN: usize>(core::marker::PhantomData<T>);
 
 impl<T: FftRoots<N>, const N: usize, const LEN: usize> StageTwiddles<T, N, LEN> {
-    const TW1_RE: [T; MAX_ODD_HALF] = Self::gather(&T::ROOT_RE, 1);
-    const TW1_IM: [T; MAX_ODD_HALF] = Self::gather(&T::ROOT_IM, 1);
-    const TW2_RE: [T; MAX_ODD_HALF] = Self::gather(&T::ROOT_RE, 2);
-    const TW2_IM: [T; MAX_ODD_HALF] = Self::gather(&T::ROOT_IM, 2);
-    const TW3_RE: [T; MAX_ODD_HALF] = Self::gather(&T::ROOT_RE, 3);
-    const TW3_IM: [T; MAX_ODD_HALF] = Self::gather(&T::ROOT_IM, 3);
+    const TW1_RE: [T; LEN] = Self::gather(&T::ROOT_RE, 1);
+    const TW1_IM: [T; LEN] = Self::gather(&T::ROOT_IM, 1);
+    const TW2_RE: [T; LEN] = Self::gather(&T::ROOT_RE, 2);
+    const TW2_IM: [T; LEN] = Self::gather(&T::ROOT_IM, 2);
+    const TW3_RE: [T; LEN] = Self::gather(&T::ROOT_RE, 3);
+    const TW3_IM: [T; LEN] = Self::gather(&T::ROOT_IM, 3);
 
-    const fn gather(roots: &[T; N], power: usize) -> [T; MAX_ODD_HALF] {
+    const fn gather(roots: &[T; N], power: usize) -> [T; LEN] {
         // Radix 2 needs the first power across half the stage. Radix 4
         // uses all three powers across the first quarter.
         let count = if power == 1 { LEN / 2 } else { LEN / 4 };
         let root_scale = N / LEN;
-        let mut values = [roots[0]; MAX_ODD_HALF];
+        let mut values = [roots[0]; LEN];
         let mut q = 0;
-        while q < count && q < MAX_ODD_HALF {
+        while q < count {
             values[q] = roots[(power * q * root_scale) % N];
             q += 1;
         }
@@ -51,19 +51,26 @@ macro_rules! radix4_butterfly {
             let i1 = i0 + $len / 4;
             let i2 = i1 + $len / 4;
             let i3 = i2 + $len / 4;
-            let root_scale = N / $len;
-            let tw1 = scalar_twiddle::<N, INVERSE, T>($j * root_scale);
-            let tw2 = scalar_twiddle::<N, INVERSE, T>(2 * $j * root_scale);
-            let tw3 = scalar_twiddle::<N, INVERSE, T>(3 * $j * root_scale);
-
             let x0r = $output.re[i0];
             let x0i = $output.im[i0];
-            let x1r = $output.re[i1].mul_add(tw1.re, -$output.im[i1] * tw1.im);
-            let x1i = $output.im[i1].mul_add(tw1.re, $output.re[i1] * tw1.im);
-            let x2r = $output.re[i2].mul_add(tw2.re, -$output.im[i2] * tw2.im);
-            let x2i = $output.im[i2].mul_add(tw2.re, $output.re[i2] * tw2.im);
-            let x3r = $output.re[i3].mul_add(tw3.re, -$output.im[i3] * tw3.im);
-            let x3i = $output.im[i3].mul_add(tw3.re, $output.re[i3] * tw3.im);
+            // The first radix-4 stage has only q=0. Multiplying by 1+0i
+            // can otherwise leave six scalar libm calls per butterfly.
+            let load = |i: usize, power: usize| {
+                let re = $output.re[i];
+                let im = $output.im[i];
+                if cfg!(feature = "planner-audit-8192-unity") && N == 8192 && $len == 4 {
+                    (re, im)
+                } else {
+                    let tw = scalar_twiddle::<N, INVERSE, T>(power * $j * (N / $len));
+                    (
+                        re.mul_add(tw.re, -im * tw.im),
+                        im.mul_add(tw.re, re * tw.im),
+                    )
+                }
+            };
+            let (x1r, x1i) = load(i1, 1);
+            let (x2r, x2i) = load(i2, 2);
+            let (x3r, x3i) = load(i3, 3);
 
             let e0r = x0r + x2r;
             let e0i = x0i + x2i;
@@ -125,13 +132,15 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
         bits
     };
 
+    const DEEP_RADIX4: bool = cfg!(feature = "planner-audit-8192-radix4") && N == 8192;
+
     const DIGIT_REVERSED: [usize; N] = {
         let bits = Self::BITS;
-        let mut widths = [0; MAX_FACTORS];
+        let mut widths = [0; usize::BITS as usize];
         let mut groups = 0;
         let mut remaining = bits;
         while remaining > 0 {
-            if groups < 2 && remaining >= 2 {
+            if (groups < 2 || Self::DEEP_RADIX4) && remaining >= 2 {
                 widths[groups] = 2;
                 remaining -= 2;
             } else {
@@ -141,7 +150,7 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
             groups += 1;
         }
 
-        let mut shifts = [0; MAX_FACTORS];
+        let mut shifts = [0; usize::BITS as usize];
         let mut shift = 0;
         let mut group = 0;
         while group < groups {
@@ -355,6 +364,27 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
             i += 1;
         }
 
+        Self::stages(output)
+    }
+
+    // Fuse complex-to-split conversion with the initial digit permutation.
+    #[cfg(feature = "planner-audit-8192-gather")]
+    #[inline(always)]
+    pub(crate) fn gather<T: FftRoots<N>>(input: &[crate::Complex<T>; N]) -> Split<T, N> {
+        let mut output = Split {
+            re: [T::zero(); N],
+            im: [T::zero(); N],
+        };
+        for (i, &source) in Self::DIGIT_REVERSED.iter().enumerate() {
+            let x = input[source];
+            output.re[i] = x.re;
+            output.im[i] = x.im;
+        }
+        Self::stages(output)
+    }
+
+    #[inline(always)]
+    fn stages<T: FftRoots<N>>(mut output: Split<T, N>) -> Split<T, N> {
         if Self::BITS == 1 {
             radix2_stage!(output, 2);
         } else if Self::BITS <= 3 {
@@ -367,10 +397,26 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
         } else {
             radix4_stage!(output, 4);
             radix4_stage!(output, 16);
-            radix2_stage!(output, 32);
-            radix2_stage!(output, 64);
-            radix2_stage!(output, 128);
-            radix2_stage!(output, 256);
+            if Self::DEEP_RADIX4 {
+                radix4_stage!(output, 64);
+                radix4_stage!(output, 256);
+                radix4_stage!(output, 1024);
+                radix4_stage!(output, 4096);
+            } else {
+                radix2_stage!(output, 32);
+                radix2_stage!(output, 64);
+                radix2_stage!(output, 128);
+                radix2_stage!(output, 256);
+                #[cfg(feature = "planner-audit-8192")]
+                {
+                    radix2_stage!(output, 512);
+                    radix2_stage!(output, 1024);
+                    radix2_stage!(output, 2048);
+                    radix2_stage!(output, 4096);
+                }
+            }
+            #[cfg(feature = "planner-audit-8192")]
+            radix2_stage!(output, 8192);
         }
         output
     }

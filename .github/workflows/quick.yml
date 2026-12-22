@@ -185,6 +185,10 @@ jobs:
               --output "scale-$sizes.json" | tee "scale-$sizes.txt"
             tail -4 "scale-$sizes.txt" >> "$GITHUB_STEP_SUMMARY"
           done
+          python3 -B crates/benches/quick.py --power-8192 --accuracy --trials 12 \
+            --output scale-8192.json | tee scale-8192.txt
+          echo '### 8192-point FFT (default uses radix-2 upper stages)' >> "$GITHUB_STEP_SUMMARY"
+          tail -9 scale-8192.txt | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: scaling-${{ matrix.runner }}

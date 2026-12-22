@@ -79,13 +79,51 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     output: &mut [Complex<T>],
 ) {
     const {
-        assert!(N >= 1 && N <= MAX_LEN, "FFT size outside supported range");
+        assert!(
+            (N >= 1 && N <= MAX_LEN) || (cfg!(feature = "planner-audit-8192") && N == 8192),
+            "FFT size outside supported range"
+        );
     }
     let input: &[_; N] = input.try_into().expect("input length must match FFT size");
     let output: &mut [_; N] = output
         .try_into()
         .expect("output length must match FFT size");
 
+    // Select before instantiation. The small-plan factor and prime tables
+    // deliberately retain their original bounds.
+    #[cfg(feature = "planner-audit-8192")]
+    {
+        type Run<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
+        let run = const {
+            if N == 8192 {
+                large_power::<N, INVERSE, T> as Run<T, N>
+            } else {
+                small::<N, INVERSE, T> as Run<T, N>
+            }
+        };
+        run(input, output)
+    }
+    #[cfg(not(feature = "planner-audit-8192"))]
+    small::<N, INVERSE, T>(input, output)
+}
+
+#[cfg(feature = "planner-audit-8192")]
+#[inline(always)]
+fn large_power<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    #[cfg(feature = "planner-audit-8192-gather")]
+    Radix2Butterfly::<N, INVERSE>::gather(input).write_complex(output);
+    #[cfg(not(feature = "planner-audit-8192-gather"))]
+    Radix2Butterfly::<N, INVERSE>::split(Split::from_complex(input)).write_complex(output);
+}
+
+#[inline(always)]
+fn small<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
     #[cfg(feature = "planner-audit-padded")]
     if const { interleaved::padded::length(N).is_some() } && T::try_padded::<INVERSE>(input, output)
     {

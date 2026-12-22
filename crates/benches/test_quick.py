@@ -32,6 +32,8 @@ class FocusedBenchmarks(unittest.TestCase):
                             patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]), \
                             patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
                         quick.main()
+                    refs = json.loads(out.read_text())['references']
+                    self.assertEqual(list(refs), ['sse' if backend == 'sse2' else 'auto'])
                     base = [] if backend == 'neon' else ['simd-audit-' + backend]
                     expected = [base] + [base + ['planner-audit-' + f] for f in overrides]
                     self.assertEqual([c.args[-2:] for c in build.call_args_list],
@@ -40,6 +42,18 @@ class FocusedBenchmarks(unittest.TestCase):
                         variants = json.loads(out.read_text())['variants']
                         self.assertEqual(quick.extra_pairs(variants),
                                          [('rader384', 'rader360'), ('rader384', 'fused')])
+
+    def test_power_experiment(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'quick.json'
+            args = ['quick.py', '--power-8192', '--output', str(out)]
+            with patch('sys.argv', args), patch.object(quick, 'build') as build, \
+                    patch.object(quick, 'measure', return_value=[]), patch.object(quick, 'report'), \
+                    redirect_stdout(io.StringIO()):
+                quick.main()
+            self.assertEqual([c.args[-2:] for c in build.call_args_list],
+                             [([8192], ['planner-audit-8192' + suffix]) for suffix in ('', '-radix4', '-gather', '-unity')])
+            self.assertEqual(list(json.loads(out.read_text())['references']), ['auto'])
 
     def test_extended_sizes_are_opt_in(self):
         with self.assertRaises(ValueError):
@@ -253,7 +267,7 @@ class FocusedBenchmarks(unittest.TestCase):
             doc = json.loads(out.read_text())
             self.assertEqual(list(doc['variants']), list(times))
             self.assertIn('both/single  both/outlined', output.getvalue())
-            cases = dict(quick.compare(doc['references']['auto'][::-1], doc['variants'], 4))
+            cases = dict(quick.compare(doc['references']['sse'][::-1], doc['variants'], 4))
             self.assertEqual(cases[113, 'f64', 'forward'], [1, 3, 3, .5, .5, 1.5, 1.5, .75, 3])
 
     def test_sse2_sample_pairs_each_rader_prime_with_its_inner_fft(self):

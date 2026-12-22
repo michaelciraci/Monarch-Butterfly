@@ -16,7 +16,10 @@ def cases(document, cpu, backend):
     sizes = variants['default']['sizes']
     if not sizes or len(set(sizes)) != len(sizes) or trials < 2 or any(v['sizes'] != sizes for v in variants.values()):
         raise ValueError('expected paired candidates over identical lengths')
-    times = reusable_trials(document['references']['auto'], variants, trials)
+    refs = document['references']
+    # Archived focused jobs only recorded automatic planning.
+    reference = 'sse' if backend == 'SSE2' and 'sse' in refs else 'auto'
+    times = reusable_trials(refs[reference], variants, trials)
     for n in sizes:
         for p in ('f32', 'f64'):
             for d in ('forward', 'inverse'):
@@ -112,6 +115,7 @@ def main():
     studies = defaultdict(list)
     future = defaultdict(list)
     specs = {}
+    sse_references = set()
     for path in sorted(args.directory.glob('quick-*/quick.json')):
         study = path.parent.name.removeprefix('quick-').removesuffix('-2')
         parts = study.split('-', 2)
@@ -124,6 +128,10 @@ def main():
         cpu = next((line.partition(':')[2].strip() for line in path.with_name('cpu.txt').read_text().splitlines()
                     if line.startswith('Model name:')), '')
         doc = json.loads(path.read_text())
+        if backend == 'sse2':
+            sse_references.add('SSE4.1' if 'sse' in doc['references'] else 'automatic')
+            if len(sse_references) > 1:
+                raise ValueError('mixed SSE reference planners in focused jobs')
         config = doc['machine'], doc['variants'], doc['trials']
         if not cpu or specs.setdefault(study, config) != config:
             raise ValueError(f'{path}: missing CPU or inconsistent variants')
@@ -132,13 +140,16 @@ def main():
         if mode == 'tiles' and unseen.exists():
             test = json.loads(unseen.read_text())
             expected = {name: sorted(v['features'] + ['planner-audit-extended']) for name, v in doc['variants'].items()}
-            if (test['machine'] != doc['machine'] or
+            if (test['references'].keys() != doc['references'].keys() or
+                    test['machine'] != doc['machine'] or
                     {name: sorted(v['features']) for name, v in test['variants'].items()} != expected):
                 raise ValueError(f'{unseen}: incompatible extrapolation candidates')
             future[study].extend(cases(test, cpu, label))
     if not studies:
         parser.error('no focused schedule, convolution or tiles artifacts')
     print('## Focused plan headroom\n')
+    if sse_references:
+        print(f'Monarch SSE2 uses the RustFFT {next(iter(sse_references))} reference.\n')
     print('| Study | CPUs | Selection | Cases | Nondefault build | Time vs production | Time vs best | >5% slower vs production | Wins | Any variant wins |')
     print('|---|---:|---|---:|---:|---:|---:|---:|---:|---:|')
     with args.csv.open('w', newline='') as out:

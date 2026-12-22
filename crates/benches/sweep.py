@@ -50,7 +50,7 @@ def measure(binary, name, trial, reference="auto"):
                    implementation=name, monarch_ns=float(monarch), rustfft_ns=float(rustfft))
 
 
-def run_group(work, builds, sizes, trials, current, control, sse=None):
+def run_group(work, builds, sizes, trials, current, control, sse=None, *, reference='auto'):
     # Compile before measuring so the compiler never competes with the benchmark.
     for binary, (harness, features) in builds.items():
         build(harness, work / 'target', work / binary, sizes, features)
@@ -65,7 +65,7 @@ def run_group(work, builds, sizes, trials, current, control, sse=None):
         for binary in order:
             name = binary.removeprefix('previous_')
             records = current if name == binary else control
-            records.extend(measure(work / binary, name, trial))
+            records.extend(measure(work / binary, name, trial, reference))
         if sse is not None and not trial % 2:
             sse.extend(measure(work / 'candidate', 'candidate', trial, 'sse'))
 
@@ -145,7 +145,7 @@ def main():
         document['rustfft_sse'] = sse
     rows = list(focused_comparison(document))
     (args.output / 'results.json').write_text(json.dumps(document, indent=2) + '\n')
-    print('backend size precision direction current/previous RustFFT_drift Monarch/RustFFT trials>5%slower')
+    print('backend size precision direction current/previous RustFFT_auto_drift Monarch/RustFFT_auto trials>5%slower')
     for (name, n, precision, direction), ratios, slower in rows:
         print(f'{name} {n:4d} {precision:9s} {direction:9s}', *(f'{x:15.3f}' for x in ratios),
               f'{slower}/{args.trials}')
