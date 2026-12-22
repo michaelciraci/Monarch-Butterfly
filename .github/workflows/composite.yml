@@ -1,0 +1,55 @@
+name: Composite FFT experiments
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [convert-proc-macro-to-const-generics]
+    paths:
+      - '.github/workflows/composite.yml'
+      - 'crates/benches/src/bin/composite.rs'
+      - 'crates/benches/src/bin/composite/**'
+
+permissions:
+  contents: read
+
+jobs:
+  composite:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '1'
+      RUSTFLAGS: '-C target-cpu=native'
+      FFT_TRIALS: '12'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record host and compiler
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          LC_ALL=C lscpu > cpu.txt
+          rustc -vV > compiler.txt
+          rustc --print cfg -C target-cpu=native >> compiler.txt
+      - name: Check transforms on a bounded stack
+        run: cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin composite
+      - name: Build and measure
+        run: |
+          /usr/bin/time -v -o build.txt cargo build --release --locked --manifest-path crates/benches/Cargo.toml --bin composite
+          size crates/benches/target/release/composite >> build.txt
+          crates/benches/target/release/composite > composite.csv
+          python3 crates/benches/src/bin/composite/report.py composite.csv > composite.md
+          grep 'Model name' cpu.txt >> "$GITHUB_STEP_SUMMARY" || true
+          cat composite.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: composite-${{ matrix.runner }}
+          path: |
+            cpu.txt
+            compiler.txt
+            build.txt
+            composite.csv
+            composite.md
