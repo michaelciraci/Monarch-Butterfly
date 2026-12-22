@@ -9,6 +9,11 @@ publish = false
 name = "fft"
 path = "../../benches/fft.rs"
 
+[[bin]]
+name = "composite"
+path = "src/bin/composite.rs"
+required-features = ["monarch-butterfly/planner-audit-composite"]
+
 [dependencies]
 monarch-butterfly = { path = "../../" }
 num-complex = "0.4"

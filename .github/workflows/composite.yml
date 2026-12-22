@@ -6,6 +6,9 @@ on:
     branches: [convert-proc-macro-to-const-generics]
     paths:
       - '.github/workflows/composite.yml'
+      - 'crates/benches/Cargo.toml'
+      - 'src/interleaved/native/tiled/batch.rs'
+      - 'src/interleaved/native/tiled/power.rs'
       - 'crates/benches/src/bin/composite.rs'
       - 'crates/benches/src/bin/composite/**'
 
@@ -17,7 +20,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - { runner: ubuntu-24.04, host: x86-1 }
+          - { runner: ubuntu-24.04, host: x86-2 }
+          - { runner: ubuntu-24.04, host: x86-3 }
+          - { runner: ubuntu-24.04-arm, host: arm }
+    name: Composite ${{ matrix.host }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -33,11 +41,13 @@ jobs:
           LC_ALL=C lscpu > cpu.txt
           rustc -vV > compiler.txt
           rustc --print cfg -C target-cpu=native >> compiler.txt
-      - name: Check transforms on a bounded stack
-        run: cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin composite
+      - name: Check report calculations
+        run: python3 -B -m unittest discover -s crates/benches/src/bin/composite
+      - name: Check output reuse on a bounded stack and validate power controls
+        run: cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite
       - name: Build and measure
         run: |
-          /usr/bin/time -v -o build.txt cargo build --release --locked --manifest-path crates/benches/Cargo.toml --bin composite
+          /usr/bin/time -v -o build.txt cargo build --release --locked --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite
           size crates/benches/target/release/composite >> build.txt
           crates/benches/target/release/composite > composite.csv
           python3 crates/benches/src/bin/composite/report.py composite.csv > composite.md
@@ -46,7 +56,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: composite-${{ matrix.runner }}
+          name: composite-${{ matrix.host }}
           path: |
             cpu.txt
             compiler.txt

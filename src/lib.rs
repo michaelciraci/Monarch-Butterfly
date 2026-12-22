@@ -4,6 +4,13 @@
 //! Interleaved kernels operate directly on complex samples. Split kernels
 //! work with separate real and imaginary arrays.
 
+#[cfg(all(
+    feature = "planner-audit-composite",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[doc(hidden)]
+pub use interleaved::native::tiled::batch::Batch;
+
 mod factors;
 mod interleaved;
 mod kernels;

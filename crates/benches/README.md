@@ -16,39 +16,57 @@ Planning, allocation and output checks are outside the timer. A ratio of
 Run the separate [composite benchmark](src/bin/composite.rs) from the repository root.
 
 ```sh
-cargo test --locked --release --manifest-path crates/benches/Cargo.toml --bin composite
-cargo run --locked --release --manifest-path crates/benches/Cargo.toml --bin composite > crates/benches/target/composite.csv
+cargo test --locked --release --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite
+cargo run --locked --release --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite > crates/benches/target/composite.csv
+python3 -B -m unittest discover -s crates/benches/src/bin/composite
 python3 crates/benches/src/bin/composite/report.py crates/benches/target/composite.csv
 ```
 
-The [two-pass kernel](src/bin/composite/kernel.rs) accepts explicit factors
-A and B between 2 and 200 with 201 ≤ A × B ≤ 16,384. It performs B transforms
-of length A into the destination, then gathers, transforms and overwrites
-each column separately. Local arrays hold A + 2B complex values before
-compiler optimizations, in addition to the leaf kernels' own stack use.
-Cooley–Tukey uses a static root table. Good–Thomas permutes indices when
-the dimensions are coprime. Both preserve the input and return natural bin
-order. This experiment leaves public dispatch unchanged.
+The [two-pass kernels](src/bin/composite/kernel.rs) use explicit factors A
+and B from the catalogue with 201 ≤ A × B ≤ 16,384. The first pass writes B
+transforms of length A into the output. The second pass reads complete
+columns before overwriting them in natural bin order. Cooley–Tukey uses a
+static root table. Good–Thomas permutes indices for coprime dimensions.
+Public dispatch is unchanged.
 
-The catalogue samples 24 lengths, including every power of two from 256
-through 16,384. It tries both orders for unequal factors. The release test
-requests a 256 KiB thread stack and checks an impulse at the last index
-and seeded complex data against RustFFT for every candidate. Outputs
-start filled with NaNs. The test checks relative L2 error and input
-preservation. It does not measure peak stack usage.
+| CSV method | Execution |
+|---|---|
+| cooley-tukey, good-thomas | Original single-column loop using the public butterflies |
+| blocked-… | Same first pass and butterflies, gathering and writing four neighboring columns per block |
+| batch-… | Both passes run [independent transforms in native SIMD lanes](../../src/interleaved/native/tiled/batch.rs), storing only live lanes in partial groups |
+| block8, thin8 | Existing balanced and eight-row radix-8 power controls with a full split intermediate on the stack |
+
+The SIMD catalogue uses the shared butterfly kernels, two small factors
+for wider composite leaves, and Rader for 37, 67 and 101. Extend the
+batch dispatch when adding a dimension outside the butterfly catalogue.
+Use the feature above by itself so other power experiments do not change
+the control implementations. The experiment targets x86-64 and AArch64.
+
+The catalogue samples 24 lengths including every power of two from 256
+through 16,384. Each precision and direction tests 75 original shapes,
+75 blocked shapes, 75 SIMD shapes and 14 power controls. The release
+test requests a 256 KiB thread stack for the output-reusing methods.
+Power controls run in a separate test with the ordinary test thread stack.
+Each candidate checks a last-index impulse and seeded complex data against
+RustFFT, with NaN-filled destinations and an immutable input check. These
+tests do not measure peak stack use.
 
 Set `FFT_TRIALS` to an even count (default 12, zero for validation only).
-Each trial rotates the shapes and alternates which implementation runs
-first in each pair. Timings exclude setup and use the same immutable
-input and reusable output. Each measurement doubles the iteration count
-until a batch takes at least 3 ms. The report selects the lowest median
-Monarch time per length, precision and direction, then reports the median
-paired time ratio against RustFFT. This estimates the best observed
-choices. It does not evaluate a trained planner.
+Each trial rotates the candidates and alternates which library runs first
+in each pair. Setup is outside the timer. Each measurement doubles the
+iteration count until a batch takes at least 3 ms. The report selects
+the lowest median Monarch time per length, precision and direction and
+reports the median paired time ratio against RustFFT. The second table
+compares each blocked or SIMD method against the original algorithm with
+the same factor order. The power controls use the fastest original shape.
+Ratios use matching trial numbers and then geometric means across cases.
+These results estimate the best observed choices without training a planner.
 
 [Composite FFT experiments](../../.github/workflows/composite.yml) runs
-the study on Linux x86 and ARM. Artifacts include raw trials, CPU and
-compiler details, build statistics and the report.
+three independent Linux x86 jobs and one Linux ARM job. Hosted jobs can
+receive identical CPUs. Check each artifact's `cpu.txt` before grouping
+results by model. Artifacts also include trials, compiler configuration,
+build statistics and the report.
 
 ## Measuring whole plans
 

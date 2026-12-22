@@ -82,7 +82,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         found
     };
 
-    const POWERS: [usize; N] = {
+    pub(crate) const POWERS: [usize; N] = {
         let mut values = [0; N];
         let mut value = 1;
         let mut i = 0;
@@ -140,7 +140,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     }
 
     // Fold normalization into the fixed spectrum before rounding.
-    const NORMALIZED: [Complex<f64>; N] = Self::normalize(Self::KERNEL_FFT, Self::LEN);
+    pub(crate) const NORMALIZED: [Complex<f64>; N] = Self::normalize(Self::KERNEL_FFT, Self::LEN);
 
     const fn normalize<const M: usize>(
         mut spectrum: [Complex<f64>; M],
