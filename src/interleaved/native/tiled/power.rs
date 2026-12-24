@@ -1,12 +1,12 @@
 //! Power-of-two audit. Each SIMD lane computes an independent column.
 //! The enclosing passes fuse the cross twiddles with the register transpose.
 use super::super::MixedValue;
-use super::{butterfly, Complex, FftRoots, Tile};
+use super::{butterfly, Complex, CrossRoots, FftRoots, Tile};
 use core::mem::MaybeUninit;
 
 #[inline(always)]
 pub(crate) fn transform<
-    T: FftRoots<N>,
+    T: CrossRoots<N>,
     B: Tile<T, W>,
     const N: usize,
     const INVERSE: bool,

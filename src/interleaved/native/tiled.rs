@@ -59,6 +59,67 @@ pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
     }
 }
 
+/// Twiddles between two passes, borrowed from static memory. In code generic
+/// over the scalar, `&const { TABLE }` is a temporary, and LLVM may copy the
+/// whole table to the stack on every call. Implement this per scalar instead.
+pub(crate) trait CrossRoots<const N: usize>: FftRoots<N> + 'static {
+    /// Real and imaginary parts of w^(r * c).
+    fn split_roots<const H: usize, const C: usize>() -> &'static SplitRoots<Self, H, C>;
+    /// Interleaved w^(r * c) in rows of length C.
+    #[cfg(feature = "planner-audit-strip")]
+    fn row_roots<const C: usize>() -> &'static [Complex<Self>; N];
+}
+
+type SplitRoots<T, const H: usize, const C: usize> = ([[T; C]; H], [[T; C]; H]);
+
+const fn split_roots<T: FftRoots<N>, const N: usize, const H: usize, const C: usize>(
+) -> SplitRoots<T, H, C> {
+    let mut re = [[T::ROOT_RE[0]; C]; H];
+    let mut im = [[T::ROOT_IM[0]; C]; H];
+    let mut r = 0;
+    while r < H {
+        let mut c = 0;
+        while c < C {
+            re[r][c] = T::ROOT_RE[(r * c) % N];
+            im[r][c] = T::ROOT_IM[(r * c) % N];
+            c += 1;
+        }
+        r += 1;
+    }
+    (re, im)
+}
+
+// Lay out complete rows of twiddles at compile time so a partial
+// final tile can use the same contiguous load as an interior tile.
+#[cfg(feature = "planner-audit-strip")]
+const fn row_roots<T: FftRoots<N>, const N: usize, const C: usize>() -> [Complex<T>; N] {
+    let mut table = [T::VALUES[0]; N];
+    let mut i = 0;
+    while i < N {
+        table[i] = T::VALUES[(i / C) * (i % C)];
+        i += 1;
+    }
+    table
+}
+
+macro_rules! cross_roots {
+    ($t:ty) => {
+        impl<const N: usize> CrossRoots<N> for $t {
+            #[inline(always)]
+            fn split_roots<const H: usize, const C: usize>() -> &'static SplitRoots<Self, H, C> {
+                const { &split_roots::<$t, N, H, C>() }
+            }
+            #[cfg(feature = "planner-audit-strip")]
+            #[inline(always)]
+            fn row_roots<const C: usize>() -> &'static [Complex<Self>; N] {
+                const { &row_roots::<$t, N, C>() }
+            }
+        }
+    };
+}
+cross_roots!(f32);
+cross_roots!(f64);
+
 // Keep small squares and the x86 radix-2 square kernels interleaved.
 // Each split input uses two registers. On NEON, allow a larger second
 // butterfly when each transposed row fills at least two vectors. This
@@ -199,7 +260,7 @@ fn first_tiles<const H: usize, const C: usize, const W: usize>(
 
 #[inline(always)]
 pub(crate) fn transform<
-    T: FftRoots<N>,
+    T: CrossRoots<N>,
     B: Tile<T, W>,
     const N: usize,
     const INVERSE: bool,
@@ -249,7 +310,7 @@ fn column_fft<
 
 #[inline(always)]
 fn passes<
-    T: FftRoots<N>,
+    T: CrossRoots<N>,
     B: Tile<T, W>,
     const N: usize,
     const INVERSE: bool,
@@ -274,21 +335,7 @@ fn passes<
     };
     let mut re = [[initial; STRIDE]; C];
     let mut im = [[initial; STRIDE]; C];
-    let (wr, wi) = &const {
-        let mut re = [[T::ROOT_RE[0]; C]; H];
-        let mut im = [[T::ROOT_IM[0]; C]; H];
-        let mut r = 0;
-        while r < H {
-            let mut c = 0;
-            while c < C {
-                re[r][c] = T::ROOT_RE[(r * c) % N];
-                im[r][c] = T::ROOT_IM[(r * c) % N];
-                c += 1;
-            }
-            r += 1;
-        }
-        (re, im)
-    };
+    let (wr, wi) = T::split_roots::<H, C>();
     let load = |row: &[T], c: usize| {
         let lanes = row[c..].first_chunk::<W>().unwrap();
         // SAFETY: W equals the backend width and the whole chunk is initialized.
@@ -388,7 +435,7 @@ fn passes<
 #[cfg(feature = "planner-audit-strip")]
 #[inline(always)]
 pub(crate) fn strip<
-    T: FftRoots<N>,
+    T: CrossRoots<N>,
     B: Tile<T, W>,
     const N: usize,
     const INVERSE: bool,
@@ -401,17 +448,7 @@ pub(crate) fn strip<
     const {
         assert!(B::LANES == W && N == C * W && C >= W);
     }
-    // Lay out complete rows of twiddles at compile time so a partial
-    // final tile can use the same contiguous load as an interior tile.
-    let roots = &const {
-        let mut table = [T::VALUES[0]; N];
-        let mut i = 0;
-        while i < N {
-            table[i] = T::VALUES[(i / C) * (i % C)];
-            i += 1;
-        }
-        table
-    };
+    let roots = T::row_roots::<C>();
     let zero = B::splat(T::zero());
     let mut columns = [Pack::<T, B> { re: zero, im: zero }; C];
     first_tiles::<W, C, W>(|c, live| {
