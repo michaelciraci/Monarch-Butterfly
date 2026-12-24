@@ -12,7 +12,7 @@ import plan_lab as lab
 
 def document():
     sizes = [9, 24]
-    plans = lab.variants(sizes, 'sse2')
+    plans = lab.variants(sizes)
     samples = [dict(implementation=name, size=n, precision=p, direction=d, trial=t,
                     monarch_ns=100 if name == 'production' else 80, rustfft_ns=200)
                for name, plan in plans.items() for n in plan['sizes']
@@ -25,21 +25,19 @@ def document():
 
 class PlanLab(unittest.TestCase):
     def test_catalogue(self):
-        plans = lab.variants(list(range(1, 201)), 'native')
+        plans = lab.variants(list(range(1, 201)))
         self.assertEqual(plans['direct']['sizes'], list(lab.RADICES))
         actual = {(p['height'], n // p['height']) for p in plans.values()
                   if p['height'] > 1 for n in p['sizes']}
         self.assertEqual(actual, {(h, w) for h in lab.RADICES for w in lab.RADICES
                                   if w >= 4 and h * w <= 200})
-        self.assertEqual(set(lab.variants([131], 'sse2')), {'production', 'grouped'})
-        self.assertEqual(set(lab.variants([131], 'avx')), {'production'})
+        self.assertEqual(set(lab.variants([131])), {'production'})
+        self.assertEqual(set(lab.variants([167])), {'production', 'blocked'})
 
     def test_focused_variants_match_audit_builds(self):
         for backend in lab.BACKENDS:
-            plans = lab.variants(list(range(1, 201)), backend)
+            plans = lab.variants(list(range(1, 201)))
             for study, targets in lab.family_audit.TARGETS.items():
-                if study in lab.family_audit.SSE_ONLY and backend != 'sse2':
-                    continue
                 builds = lab.family_audit.configuration(study, backend)
                 flags = set(builds['default']['features']) ^ set(builds['candidate']['features'])
                 plan, = (p for p in plans.values() if p.get('study') == study)
@@ -66,10 +64,10 @@ class PlanLab(unittest.TestCase):
         for r in doc['samples']:
             if r['implementation'] == 'production' and r['trial'] == 2:
                 r['monarch_ns'] = 200
-        rows = [r for r in lab.results(doc) if r['candidate'] == 'legacy-inverse']
-        self.assertEqual(len(rows), 2)
+        rows = [r for r in lab.results(doc) if r['candidate'] == 'radix3']
+        self.assertEqual(len(rows), 4)
         for r in rows:
-            self.assertEqual((r['size'], r['direction'], r['faster']), (9, 'inverse', 2))
+            self.assertEqual(r['faster'], 2)
             self.assertAlmostEqual(r['over_production'], 0.6)
             self.assertAlmostEqual(r['over_rustfft'], 0.4)
 

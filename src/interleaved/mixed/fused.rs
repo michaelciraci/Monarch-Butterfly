@@ -51,14 +51,10 @@ fn run<T: FftRoots<N>, const N: usize, const H: usize, const W: usize, const GRO
         let bins = butterfly::<_, N, true, H, _>(|r| {
             let index = |lane: usize| r * W + (start + lane).min(W - 1);
             let row = Row(from_fn(|lane| input[index(lane)]));
-            if !cfg!(feature = "planner-audit-grouped") {
-                row.mul_roots(from_fn(|lane| {
-                    let z = kernel[index(lane)];
-                    Complex::new(T::from_f64(z.re), T::from_f64(z.im))
-                }))
-            } else {
-                row
-            }
+            row.mul_roots(from_fn(|lane| {
+                let z = kernel[index(lane)];
+                Complex::new(T::from_f64(z.re), T::from_f64(z.im))
+            }))
         });
         unrolled(|k| {
             let row = bins[k].twiddle::<N, true>(k, start);
@@ -104,12 +100,7 @@ fn grouped_product_matches_separate_inverse() {
         crate::ifft::<N, f64>(&spectrum, &mut expected);
         let mut actual = [Complex::new(0.0, 0.0); N];
         let run = const { grouped::<f64, N>() };
-        let source = if cfg!(feature = "planner-audit-grouped") {
-            &spectrum
-        } else {
-            &input
-        };
-        run(source, &mut actual, &kernel);
+        run(&input, &mut actual, &kernel);
         for (i, (a, b)) in actual.into_iter().zip(expected).enumerate() {
             assert!((a - b).norm_sqr() < 1e-16, "N={N}, bin {i}: {a:?} vs {b:?}");
         }

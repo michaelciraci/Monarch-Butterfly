@@ -82,8 +82,6 @@ def evaluate(data, training=None):
             picks['scaled length'] = predict(case, peers, False, scale=True)
             if multiple:
                 picks['scaled length + CPU'] = predict(case, peers, True, scale=True)
-        if 'cost' in costs:
-            picks['compile-time cost'] = 'cost'
         if multiple:
             picks['held-out length + CPU'] = predict(case, peers, True)
         for model, name in picks.items():
@@ -122,7 +120,7 @@ def main():
         if len(parts) != 3:
             continue
         _, mode, backend = parts
-        if mode not in ('schedule', 'convolution', 'tiles', 'strip'):
+        if mode not in ('convolution', 'tiles'):
             continue
         label = {'neon': 'NEON — Linux ARM', 'avx': 'AVX', 'sse2': 'SSE2', 'fma': 'AVX+FMA'}[backend]
         cpu = next((line.partition(':')[2].strip() for line in path.with_name('cpu.txt').read_text().splitlines()
@@ -146,7 +144,7 @@ def main():
                 raise ValueError(f'{unseen}: incompatible extrapolation candidates')
             future[study].extend(cases(test, cpu, label))
     if not studies:
-        parser.error('no focused schedule, convolution or tiles artifacts')
+        parser.error('no focused convolution or tiles artifacts')
     print('## Focused plan headroom\n')
     if sse_references:
         print(f'Monarch SSE2 uses the RustFFT {next(iter(sse_references))} reference.\n')

@@ -52,7 +52,5 @@ jobs:
       run: |
         cargo +nightly miri test --test miri_safety
         cargo +nightly miri test --features planner-audit-power-eight --test miri_safety power_matrix
-        for plan in nozero pressure packed; do
-          RUSTFLAGS="-C target-cpu=x86-64-v3" cargo +nightly miri test \
-            --features "planner-audit-power-$plan" --test miri_safety power_matrix
-        done
+        RUSTFLAGS="-C target-cpu=x86-64-v3" cargo +nightly miri test \
+          --features planner-audit-power-nozero --test miri_safety power_matrix

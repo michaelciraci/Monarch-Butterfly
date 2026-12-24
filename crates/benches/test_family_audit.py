@@ -11,58 +11,17 @@ import family_audit as audit
 
 class FamilyAudit(unittest.TestCase):
     def test_backend_and_sample_scope(self):
-        counts = {'inverse': 6, 'radix3': 14, 'blocked': 9, 'grouped': 2}
+        counts = {'radix3': 14, 'blocked': 9}
         self.assertEqual(set(audit.TARGETS), set(counts))
         for study, count in counts.items():
             self.assertEqual(len(audit.TARGETS[study]), count)
             for backend in ('native', 'sse2', 'avx', 'fma'):
-                if study == 'grouped' and backend != 'sse2':
-                    with self.assertRaises(ValueError):
-                        audit.configuration(study, backend)
-                    continue
                 variants = audit.configuration(study, backend)
                 flags = [] if backend == 'native' else ['simd-audit-' + backend]
-                before, after = ('legacy-inverse', None) if study == 'inverse' else (None, study)
-                for name, feature in [('default', before), ('candidate', after)]:
-                    self.assertEqual(variants[name]['features'],
-                                     flags + (['planner-audit-' + feature] if feature else []))
+                self.assertEqual(variants['default']['features'], flags)
+                self.assertEqual(variants['candidate']['features'], flags + ['planner-audit-' + study])
                 self.assertEqual(variants['candidate']['sizes'], variants['default']['sizes'])
                 self.assertLessEqual(len(variants['default']['sizes']), 20)
-
-    def test_direction_and_precision_scope(self):
-        for study, machine, system, count in [
-                ('inverse', 'x86_64', 'Linux', 6), ('inverse', 'arm64', 'Darwin', 5),
-                ('grouped', 'x86_64', 'Linux', 4)]:
-            backend = 'sse2' if machine == 'x86_64' else 'native'
-            variants = audit.configuration(study, backend)
-            samples = [dict(size=n, precision=p, direction=direction, trial=trial,
-                            implementation=name, monarch_ns=1, rustfft_ns=2)
-                       for name in variants for n in variants[name]['sizes']
-                       for p in ('f32', 'f64') for direction in ('forward', 'inverse')
-                       for trial in range(1, audit.TRIALS + 1)]
-            rows = audit.cases(dict(study=study, machine=machine, system=system, backend=backend,
-                                    variants=variants, samples=samples, trials=audit.TRIALS))
-            targets = [r for r in rows if r['group'] == 'target']
-            self.assertEqual(len(targets), count)
-            if study == 'inverse':
-                self.assertTrue(all(r['direction'] == 'inverse' for r in targets))
-            else:
-                self.assertTrue(all(r['precision'] == 'f64' for r in targets))
-
-    def test_mixed_controls(self):
-        for backend in ('sse2', 'avx', 'fma'):
-            builds = audit.configuration('inverse', backend)
-            for n in (88, 110):
-                self.assertIn(n, builds['candidate']['sizes'])
-                self.assertFalse(audit.is_target(dict(study='inverse'), n, 'f64', 'inverse'))
-
-    def test_inverse_excludes_direct_rows_and_forward_controls(self):
-        doc = dict(study='inverse', machine='x86_64')
-        self.assertFalse(audit.is_target(doc, 5, 'f32', 'inverse'))
-        self.assertFalse(audit.is_target(doc, 5, 'f64', 'inverse'))
-        self.assertFalse(audit.is_target(doc, 9, 'f64', 'forward'))
-        self.assertTrue(audit.is_target(doc, 9, 'f64', 'inverse'))
-        self.assertFalse(audit.is_target(doc, 6, 'f64', 'inverse'))
 
     def test_sse_reference(self):
         with patch.object(audit.platform, 'machine', return_value='x86_64'), \

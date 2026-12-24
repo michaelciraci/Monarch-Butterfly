@@ -30,7 +30,7 @@ TARGETS = {
 BACKENDS = ('native', 'sse2', 'avx', 'fma')
 
 
-def variants(sizes, backend):
+def variants(sizes):
     """One binary per first radix, restricted to the lengths it supports."""
     plans = {'production': dict(height=0, sizes=sizes)}
     for h in (1, *RADICES):
@@ -40,10 +40,8 @@ def variants(sizes, backend):
     # Reuse the focused experiments' feature definitions and case filters.
     for study, targets in family_audit.TARGETS.items():
         eligible = sorted(set(sizes).intersection(targets))
-        if not eligible or (study in family_audit.SSE_ONLY and backend != 'sse2'):
-            continue
-        name = family_audit.variant_name(study)
-        plans[name] = dict(height=0, sizes=eligible, study=study, flag='planner-audit-' + name)
+        if eligible:
+            plans[study] = dict(height=0, sizes=eligible, study=study, flag='planner-audit-' + study)
     return plans
 
 
@@ -172,7 +170,7 @@ def build(work, target, binary, plan, backend, flags, archive):
 
 
 def collect(sizes, trials, meta, output, targets):
-    plans = variants(sizes, meta['backend'])
+    plans = variants(sizes)
     reference = 'sse' if meta['backend'] == 'sse2' else 'auto'
     run = uuid4().hex
     started = datetime.now(timezone.utc).isoformat()
@@ -210,7 +208,7 @@ def validate(doc):
     if (doc['schema'] not in (1, SCHEMA) or doc['metadata']['backend'] not in BACKENDS
             or not 1 <= len(sizes) <= 20 or sizes != sorted(set(sizes))
             or not all(1 <= n <= 200 for n in sizes) or trials < 2 or trials % 2
-            or doc['variants'] != variants(sizes, doc['metadata']['backend'])):
+            or doc['variants'] != variants(sizes)):
         raise ValueError('invalid lab manifest')
     if doc['schema'] == 1:
         return {'native': reusable_trials(doc['samples'], doc['variants'], trials)}
@@ -329,7 +327,7 @@ def main():
             raise ValueError('empty size list')
         if args.action == 'list':
             for n in sizes:
-                print(n, *variants([n], args.backend))
+                print(n, *variants([n]))
         elif args.action == 'report':
             report(args.directory, sizes, sys.stdout)
         else:

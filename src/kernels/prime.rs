@@ -30,7 +30,6 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
     #[inline(always)]
     fn overlap_tail(half: usize, lanes: usize) -> bool {
         (cfg!(feature = "planner-audit-prime-tail") || crate::planner::overlap_prime_tail(N, lanes))
-            && !cfg!(feature = "planner-audit-scalar-tail")
             && !Self::narrow_tail(half, lanes)
             && !cfg!(feature = "planner-audit-blocked")
             && core::mem::size_of::<T>() == core::mem::size_of::<f32>()
@@ -40,13 +39,8 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
 
     #[inline(always)]
     fn narrow_tail(half: usize, lanes: usize) -> bool {
-        let forced_wide_or_scalar = cfg!(any(
-            feature = "planner-audit-prime-tail",
-            feature = "planner-audit-scalar-tail"
-        ));
-        let selected = cfg!(feature = "planner-audit-narrow-tail")
-            || (!forced_wide_or_scalar && crate::planner::narrow_prime_tail(N, lanes));
-        selected
+        !cfg!(feature = "planner-audit-prime-tail")
+            && crate::planner::narrow_prime_tail(N, lanes)
             && cfg!(all(
                 target_arch = "x86_64",
                 target_feature = "avx",
@@ -59,6 +53,8 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
     }
 
     // Hold the number of frequency vectors at one when comparing chains.
+    // More than one chain lost to production. Removing this still changes
+    // LLVM's output at prime lengths, so do it together with a timing sweep.
     const CHAINS: usize =
         if DEPTH != MAX_FACTORS || N < MIN_BATCHED_PRIME_RADIX || core::mem::size_of::<T>() != 4 {
             0

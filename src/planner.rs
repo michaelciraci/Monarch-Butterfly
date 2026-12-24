@@ -10,13 +10,17 @@ use crate::kernels::{
 use crate::{interleaved, Complex, FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_LEN};
 
 pub(crate) const fn audit_power(n: usize) -> bool {
-    (cfg!(feature = "planner-audit-8192") && n == 8192)
-        || (cfg!(feature = "planner-audit-powers") && n >= 256 && n <= 16384 && n.is_power_of_two())
+    cfg!(all(
+        feature = "planner-audit-power-eight",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )) && n >= 256
+        && n <= 16384
+        && n.is_power_of_two()
 }
 
 // Standalone schedules only. On SSE2, the unrolled passes improved both
 // directions in every paired f32 trial at these lengths. Keep f64 tiled.
-#[cfg(any(target_arch = "x86_64", feature = "planner-audit-short", test))]
+#[cfg(any(target_arch = "x86_64", test))]
 pub(crate) const fn sse2_short(n: usize, lanes: usize) -> bool {
     lanes == 4
         && matches!(
@@ -26,7 +30,7 @@ pub(crate) const fn sse2_short(n: usize, lanes: usize) -> bool {
 }
 
 // The AVX and AVX+FMA schedules agree on the first butterfly length.
-#[cfg(any(target_arch = "x86_64", feature = "planner-audit-short", test))]
+#[cfg(any(target_arch = "x86_64", test))]
 pub(crate) const fn avx_height(n: usize, lanes: usize) -> Option<usize> {
     match (lanes, n) {
         (8, 36 | 48 | 72) | (4, 48) => Some(4),
@@ -58,10 +62,7 @@ pub(crate) const fn sse2_rader_columns(inner: usize, lanes: usize) -> bool {
 // All AVX f32 Rader plans use pre-rounded spectra. Other backends
 // still convert the normalized f64 coefficients during multiplication.
 pub(crate) const fn precompute_rader_f32(lanes: usize) -> bool {
-    cfg!(feature = "planner-audit-rader-f32")
-        || (cfg!(target_arch = "x86_64")
-            && lanes == 8
-            && !cfg!(feature = "planner-audit-rader-convert"))
+    cfg!(feature = "planner-audit-rader-f32") || (cfg!(target_arch = "x86_64") && lanes == 8)
 }
 
 // Four-lane tails won in both directions on all four AVX and AVX+FMA
@@ -96,7 +97,10 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
 
     // Select before instantiation. The small-plan factor and prime tables
     // deliberately retain their original bounds.
-    #[cfg(feature = "planner-audit-8192")]
+    #[cfg(all(
+        feature = "planner-audit-power-eight",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     {
         type Run<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
         let run = const {
@@ -108,27 +112,26 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         };
         run(input, output)
     }
-    #[cfg(not(feature = "planner-audit-8192"))]
+    #[cfg(not(all(
+        feature = "planner-audit-power-eight",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )))]
     small::<N, INVERSE, T>(input, output)
 }
 
-#[cfg(feature = "planner-audit-8192")]
+#[cfg(all(
+    feature = "planner-audit-power-eight",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[inline(always)]
 fn large_power<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    #[cfg(all(
-        feature = "planner-audit-power-block",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    if T::try_power::<INVERSE>(input, output) {
-        return;
-    }
-    #[cfg(feature = "planner-audit-8192-gather")]
-    Radix2Butterfly::<N, INVERSE>::gather(input).write_complex(output);
-    #[cfg(not(feature = "planner-audit-8192-gather"))]
-    Radix2Butterfly::<N, INVERSE>::split(Split::from_complex(input)).write_complex(output);
+    assert!(
+        T::try_power::<INVERSE>(input, output),
+        "the power audit supports f32 and f64"
+    );
 }
 
 #[inline(always)]
@@ -290,7 +293,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     // Standalone odd transforms only. Swapping each non-DC input pair
     // lets the inverse reuse the forward arithmetic and output order.
     const fn swap_inverse_pairs<T: FftScalar>() -> bool {
-        if !INVERSE || cfg!(feature = "planner-audit-legacy-inverse") {
+        if !INVERSE {
             return false;
         }
         let single = core::mem::size_of::<T>() == core::mem::size_of::<f32>();
@@ -500,8 +503,6 @@ fn precomputed_rader_scope() {
         let avx = cfg!(target_arch = "x86_64") && lanes == 8;
         let expected = if cfg!(feature = "planner-audit-rader-f32") {
             true
-        } else if cfg!(feature = "planner-audit-rader-convert") {
-            false
         } else {
             avx
         };
@@ -624,13 +625,11 @@ mod planner_tests {
     #[test]
     fn standalone_inverse_scope() {
         use super::FftPlan;
-        let enabled = !cfg!(feature = "planner-audit-legacy-inverse");
-        let x86 = enabled && cfg!(target_arch = "x86_64");
-        let arm = enabled
-            && cfg!(all(
-                target_arch = "aarch64",
-                any(target_os = "macos", target_os = "linux")
-            ));
+        let x86 = cfg!(target_arch = "x86_64");
+        let arm = cfg!(all(
+            target_arch = "aarch64",
+            any(target_os = "macos", target_os = "linux")
+        ));
         fn check<const N: usize>(single: bool, double: bool) {
             assert!(!FftPlan::<N, false>::swap_inverse_pairs::<f32>());
             assert!(!FftPlan::<N, false>::swap_inverse_pairs::<f64>());

@@ -17,7 +17,7 @@ fn compare<const N: usize, T: FftRoots<N> + rustfft::FftNum>(tolerance: T) {
     // A long ramp has a large DC term and severe cancellation in individual
     // components. Exercise every bin with bounded, broadband input as well.
     let large_power =
-        N >= 256 && N.is_power_of_two() && (N == 8192 || cfg!(feature = "planner-audit-powers"));
+        N >= 256 && N.is_power_of_two() && cfg!(feature = "planner-audit-power-eight");
     let mut state = 17u32;
     let mut sample = || {
         state = state.wrapping_mul(1664525).wrapping_add(1013904223);

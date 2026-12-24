@@ -25,16 +25,11 @@ jobs:
   benchmark:
     name: ${{ matrix.check }}${{ matrix.replica }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ (contains(matrix.check, '-tiles-') || contains(matrix.check, '-strip-')) && 90 || 30 }}
+    timeout-minutes: ${{ contains(matrix.check, '-tiles-') && 90 || 30 }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {check: x86-strip-avx, runner: ubuntu-24.04}
-          - {check: x86-strip-fma, runner: ubuntu-24.04}
-          - {check: x86-strip-sse2, runner: ubuntu-24.04}
-          - {check: x86-strip-sse2, runner: ubuntu-24.04, replica: '-2'}
-          - {check: arm-strip-neon, runner: ubuntu-24.04-arm}
           - {check: x86-tiles-avx, runner: ubuntu-24.04}
           - {check: x86-tiles-fma, runner: ubuntu-24.04}
           - {check: x86-tiles-sse2, runner: ubuntu-24.04}
@@ -46,20 +41,11 @@ jobs:
           - {check: x86-convolution-fma, runner: ubuntu-24.04}
           - {check: x86-convolution-sse2, runner: ubuntu-24.04}
           - {check: arm-convolution-neon, runner: ubuntu-24.04-arm}
-          - {check: x86-schedule-sse2, runner: ubuntu-24.04}
-          - {check: x86-schedule-avx, runner: ubuntu-24.04}
-          - {check: x86-schedule-fma, runner: ubuntu-24.04}
-          # Separate runners may expose CPU-dependent schedule and convolution wins.
-          - {check: x86-schedule-sse2, runner: ubuntu-24.04, replica: '-2'}
-          - {check: x86-schedule-avx, runner: ubuntu-24.04, replica: '-2'}
-          - {check: x86-schedule-fma, runner: ubuntu-24.04, replica: '-2'}
+          # Separate runners may expose CPU-dependent wins.
           - {check: x86-convolution-sse2, runner: ubuntu-24.04, replica: '-2'}
           - {check: x86-convolution-avx, runner: ubuntu-24.04, replica: '-2'}
           - {check: x86-auto, runner: ubuntu-24.04}
           - {check: x86-rader-inner, runner: ubuntu-24.04}
-          - {check: x86-sse2-columns, runner: ubuntu-24.04}
-          - {check: x86-f32-tails-avx, runner: ubuntu-24.04}
-          - {check: x86-f32-tails-fma, runner: ubuntu-24.04}
           - {check: x86-diagnose-avx, runner: ubuntu-24.04}
           - {check: x86-diagnose-fma, runner: ubuntu-24.04}
           - {check: x86-diagnose-sse2, runner: ubuntu-24.04}
@@ -96,21 +82,15 @@ jobs:
               exit 0
             fi
           fi
-          if [[ "$CHECK" == *-strip-* || "$CHECK" == *-tiles-* || "$CHECK" == *-convolution-* || "$CHECK" == x86-schedule-* || "$CHECK" == x86-diagnose-* ]]; then
+          if [[ "$CHECK" == *-tiles-* || "$CHECK" == *-convolution-* || "$CHECK" == x86-diagnose-* ]]; then
             study=${CHECK#*-}
             args=("--${study%-*}" "${CHECK##*-}" --accuracy --trials 8)
-            if [[ "$CHECK" == *-strip-* ]]; then args=(--strip "${CHECK##*-}" --accuracy --trials 6); fi
             if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
             python3 -B crates/benches/quick.py "${args[@]}" --output quick.json | tee results.txt
             if [[ "$CHECK" == *-tiles-* && -z "$SIZES" ]]; then
               python3 -B crates/benches/quick.py --future-tiles "${CHECK##*-}" --accuracy --trials 4 \
                 --output quick-future.json | tee -a results.txt
             fi
-          elif [[ "$CHECK" == x86-f32-* ]]; then
-            study=${CHECK#x86-f32-}
-            args=(--f32-study "${study%-*}" --backend "${CHECK##*-}" --accuracy --trials 8)
-            if [[ -n "$SIZES" ]]; then args+=(--sizes "$SIZES"); fi
-            python3 -B crates/benches/quick.py "${args[@]}" --output quick.json | tee results.txt
           elif [[ "$CHECK" == *-prime-tail-* ]]; then
             backend=${CHECK##*-}
             FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.PRIME_TAIL), sep=",")')
@@ -123,14 +103,6 @@ jobs:
             fi
             cargo test --release --features "$features" --lib --test accuracy
             python3 -B crates/benches/quick.py --prime-tail "$backend" --sizes "$FFT_SIZES" --trials 8 --output quick.json | tee results.txt
-          elif [[ "$CHECK" == x86-sse2-columns ]]; then
-            FFT_SIZES=$(PYTHONPATH=crates/benches python3 -B -c 'import os, quick; print(*quick.sizes_from_spec(os.environ.get("SIZES") or quick.SSE2_COLUMNS), sep=",")')
-            export FFT_SIZES
-            for features in simd-audit-sse2 planner-audit-columns \
-                simd-audit-sse2,planner-audit-outline planner-audit-columns,planner-audit-outline; do
-              cargo test --release --features "$features" --lib --test accuracy
-            done
-            python3 -B crates/benches/quick.py --sse2-columns --sizes "$FFT_SIZES" --trials 8 --output quick.json | tee results.txt
           else
             args=()
             if [[ "$CHECK" == *-rader-inner ]]; then
@@ -185,16 +157,12 @@ jobs:
               --output "scale-$sizes.json" | tee "scale-$sizes.txt"
             tail -4 "scale-$sizes.txt" >> "$GITHUB_STEP_SUMMARY"
           done
-          python3 -B crates/benches/quick.py --power-8192 --accuracy --trials 12 \
-            --output scale-8192.json | tee scale-8192.txt
-          echo '### 8192-point FFT (default uses radix-2 upper stages)' >> "$GITHUB_STEP_SUMMARY"
-          tail -9 scale-8192.txt | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
       - name: Compare power-of-two decompositions
         run: |
           set -eo pipefail
           python3 -B crates/benches/quick.py --powers --accuracy --trials 12 \
             --output scale-powers.json | tee scale-powers.txt
-          echo '### Power-of-two time ratios (default is staged radix-4)' >> "$GITHUB_STEP_SUMMARY"
+          echo '### Power-of-two time ratios (default is balanced radix-8)' >> "$GITHUB_STEP_SUMMARY"
           tail -33 scale-powers.txt | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
           python3 -B crates/benches/power_asm.py --output scale-assembly
       - uses: actions/upload-artifact@v4
@@ -203,48 +171,6 @@ jobs:
           path: |
             scale-*
             cpu.txt
-          if-no-files-found: error
-
-  power-x86:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        replica: [1, 2]
-    env:
-      CARGO_BUILD_JOBS: '1'
-      RUSTFLAGS: '-C target-cpu=native'
-    steps:
-      - uses: actions/checkout@v4
-      - name: Compare x86 power-of-two kernels
-        run: |
-          set -eo pipefail
-          rustup update stable --no-self-update
-          rustup default stable
-          LC_ALL=C lscpu > cpu.txt
-          rustc -vV > compiler.txt
-          rustc --print cfg -C target-cpu=native >> compiler.txt
-          grep -Fx 'target_feature="avx"' compiler.txt
-          grep -Fx 'target_feature="fma"' compiler.txt
-          python3 -B crates/benches/quick.py --power-audit --accuracy --perf --trials 12 \
-            --output audit.json | tee audit.txt
-          {
-            echo '### x86 powers (default is balanced radix-8)'
-            grep 'Model name' cpu.txt
-            tail -33 audit.txt | sed 's/^/    /'
-          } >> "$GITHUB_STEP_SUMMARY"
-          python3 -B crates/benches/power_asm.py --power-audit --output assembly
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: power-x86-${{ matrix.replica }}
-          path: |
-            audit.*
-            cpu.txt
-            compiler.txt
-            assembly/
           if-no-files-found: error
 
   headroom:
@@ -277,11 +203,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        study: [inverse, radix3, blocked, grouped]
+        study: [radix3, blocked]
         host: [x86, arm]
         replica: [1, 2]
         exclude:
-          - {host: arm, study: grouped}
           - {host: arm, replica: 2}
     env:
       CARGO_BUILD_JOBS: '1'
@@ -304,7 +229,6 @@ jobs:
             grep -Fx 'target_feature="avx"' measurements/target-cfg.txt
             grep -Fx 'target_feature="fma"' measurements/target-cfg.txt
             backends=(sse2 avx fma)
-            if [[ "$STUDY" == grouped ]]; then backends=(sse2); fi
           fi
           for backend in "${backends[@]}"; do
             dir="measurements/$backend"
@@ -323,48 +247,3 @@ jobs:
           name: family-${{ matrix.study }}-${{ matrix.host }}-${{ matrix.replica }}
           path: measurements/
           if-no-files-found: error
-
-  replay:
-    if: github.event_name == 'push'
-    name: Replay AVX 139 (runner ${{ matrix.replica }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        replica: [1, 2]
-    env:
-      RUSTFLAGS: '-C target-cpu=native'
-      CARGO_BUILD_JOBS: '1'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Replay the AVX 139 regression against its parent
-        shell: bash
-        run: |
-          set -eo pipefail
-          rustup update stable --no-self-update
-          rustup default stable
-          revision=e936eafa0e9da86cf5744086331c8ddee8234c45
-          git worktree add --detach "$RUNNER_TEMP/current" "$revision"
-          git worktree add --detach "$RUNNER_TEMP/baseline" "$revision^"
-          mkdir replay
-          LC_ALL=C lscpu > replay/cpu.txt
-          python3 -B crates/benches/replay.py "$RUNNER_TEMP/current" "$RUNNER_TEMP/baseline" \
-            --backend avx_backend --sizes 121-140 --output replay | tee replay/report.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: replay-avx_backend-139-${{ matrix.replica }}
-          path: replay/
-          if-no-files-found: error
-      - name: Summarize the replay
-        shell: bash
-        run: |
-          {
-            echo '~~~'
-            awk -v focus=139 'NR == 1 { print; next }
-              $1 == focus { print; rows++ }
-              END { exit (rows != 4) }' replay/report.txt
-            echo '~~~'
-          } >> "$GITHUB_STEP_SUMMARY"

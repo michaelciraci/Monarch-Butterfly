@@ -194,29 +194,15 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         FftPlan::<M, false>::apply_rader_inner::<T>(&values, &mut spectrum);
         // The inner DC bin already sums every sample except input[0].
         output[0] = input[0] + spectrum[0];
-        // Fused kernels consume the product internally, so keep their original epilogue.
-        let fold_dc = const {
-            cfg!(feature = "planner-audit-rader-dc")
-                && interleaved::fused::select::<T, M>().is_none()
-        };
         if let Some(run) = const { interleaved::fused::select::<T, M>() } {
-            if cfg!(feature = "planner-audit-grouped") {
-                T::product::<N, INVERSE>(&mut spectrum);
-            }
             run(&spectrum, &mut values, &Self::NORMALIZED[..M]);
         } else {
             T::product::<N, INVERSE>(&mut spectrum);
-            // The inverse is unnormalized. Its DC coefficient contributes
-            // equally to every bin, after the kernel's 1/M scaling.
-            if fold_dc {
-                spectrum[0] = spectrum[0] + input[0];
-            }
             FftPlan::<M, true>::apply_rader_inner::<T>(&spectrum, &mut values);
         }
-        let finish = |value: Complex<T>| if fold_dc { value } else { input[0] + value };
-        output[1] = finish(values[0]);
+        output[1] = input[0] + values[0];
         for i in 1..M {
-            output[Self::POWERS[M - i]] = finish(values[i]);
+            output[Self::POWERS[M - i]] = input[0] + values[i];
         }
     }
 

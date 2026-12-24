@@ -19,16 +19,6 @@ simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]
 # Benchmark separate Rader inner FFTs on x86. AArch64 already uses them.
 planner-audit-outline = []
-# Fold the first input into the unnormalized inverse FFT.
-planner-audit-rader-dc = []
-# Standalone scheduling experiments.
-planner-audit-short = []
-planner-audit-legacy-schedule = []
-planner-audit-four = []
-planner-audit-single = []
-planner-audit-rows = ["planner-audit-short"]
-planner-audit-transpose = ["planner-audit-short"]
-planner-audit-generic = []
 # Zero-padded Rader uses the same internal FFT lengths as Bluestein.
 planner-audit-linear-rader = ["planner-audit-padded"]
 planner-audit-linear-rader-384 = ["planner-audit-linear-rader", "planner-audit-padded-384"]
@@ -40,45 +30,29 @@ planner-audit-padded-fused = ["planner-audit-padded-384"]
 planner-audit-natural = ["planner-audit-padded-fused"]
 planner-audit-tiled = ["planner-audit-natural"]
 planner-audit-reversed = ["planner-audit-tiled"]
-# Extend the standalone SSE2 f64 column schedule to Rader inner FFTs.
-planner-audit-columns = ["simd-audit-sse2"]
 
 # Paired planner comparisons. Production uses the measured defaults.
 plan-lab = []
 # Out-of-range validation only. The published default remains 1..=200.
 planner-audit-extended = []
-planner-audit-8192 = []
-planner-audit-8192-radix4 = ["planner-audit-8192"]
-planner-audit-8192-gather = ["planner-audit-8192-radix4"]
-planner-audit-8192-unity = ["planner-audit-8192-gather"]
-planner-audit-powers = ["planner-audit-8192-unity"]
-planner-audit-power-block = ["planner-audit-powers"]
+# Powers of two from 256 through 16384 as balanced radix-8 passes.
+planner-audit-power-eight = []
 planner-audit-composite = ["planner-audit-power-eight"]
-planner-audit-power-eight = ["planner-audit-power-block"]
 planner-audit-power-thin = ["planner-audit-power-eight"]
 planner-audit-power-nozero = ["planner-audit-power-eight"]
-planner-audit-power-pressure = ["planner-audit-power-eight"]
-planner-audit-power-packed = ["planner-audit-power-eight"]
-planner-audit-power-rows16 = ["planner-audit-power-eight"]
-planner-audit-power-rows32 = ["planner-audit-power-eight"]
-planner-audit-strip = []
-planner-audit-cost = ["planner-audit-strip"]
-planner-audit-legacy-inverse = []
+# Independent multiply-adds in the shared radix-3 butterfly.
 planner-audit-radix3 = []
+# Prime coefficients grouped by two vectors of frequencies.
 planner-audit-blocked = []
 # Finish f32 prime butterflies with an overlapping SIMD vector.
 planner-audit-prime-tail = []
-# Compare scalar and half-width tails against measured production choices.
-planner-audit-scalar-tail = []
-planner-audit-narrow-tail = []
 # Single frequency vector with independent partial sums over input pairs.
+# Settled. See CHAINS in src/kernels/prime.rs before removing.
 planner-audit-acc1 = []
 planner-audit-acc2 = []
 planner-audit-acc4 = []
-# Force a pre-rounded spectrum or the runtime conversion baseline.
+# Force a pre-rounded f32 Rader spectrum. AVX already uses one.
 planner-audit-rader-f32 = []
-planner-audit-rader-convert = []
-planner-audit-grouped = ["simd-audit-sse2"]
 
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }

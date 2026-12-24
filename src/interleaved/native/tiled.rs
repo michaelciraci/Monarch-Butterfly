@@ -11,18 +11,12 @@ use core::mem::MaybeUninit;
 pub(crate) mod batch;
 #[cfg(target_arch = "aarch64")]
 mod neon;
-#[cfg(feature = "planner-audit-power-block")]
+#[cfg(feature = "planner-audit-power-eight")]
 pub(crate) mod power;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
 pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
-    #[cfg(feature = "planner-audit-power-packed")]
-    #[inline(always)]
-    fn packed_product(x: [Complex<T>; 4], roots: [Complex<T>; 4]) -> [Complex<T>; 4] {
-        crate::interleaved::Row(x).mul_roots(roots).0
-    }
-
     fn split(x: &[Complex<T>; W]) -> (Self::Vector, Self::Vector);
     fn join(re: Self::Vector, im: Self::Vector, out: &mut [Complex<T>; W]);
     fn transpose(rows: [Self::Vector; W]) -> [Self::Vector; W];
@@ -65,9 +59,6 @@ pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
 pub(crate) trait CrossRoots<const N: usize>: FftRoots<N> + 'static {
     /// Real and imaginary parts of w^(r * c).
     fn split_roots<const H: usize, const C: usize>() -> &'static SplitRoots<Self, H, C>;
-    /// Interleaved w^(r * c) in rows of length C.
-    #[cfg(feature = "planner-audit-strip")]
-    fn row_roots<const C: usize>() -> &'static [Complex<Self>; N];
 }
 
 type SplitRoots<T, const H: usize, const C: usize> = ([[T; C]; H], [[T; C]; H]);
@@ -89,30 +80,12 @@ const fn split_roots<T: FftRoots<N>, const N: usize, const H: usize, const C: us
     (re, im)
 }
 
-// Lay out complete rows of twiddles at compile time so a partial
-// final tile can use the same contiguous load as an interior tile.
-#[cfg(feature = "planner-audit-strip")]
-const fn row_roots<T: FftRoots<N>, const N: usize, const C: usize>() -> [Complex<T>; N] {
-    let mut table = [T::VALUES[0]; N];
-    let mut i = 0;
-    while i < N {
-        table[i] = T::VALUES[(i / C) * (i % C)];
-        i += 1;
-    }
-    table
-}
-
 macro_rules! cross_roots {
     ($t:ty) => {
         impl<const N: usize> CrossRoots<N> for $t {
             #[inline(always)]
             fn split_roots<const H: usize, const C: usize>() -> &'static SplitRoots<Self, H, C> {
                 const { &split_roots::<$t, N, H, C>() }
-            }
-            #[cfg(feature = "planner-audit-strip")]
-            #[inline(always)]
-            fn row_roots<const C: usize>() -> &'static [Complex<Self>; N] {
-                const { &row_roots::<$t, N, C>() }
             }
         }
     };
@@ -295,10 +268,8 @@ fn column_fft<
     let run = const {
         type Kernel<V, Reader, const LEN: usize> = fn(&mut [MaybeUninit<V>; LEN], Reader) -> &[V];
         let kernel: Kernel<Pack<T, B>, F, D> = match POWER {
-            #[cfg(feature = "planner-audit-power-block")]
-            true => |out, read| {
-                power::columns::<T, _, N, INVERSE, D>(out, read, super::MixedValue::mul_root)
-            },
+            #[cfg(feature = "planner-audit-power-eight")]
+            true => |out, read| power::columns::<T, _, N, INVERSE, D>(out, read),
             _ => |out, read| {
                 out.write_copy_of_slice(&butterfly::<Pack<T, B>, N, INVERSE, D, F>(read))
             },
@@ -427,60 +398,6 @@ fn passes<
                 B::join(x.re, x.im, output[r * H + c..].first_chunk_mut().unwrap());
             }
         }
-    }
-}
-
-// For H == W one transposed tile already holds complete second-pass
-// inputs. Keep the pairs of vectors together up to the final join.
-#[cfg(feature = "planner-audit-strip")]
-#[inline(always)]
-pub(crate) fn strip<
-    T: CrossRoots<N>,
-    B: Tile<T, W>,
-    const N: usize,
-    const INVERSE: bool,
-    const C: usize,
-    const W: usize,
->(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-) {
-    const {
-        assert!(B::LANES == W && N == C * W && C >= W);
-    }
-    let roots = T::row_roots::<C>();
-    let zero = B::splat(T::zero());
-    let mut columns = [Pack::<T, B> { re: zero, im: zero }; C];
-    first_tiles::<W, C, W>(|c, live| {
-        let bins = butterfly::<Pack<T, B>, N, INVERSE, W, _>(|r| {
-            let (re, im) = B::split(input[r * C + c..].first_chunk().unwrap());
-            Pack { re, im }
-        });
-        let tile: [_; W] = super::super::mixed::unrolled(|k| {
-            let x = bins[k];
-            if k == 0 {
-                return x;
-            }
-            let (a, b) = B::split(roots[k * C + c..].first_chunk().unwrap());
-            let neg_b = B::sub(B::splat(-T::zero()), b);
-            let (minus_sin, sin) = if INVERSE { (neg_b, b) } else { (b, neg_b) };
-            Pack::<T, B> {
-                re: B::mul_add(x.re, a, B::mul(x.im, minus_sin)),
-                im: B::mul_add(x.im, a, B::mul(x.re, sin)),
-            }
-        });
-        let re = B::transpose(tile.map(|x| x.re));
-        let im = B::transpose(tile.map(|x| x.im));
-        for j in live {
-            columns[c + j] = Pack {
-                re: re[j],
-                im: im[j],
-            };
-        }
-    });
-    let bins = butterfly::<Pack<T, B>, N, INVERSE, C, _>(|i| columns[i]);
-    for (row, x) in output.as_chunks_mut::<W>().0.iter_mut().zip(bins) {
-        B::join(x.re, x.im, row);
     }
 }
 

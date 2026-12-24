@@ -94,33 +94,8 @@ to use the automatic runs for both revisions.
 
 Use `scorecard.py --auto` for historical comparisons and shards without
 SSE samples. Use `--sse` for the isolated SSE row. Forced SSE2 jobs in
-Quick, Family Audit and Plan Lab use SSE4.1. The SSE diagnostic retains
-both planners. Archived Quick files with only `references.auto` still
+Quick, Family Audit and Plan Lab use SSE4.1. Archived Quick files with only `references.auto` still
 replay against their original reference.
-
-### 8192-point experiment
-
-The focused scaling job runs this separately on Linux x86 and ARM.
-The public range remains 1–200. Only the audit features enable 8192.
-
-```sh
-RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/quick.py \
-  --power-8192 --accuracy --trials 12 --output target/scale-8192.json
-```
-
-| Build | Change from previous row |
-|---|---|
-| default | Extend the split kernel with radix-4 stages through 16 and radix-2 stages through 8192 |
-| radix4 | Use radix-4 through 4096 and one final radix-2 stage |
-| gather | Combine the input permutation and complex-to-split copy |
-| unity | Skip multiplication by 1 + 0i in the first four-point butterflies |
-
-Each trial covers both directions and precisions with reusable buffers
-and RustFFT automatic planning. Each build occupies each launch position
-three times. The report shows paired time ratios. The JSON retains
-nanoseconds per transform. Accuracy checks exercise broadband input per
-component and the high-dynamic-range ramp by relative L2 error.
-Use release mode with ample stack space for the split buffers.
 
 ### Power-of-two decomposition study
 
@@ -136,20 +111,26 @@ python3 -B crates/benches/power_asm.py --output target/scale-assembly
 
 | Build | Plan | Shape at 8192 |
 |---|---|---|
-| default | Generalized unity control with a final radix-2 pass for odd bit counts | One staged FFT |
+| default | Split the address bits evenly, radix-8 stages (`block8` in the composite benchmark) | 128 × 64 |
 | thin8 | Radix-8 first pass followed by long SIMD columns | 8 × 1024 |
-| block4 | Split the address bits evenly and prefer radix-4 | 128 × 64 |
-| block8 | Same balanced shape with radix-8 | 128 × 64 |
+| nozero | default with column scratch left uninitialized | 128 × 64 |
+| thin8-nozero | thin8 with column scratch left uninitialized | 8 × 1024 |
 
-The three matrix plans load the first butterfly in digit order, multiply by
-cross twiddles while transposing full SIMD tiles, and join the second pass
+Each plan loads the first butterfly in digit order, multiplies by cross
+twiddles while transposing full SIMD tiles, and joins the second pass
 directly into the output. Each pass reuses a column buffer. The two passes
 share a split intermediate matrix. Residual stages use radix-2 or radix-4.
 
 The scaling job records paired trials in `scale-powers.json`. Use each
-`/ref` column to judge wins against RustFFT. The extra ratios compare radix
-choice at fixed shape and shape at fixed radix. Four trials balance launch
-positions once. Accuracy uses the broadband and ramp checks above.
+`/ref` column to judge wins against RustFFT and `/default` for the paired
+effect. The last ratio isolates zero initialization in thin8. Four trials
+balance launch positions once. Accuracy uses broadband input per component
+and the high-dynamic-range ramp by relative L2 error.
+
+Optional `--perf` starts a separate process per case after timing and
+stores raw Linux perf CSV for user-mode cycles, instructions and cache
+events over 2048 transforms. Startup is included in the counters. On hosts
+without perf, check `perf.unavailable`.
 
 `scale-assembly/` contains compressed assembly and JSON per build for
 isolated Monarch wrappers. Linux native probes include symbol bytes from
@@ -159,57 +140,6 @@ counts. Loop trips, indirect calls and cache behavior require separate
 measurement. To inspect x86 code on an ARM host with the target installed,
 pass `--target x86_64-unknown-linux-gnu --flags '-C target-cpu=x86-64-v3'`
 to `power_asm.py`.
-
-### x86 power-of-two experiments
-
-The two `power-x86` jobs run independently on push. Check the CPU models
-in `power-x86-1` and `power-x86-2` before drawing conclusions across
-processors. GitHub can assign both jobs the same model. Each artifact
-includes the compiler configuration, raw trial times in `audit.json`,
-the ratio table in `audit.txt` and isolated code generation in `assembly/`.
-
-```sh
-export RUSTFLAGS="-C target-cpu=native"
-python3 -B crates/benches/quick.py --power-audit --accuracy --perf --trials 12 \
-  --output target/power-audit.json
-python3 -B crates/benches/power_asm.py --power-audit --output target/power-audit-asm
-```
-
-The control changes between studies. Here `default` is the balanced
-radix-8 plan called `block8` in `--powers`. Each candidate changes one
-aspect of that plan. All six builds use the same seven powers of two.
-Select a subset with `--sizes 4096,8192,16384`.
-
-| Build | What changes | Shape at 8192 |
-|---|---|---|
-| default | Split real and imaginary vectors with initialized column scratch | 128 × 64 |
-| nozero | First butterflies initialize every scratch slot directly | 128 × 64 |
-| pressure | Compute twiddled radix-8 stages as separate even and odd radix-4 passes followed by a merge | 128 × 64 |
-| packed | Keep complex pairs interleaved during arithmetic, transpose and storage | 128 × 64 |
-| rows16 | Hold the first pass at 16 rows | 16 × 512 |
-| rows32 | Hold the first pass at 32 rows | 32 × 256 |
-
-Each six-trial cycle puts every build in every position once and balances
-immediate predecessors. Read `/ref` for wins against RustFFT and `/default`
-for the paired effect of each change. At small lengths some controls
-coincide. The pressure schedule first changes a balanced column at 2048
-(64 × 32). The 16-row plan coincides with the control at 256, and the
-32-row plan coincides at 512 and 1024.
-
-The x86 jobs require AVX and FMA. The packed kernel uses alternating
-subtract/add FMA on adjacent real and imaginary lanes. An AVX-only build
-uses separate multiply and add/subtract. ARM can check the algorithm
-using the portable product. The assembly reports include alternating
-FMA sites and the total bytes LLVM labels as spill slots, including
-saved registers. These sizes do not count dynamic reloads.
-
-Optional `--perf` starts a separate process per case after timing. Offsets
-from process startup and input preparation are included in the counters.
-Each process runs 2048 Monarch transforms for one size, precision and
-direction. The `perf` field stores raw Linux perf CSV for user-mode cycles,
-instructions, cache references and cache misses, including event coverage.
-On hosts without perf or permission to read the counters, check
-`perf.unavailable`. Timing and assembly collection still run.
 
 ### Focused plan headroom
 
@@ -247,7 +177,6 @@ From the repository root on AArch64, run
 ```sh
 export CARGO_BUILD_JOBS=1 RUSTFLAGS='-C target-cpu=native'
 python3 -B crates/benches/quick.py --tiles neon --accuracy --trials 8 --output target/tiles.json
-python3 -B crates/benches/quick.py --strip neon --accuracy --trials 6 --output target/strip.json
 ```
 
 On x86-64 substitute `sse2`, `avx` or `fma` for `neon` on a suitable
@@ -264,13 +193,6 @@ host. These are benchmark features. Normal builds keep existing plans.
   from 201 through 240 with 448 and 480 as additional padding choices.
   The headroom report keeps the entire larger range out of training.
   Pass the same backend to both commands when reproducing this locally.
-* **Strip** compares production, a forced native SIMD schedule and the
-  experimental compile-time cost selector. A first pass as tall as the
-  SIMD lane count supplies one vector per component to the second pass.
-  Other shapes fall back to production. The cost estimate charges vector
-  butterfly work, register overflow and intermediate traffic. It is a
-  proxy for the existing schedule and does not model every instruction.
-  Compare the cost binary separately from offline held-out predictions.
 
 ### Scaling check
 
@@ -317,8 +239,7 @@ Keep the raw JSON outside disposable build directories for long-term use.
   lengths. For example, `mixed-8` at 88 means 8×11 and `mixed-11` means
   11×8. Width must be at least four. A forced pair uses the shared mixed
   kernel's tile and column choices. Production can use specialized paths.
-- The existing focused experiments supply additional builds, including
-  inverse, radix3, blocked and SSE2 grouped comparisons.
+- The radix3 and blocked studies supply additional builds.
   Their control cases stay in the raw data. The CSV includes only their
   target cases. Some candidates can execute the same code as production.
   The lab does not yet enumerate all possible layouts or Rader inner plans.
@@ -371,8 +292,7 @@ lists in the JSON before attributing a difference to one instruction.
   the same trial. Values below one favor the selected compiler target.
   `rustfft_over_native` shows the corresponding change in RustFFT.
 - `over_production` compares the candidate with production **within** the
-  same compiler target. At inverse 9 and 11, look for `legacy-inverse`
-  crossing 1 between targets. Values above one favor the promoted swaps.
+  same compiler target.
 - Each build saves `RUN-TARGET-CANDIDATE.s.gz` alongside its JSON. The
   probes use the exact Cargo library artifacts, target flags and one
   isolated wrapper per size, precision and direction. The CSV counts
@@ -465,9 +385,9 @@ python3 -B crates/benches/plan_lab.py report target/lab-RUN_ID > target/lab-RUN_
 ## Focused checks
 
 The **Focused FFT benchmarks** workflow runs on Linux x86 and ARM.
-It measures the production planner against RustFFT and runs a separate
-Rader experiment. An x86 job also compares SSE2 column schedules inside Rader.
-Each job records raw trials, CPU details and target features. Use Python
+It measures the production planner against RustFFT and the open experiments
+below. Settled experiments were removed after `ea7d039`. Check out that
+commit to replay one. Each job records raw trials, CPU details and target features. Use Python
 3.9 or later to run the same checks locally.
 
 ```sh
@@ -494,59 +414,6 @@ On x86-64, use `simd-audit-sse2`, `simd-audit-avx` or `simd-audit-fma`
 to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
-
-### Standalone mixed-radix schedules
-
-The focused workflow compares four binaries per backend. It checks
-accuracy before timing and balances launch order across eight trials.
-
-```sh
-export RUSTFLAGS="-C target-cpu=native" CARGO_BUILD_JOBS=1
-for backend in sse2 avx fma; do
-  python3 -B crates/benches/quick.py --schedule "$backend" --accuracy --trials 8 \
-    --output "target/schedule-$backend.json"
-done
-```
-
-Each schedule job runs twice. Check the CPU models in both artifacts
-because GitHub may assign the same model twice. Compare production with
-`legacy` (`planner-audit-legacy-schedule`), which restores the e936eaf
-standalone schedule on that backend. A legacy/default ratio above one
-favors the promotion. Check RustFFT drift and both directions separately.
-Rader inner transforms keep their own planner in every build.
-
-The SSE2 sample covers 20 persistent losses through c75c160. Production
-uses the unrolled short-first schedule for f32 at 24, 27, 36, 48, 54,
-55, 63, 77, 80, 81, 84, 88, 96, 99, 112, 120 and 192. The other
-three lengths (72, 108, 144) and f64 retain the previous schedule.
-The `short` binary forces short-first throughout the sample. The
-`transpose` binary tries the alternative factors below and otherwise
-uses short-first.
-
-AVX and AVX+FMA compare production, legacy, `rows` and `transpose`.
-Production uses 4 × 9, 4 × 12 and 4 × 18 for f32 at 36, 48 and 72.
-For f64 it uses 2 × 6, 4 × 12 and 12 × 6 at 12, 48 and 72.
-Other lengths retain the closest supported pair with the smaller
-butterfly first. The table gives the first butterfly length in each
-experimental build. Divide the transform length by it for the second.
-
-| Length | rows | transpose |
-|---|---|---|
-| 12 | Direct radix 12 | 2 |
-| 24 | 4 | 6 |
-| 36 | 4 | 9 |
-| 48 | 4 | 8 |
-| 54 | 3 | 9 |
-| 72 | 4 | 12 |
-| 80 | 4 | 10 |
-| 84 | 4 | 12 |
-| 88 | 8 | 11 |
-| 96 | 4 | 12 |
-| 108 | 6 | 12 |
-| 112 | 8 | 14 |
-| 120 | 8 | 10 |
-| 144 | 8 | 16 |
-| 192 | 8 | 16 |
 
 ### Large prime convolutions
 
@@ -593,10 +460,9 @@ the effect of convolution length and `fused/pad384` for the combined
 copy and coefficient changes. Check `/default` and `/ref` separately
 to compare with production and the selected RustFFT planner.
 
-### Diagnose x86 losses
+### Separate Rader inner calls
 
-Run on a host with AVX, FMA and SSE4.1. The focused workflow runs these
-three checks separately. Each binary checks its output before timing.
+Run on a host with AVX, FMA and SSE4.1. Each binary checks its output before timing.
 
 ```sh
 for backend in avx fma sse2; do
@@ -605,32 +471,14 @@ for backend in avx fma sse2; do
 done
 ```
 
-AVX and FMA compare production, adding the first input to the inverse DC
-bin once (dc), separating the inner FFT functions (outlined), and both.
-Below one for both/outlined favors DC folding with separate functions.
-Below one for both/dc favors separate functions with DC folding.
-Check each direction and precision. Standalone inner lengths can use
-different plans from the same lengths inside Rader. They measure drift
-and cannot be subtracted from prime timings to isolate overhead.
-For an ARM DC-only check use `--f32-study dc --backend neon`. The harness
-reports both precisions.
+An outlined/default ratio below one favors separate inner FFT functions.
+The best choice varies between AMD and Intel at some primes, so compare
+CPU models before promoting a length. Standalone inner lengths measure
+drift and cannot be subtracted from prime timings to isolate overhead.
 
-SSE2 runs one Monarch binary against RustFFT auto and RustFFT SSE4.1,
-alternating reference order between trials. The JSON keeps them under
-`references.auto` and `references.sse`. This measures the effect of
-switching RustFFT planners, which can change algorithms as well as
-vector width. The primary scorecard uses SSE4.1 for this row.
+### Replay a regression
 
-### Replay the AVX 139 regression
-
-On pushes, two runners independently compare e936eaf to c75c160 in
-the original 121–140 batch with eight alternating trials. In sweep
-50877348956 on EPYC 9V45, AVX 139 f32 slowed 38% forward and 115%
-inverse. Check CPU models and compare standalone 138 as a control.
-The AVX and FMA diagnostics also include 138 and 139 for the outline
-and DC experiments. The regular sweep measures the new revision separately.
-
-To reproduce with `CURRENT` pointing to e936eaf and `BASELINE` to c75c160:
+[replay.py](replay.py) times two checkouts in the original 20-length batch.
 
 ```sh
 export RUSTFLAGS="-C target-cpu=native" CARGO_BUILD_JOBS=1
@@ -638,55 +486,41 @@ python3 -B crates/benches/replay.py "$CURRENT" "$BASELINE" \
   --backend avx_backend --sizes 121-140 --output target/replay-139
 ```
 
-The `replay-*` artifacts include the timed binaries, CPU details, raw
-trials and a report. Compare current/previous with RustFFT drift and the
-count of trials over 5% slower. Inspect the binaries with `objdump -Cd`
-to check the code and alignment in the timed batch.
+Compare current/previous with RustFFT drift and the count of trials over
+5% slower. Inspect the binaries with `objdump -Cd` to check the code and
+alignment in the timed batch.
 
 ### Rader spectrum checks
 
-AVX and AVX+FMA precompute the normalized f32 spectrum. The two focused
-samples cover the 15 most recently promoted primes and their inner FFTs.
-Lengths 136, 145, 152 and 160 also serve as regression controls.
+AVX and AVX+FMA precompute the normalized f32 spectrum. SSE2 and NEON
+convert the f64 coefficients during multiplication. The two samples cover
+the primes most recently promoted on AVX and their inner FFTs.
 
 ```sh
-for backend in avx fma; do
-  for study in rader rader-large; do
-    python3 -B crates/benches/quick.py --f32-study "$study" --backend "$backend" \
-      --accuracy --trials 8 --output "target/$study-$backend.json"
-  done
+for study in rader rader-large; do
+  python3 -B crates/benches/quick.py --f32-study "$study" --backend sse2 \
+    --accuracy --trials 8 --output "target/$study-sse2.json"
 done
 ```
 
-On these backends, `converted/default` above one favors production.
-The `converted` build converts f64 coefficients during multiplication.
-On SSE2 and NEON, production still performs that conversion, so
-`typed/default` below one favors precomputation. Without an explicit
-backend on x86-64 the harness includes both controls.
+Use `--backend neon` on ARM. `typed/default` below one favors precomputation.
 
 ### Paired planner experiments
 
-On a matching branch push, **Focused FFT benchmarks** runs four paired
+On a matching branch push, **Focused FFT benchmarks** runs two paired
 comparisons. Production sweeps use no planner audit features.
 
 | Study | Before | After | Targets |
 | --- | --- | --- | --- |
-| `inverse` | Earlier odd butterflies | Forward arithmetic with each symmetric input pair reversed | x86-64 at 9 and 11, f64 at 3 and f32 at 13. Linux ARM and Apple Silicon at 9 plus f32 at 3, 5 and 7 |
 | `radix3` | Production | Two independent multiply-adds for the non-DC outputs of the mixed radix-3 butterfly | 14 mixed lengths with largest prime factor 3 |
 | `blocked` | Production | Group the direct prime coefficient tables by two SIMD vectors of frequencies, then input pair | Standalone direct primes from 53 through 200 |
-| `grouped` | Production grouped inverse with multiplication on load | Same grouped inverse with a separate multiplication pass | SSE2 f64 at 131 and 151 |
 
-Both builds in `inverse` keep the production direct rows. Only the baseline
-disables standalone inverse pair swaps. The x86 builds include 88 and 110
-as controls. Check their f64 timings in `cases.csv` to see whether the
-AVX+FMA slowdowns recur across builds with identical mixed kernels.
 The `radix3` feature affects the shared butterfly wherever called. The
 study samples standalone transforms and keeps the factor plans unchanged.
-In `grouped`, a ratio above one favors multiplication on load.
 
 Each study runs on two x86 runners, which can have the same CPU model.
-The grouped comparison forces SSE2. The three portable studies run on
-SSE2, AVX and AVX+FMA on each x86 host and once on native Linux ARM.
+Both studies run on SSE2, AVX and AVX+FMA on each x86 host and once on
+native Linux ARM.
 Run portable checks on Apple Silicon with `native`. Use a machine that
 supports the selected instructions. Replay older studies at their measured
 commit. Use `0bbf551` for the six-study matrix that included the retired
@@ -695,8 +529,8 @@ commit. Use `0bbf551` for the six-study matrix that included the retired
 ```sh
 export CARGO_BUILD_JOBS=1
 export RUSTFLAGS="-C target-cpu=native"
-python3 -B crates/benches/family_audit.py inverse native target/inverse
-python3 -B crates/benches/family_audit.py grouped sse2 target/grouped
+python3 -B crates/benches/family_audit.py radix3 native target/radix3
+python3 -B crates/benches/family_audit.py blocked native target/blocked
 ```
 
 The harness checks candidate accuracy against RustFFT, builds both binaries,
@@ -707,7 +541,7 @@ CPU and Rust target features. Backend directories contain `samples.json`,
 downloaded artifact at the measured revision, run e.g.
 
 ```sh
-python3 -B crates/benches/family_audit.py grouped sse2 family-grouped-x86-1/sse2 --replay
+python3 -B crates/benches/family_audit.py blocked sse2 family-blocked-x86-1/sse2 --replay
 ```
 
 Time changes are geometric means of per-case median candidate/default
@@ -722,9 +556,9 @@ experimental wins out of the production scorecard.
 Standalone AVX and AVX+FMA mixed transforms use the
 [short-first kernel](../../src/interleaved/mixed/short_first.rs) when a
 supported factor pair exists with at least four columns. The planner
-uses the [measured standalone schedules](#standalone-mixed-radix-schedules)
-above, including the SSE2 f32 subset. Rader inner transforms and ARM
-retain their previous plans.
+overrides the factors at the lengths in `avx_height` and enables the kernel
+for the SSE2 f32 lengths in `sse2_short`, both in [planner.rs](../../src/planner.rs).
+Rader inner transforms and ARM retain their previous plans.
 
 The [117-length experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50536227559)
 compared this schedule with the previous planner. To reproduce the paired
@@ -747,42 +581,6 @@ precisions and directions (168 cases). Treat ARM as a control.
 To reproduce the [paired Good-Thomas experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50567120099),
 use the scripts and instructions at commit `60ec484`. Use `ae19414` for
 the previous composite and SSE2 validation study.
-
-### SSE2 Rader column experiment
-
-Compare the standalone 112 FFT and its Rader caller at 113 on x86-64.
-
-```sh
-python3 -B crates/benches/quick.py --sse2-columns --sizes 112,113 --trials 8
-```
-
-All four binaries force Monarch SSE2 and RustFFT SSE4.1.
-Standalone FFTs use the production schedule in every build. The experimental
-`planner-audit-columns` feature enables `simd-audit-sse2` and extends the
-standalone f64 column schedule to Rader's inner FFTs. The experiment also
-unrolls the second-pass stores inside Rader to avoid copying full rows and
-gathering lane zero at width 28.
-
-At 61, 71, 73, 79, 89 and 97, SSE2 f64 production already uses single
-columns, unrolled stores and separate calls. Here the four variants
-measure build and timing variation. Compare with the parent in the
-production sweep for the promotion. At 113 f64 the variants still differ.
-
-| Variant at 113 f64 | Rader column schedule | Rader inner FFTs |
-| --- | --- | --- |
-| default | Current | Inline |
-| single | Single, unrolled stores | Inline |
-| outlined | Current | Separate calls |
-| both | Single, unrolled stores | Separate calls |
-
-The focused workflow runs eight trials on one runner. Each variant occupies
-each launch position twice. With no size override it covers seven Rader
-primes and their seven standalone inner lengths in one build per variant.
-Use the standalone lengths to check timing variation across builds.
-Each ratio is the median of per-trial ratios. Values below one favor the
-numerator. Check `both/single` for the effect of outlining with single columns,
-`both/outlined` for the effect of changing columns with outlining, and
-`both/default` for the overall change. Use `single/default` on f32 as a control.
 
 ## Full CI reports
 

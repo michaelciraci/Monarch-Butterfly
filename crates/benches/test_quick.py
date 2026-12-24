@@ -16,11 +16,6 @@ from analyze_families import planner
 class FocusedBenchmarks(unittest.TestCase):
     def test_schedule_and_convolution_builds(self):
         for mode, backends, sizes, overrides in [
-            ('schedule', ['sse2'], quick.MIXED_SAMPLE, ['legacy-schedule', 'short', 'transpose']),
-            ('schedule', ['avx', 'fma'], '12,24,36,48,54,72,80,84,88,96,108,112,120,144,192',
-             ['legacy-schedule', 'rows', 'transpose']),
-            ('strip', ['avx', 'fma'], quick.AVX_STRIP_SAMPLE, ['strip', 'cost']),
-            ('strip', ['sse2', 'neon'], quick.STRIP_SAMPLE, ['strip', 'cost']),
             ('tiles', ['avx', 'fma', 'sse2', 'neon'], ','.join(map(str, quick.TILED_PRIMES)),
              ['natural', 'tiled', 'reversed']),
             ('convolution', ['avx', 'fma', 'sse2', 'neon'], '167,173,179',
@@ -46,41 +41,9 @@ class FocusedBenchmarks(unittest.TestCase):
                         self.assertEqual(quick.extra_pairs(variants),
                                          [('rader384', 'rader360'), ('rader384', 'fused')])
 
-    def test_power_experiment(self):
-        with TemporaryDirectory() as tmp:
-            out = Path(tmp) / 'quick.json'
-            args = ['quick.py', '--power-8192', '--output', str(out)]
-            with patch('sys.argv', args), patch.object(quick, 'build') as build, \
-                    patch.object(quick, 'measure', return_value=[]), patch.object(quick, 'report'), \
-                    redirect_stdout(io.StringIO()):
-                quick.main()
-            self.assertEqual([c.args[-2:] for c in build.call_args_list],
-                             [([8192], ['planner-audit-8192' + suffix]) for suffix in ('', '-radix4', '-gather', '-unity')])
-            self.assertEqual(list(json.loads(out.read_text())['references']), ['auto'])
-
-    def test_power_audit_balances_positions_and_predecessors(self):
-        with TemporaryDirectory() as tmp:
-            out = Path(tmp) / 'audit.json'
-            args = ['quick.py', '--power-audit', '--sizes', '256,8192', '--output', str(out)]
-            with patch('sys.argv', args), patch.object(quick, 'build') as build, \
-                    patch.object(quick, 'measure', return_value=[]) as measure, patch.object(quick, 'report'), \
-                    patch.object(quick.platform, 'machine', return_value='x86_64'), redirect_stdout(io.StringIO()):
-                quick.main()
-            self.assertEqual([c.args[-2:] for c in build.call_args_list],
-                             [([256, 8192], ['planner-audit-power-' + f])
-                              for f in ('eight', 'nozero', 'pressure', 'packed', 'rows16', 'rows32')])
-            names = [c.args[1] for c in measure.call_args_list]
-            self.assertEqual(len(names), 36)
-            launches = [names[i:i + 6] for i in range(0, 36, 6)]
-            for position in zip(*launches):
-                self.assertEqual(set(position), set(quick.POWER_AUDIT))
-            pairs = Counter(pair for row in launches for pair in zip(row, row[1:]))
-            self.assertEqual(len(pairs), 30)
-            self.assertEqual(set(pairs.values()), {1})
-
     def test_power_counter_fallback_and_grid(self):
         with patch.object(quick.shutil, 'which', return_value=None):
-            self.assertIn('unavailable', quick.power_counters(Path('.'), ['packed'], [8192]))
+            self.assertIn('unavailable', quick.power_counters(Path('.'), ['nozero'], [8192]))
 
         def launch(cmd, env, **kwargs):
             case = env.get('FFT_PROFILE')
@@ -88,9 +51,9 @@ class FocusedBenchmarks(unittest.TestCase):
 
         with patch.object(quick.shutil, 'which', return_value='perf'), \
                 patch.object(quick.subprocess, 'run', side_effect=launch):
-            samples = quick.power_counters(Path('.'), ['packed'], [8192])
-            self.assertEqual(len(samples['packed']), 4)
-            self.assertEqual(samples['packed']['8192,f64,Inverse'], '123,,cycles:u')
+            samples = quick.power_counters(Path('.'), ['nozero'], [8192])
+            self.assertEqual(len(samples['nozero']), 4)
+            self.assertEqual(samples['nozero']['8192,f64,Inverse'], '123,,cycles:u')
 
     def test_power_spills(self):
         remarks = """note: stack-frame-layout (analysis):
@@ -117,14 +80,19 @@ note: stack-frame-layout (analysis):
             out = Path(tmp) / 'quick.json'
             args = ['quick.py', '--powers', '--output', str(out)]
             with patch('sys.argv', args), patch.object(quick, 'build') as build, \
-                    patch.object(quick, 'measure', return_value=[]), patch.object(quick, 'report'), \
+                    patch.object(quick, 'measure', return_value=[]) as measure, patch.object(quick, 'report'), \
                     patch.object(quick.platform, 'machine', return_value='arm64'), redirect_stdout(io.StringIO()):
                 quick.main()
             self.assertEqual([c.args[-2:] for c in build.call_args_list],
-                             [([256, 512, 1024, 2048, 4096, 8192, 16384], ['planner-audit-' + feature])
-                              for feature in ('powers', 'power-thin', 'power-block', 'power-eight')])
-            self.assertEqual(quick.extra_pairs(json.loads(out.read_text())['variants']),
-                             [('block8', 'block4'), ('block8', 'thin8')])
+                             [([256, 512, 1024, 2048, 4096, 8192, 16384], ['planner-audit-power-' + f for f in features])
+                              for features in (['eight'], ['thin'], ['nozero'], ['thin', 'nozero'])])
+            self.assertEqual(quick.extra_pairs(json.loads(out.read_text())['variants']), [('thin8-nozero', 'thin8')])
+            names = [c.args[1] for c in measure.call_args_list]
+            launches = [names[i:i + 4] for i in range(0, 16, 4)]
+            for position in zip(*launches):
+                self.assertCountEqual(position, quick.POWER_FEATURES)
+            pairs = Counter(pair for row in launches for pair in zip(row, row[1:]))
+            self.assertEqual((len(pairs), set(pairs.values())), (12, {1}))
             with patch('sys.argv', args + ['--sizes', '256,300']), redirect_stderr(io.StringIO()), \
                     self.assertRaises(SystemExit):
                 quick.main()
@@ -180,7 +148,7 @@ note: stack-frame-layout (analysis):
                 for i in range(4):
                     self.assertCountEqual(names[i::4], list(variants) * 2)
 
-    def test_diagnostics_pair_rader_variants_and_reference_planners(self):
+    def test_diagnostics_pair_inline_and_separate_calls(self):
         for backend in ('avx', 'fma', 'sse2'):
             with self.subTest(backend=backend), TemporaryDirectory() as tmp:
                 out = Path(tmp) / 'quick.json'
@@ -190,24 +158,14 @@ note: stack-frame-layout (analysis):
                         patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
                     quick.main()
                 doc = json.loads(out.read_text())
-                variants = doc['variants']
-                sizes = variants['default']['sizes']
+                sizes = doc['variants']['default']['sizes']
                 self.assertLessEqual(len(sizes), 20)
+                self.assertTrue({88, 89, 138, 139, 143, 162, 163, 192, 193}.issubset(sizes))
+                self.assertEqual(list(doc['references']), ['sse' if backend == 'sse2' else 'auto'])
                 base = ['simd-audit-' + backend]
-                self.assertEqual(variants['default']['features'], base)
-                if backend == 'sse2':
-                    self.assertEqual(build.call_count, 1)
-                    self.assertEqual(list(doc['references']), ['auto', 'sse'])
-                    self.assertEqual([c.args[-1] for c in run.call_args_list], ['auto', 'sse', 'sse', 'auto'] * 2)
-                else:
-                    self.assertTrue({88, 89, 138, 139, 143, 162, 163, 192, 193}.issubset(sizes))
-                    self.assertEqual(list(doc['references']), ['auto'])
-                    dc, outline = 'planner-audit-rader-dc', 'planner-audit-outline'
-                    self.assertEqual([c.args[-1] for c in build.call_args_list],
-                                     [base, base + [dc], base + [outline], base + [dc, outline]])
-                    self.assertEqual(quick.extra_pairs(variants), [('both', 'dc'), ('both', 'outlined')])
-                    for i in range(4):
-                        self.assertCountEqual([c.args[1] for c in run.call_args_list[i::4]], list(variants))
+                self.assertEqual([c.args[-1] for c in build.call_args_list], [base, base + ['planner-audit-outline']])
+                self.assertEqual([c.args[1] for c in run.call_args_list],
+                                 ['default', 'outlined', 'outlined', 'default'] * 2)
 
     def test_rader_studies_cover_new_avx_primes_with_controls(self):
         original = {61, 73, 89, 97, 103, 109, 113}
@@ -224,38 +182,31 @@ note: stack-frame-layout (analysis):
                         and planner(n, 'f32', True, backend) == 'interleaved-rader']
             self.assertCountEqual(candidates, expected)
 
-    def test_rader_controls_follow_backend(self):
-        for study in ('rader', 'rader-large'):
-            typed = {'typed': 'rader-f32'}
-            converted = {'converted': 'rader-convert'}
-            for backend in ('avx', 'fma'):
-                self.assertEqual(quick.f32_study(study, backend, 'x86_64')[1], converted)
-            self.assertEqual(quick.f32_study(study, 'sse2', 'x86_64')[1], typed)
-            self.assertEqual(quick.f32_study(study, 'neon', 'arm64')[1], typed)
-            self.assertEqual(quick.f32_study(study, None, 'x86_64')[1], {**typed, **converted})
-
     def test_f32_studies_check_and_time_matching_variants(self):
-        for study, flags in [('tails', ['scalar-tail', 'prime-tail', 'narrow-tail']),
-                             ('acc', ['acc1', 'acc2', 'acc4']), ('rader', ['rader-convert']),
-                             ('rader-large', ['rader-convert'])]:
+        for study, backend, machine in [('rader', 'sse2', 'x86_64'), ('rader-large', 'neon', 'arm64')]:
             with self.subTest(study=study), TemporaryDirectory() as tmp:
-                args = ['quick.py', '--f32-study', study, '--backend', 'fma', '--accuracy',
+                args = ['quick.py', '--f32-study', study, '--backend', backend, '--accuracy',
                         '--trials', '8', '--output', str(Path(tmp) / 'quick.json')]
-                with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                with patch('sys.argv', args), patch('platform.machine', return_value=machine), \
                         patch.object(quick.subprocess, 'run') as check, patch.object(quick, 'build') as build, \
                         patch.object(quick, 'measure', return_value=[]) as measure, patch.object(quick, 'report'), \
                         redirect_stdout(io.StringIO()):
                     quick.main()
-                base = ['simd-audit-fma']
-                expected = [base] + [base + ['planner-audit-' + f] for f in flags]
+                base = [] if backend == 'neon' else ['simd-audit-sse2']
+                expected = [base, base + ['planner-audit-rader-f32']]
                 self.assertEqual([c.args[-1] for c in build.call_args_list], expected)
-                self.assertEqual([c.args[0][-1] for c in check.call_args_list], [','.join(v) for v in expected])
                 for test, bench in zip(check.call_args_list, build.call_args_list):
                     self.assertEqual(test.kwargs['env']['FFT_SIZES'], ','.join(map(str, bench.args[-2])))
-                order = [c.args[1] for c in measure.call_args_list]
-                self.assertEqual(len(order), 8 * len(expected))
-                for i in range(len(expected)):
-                    self.assertCountEqual(order[i::len(expected)], list(dict.fromkeys(order)) * (8 // len(expected)))
+                    if bench.args[-1]:
+                        self.assertEqual(test.args[0][-1], ','.join(bench.args[-1]))
+                self.assertEqual([c.args[1] for c in measure.call_args_list],
+                                 ['default', 'typed', 'typed', 'default'] * 4)
+
+    def test_f32_study_rejects_avx_production(self):
+        with patch('sys.argv', ['quick.py', '--f32-study', 'rader']), \
+                patch('platform.machine', return_value='x86_64'), \
+                redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            quick.main()
 
     def test_prime_tail_keeps_backend_and_alternates(self):
         def measure(binary, name, trial, reference):
@@ -311,53 +262,6 @@ note: stack-frame-layout (analysis):
             self.assertEqual(cases[191, 'f64', 'forward'], [2, 1.05, 1.05])
             with self.assertRaisesRegex(ValueError, 'missing'):
                 list(quick.compare(rows[:-1], doc['variants'], 3))
-
-    def test_sse2_columns_pairs_the_same_backend(self):
-        times = {'default': [100] * 4, 'single': [100, 200, 400, 800],
-                 'outlined': [50] * 4, 'both': [100, 100, 200, 800]}
-
-        def measure(binary, name, trial, reference):
-            for n in (112, 113):
-                for precision in ('f32', 'f64'):
-                    for direction in ('forward', 'inverse'):
-                        yield dict(implementation=name, size=n, precision=precision, direction=direction,
-                                   trial=trial + 1, monarch_ns=times[name][trial], rustfft_ns=100)
-
-        with TemporaryDirectory() as tmp:
-            out = Path(tmp) / 'quick.json'
-            args = ['quick.py', '--sse2-columns', '--sizes', '112,113', '--output', str(out)]
-            with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
-                    patch.object(quick, 'build') as build, patch.object(quick, 'measure', side_effect=measure) as run, \
-                    redirect_stdout(io.StringIO()) as output:
-                quick.main()
-            self.assertEqual([call.args[-2:] for call in build.call_args_list], [
-                ([112, 113], ['simd-audit-sse2']), ([112, 113], ['planner-audit-columns']),
-                ([112, 113], ['simd-audit-sse2', 'planner-audit-outline']),
-                ([112, 113], ['planner-audit-columns', 'planner-audit-outline'])])
-            launches = [call.args[1] for call in run.call_args_list]
-            self.assertEqual(len(launches), 16)
-            for position in range(4):
-                self.assertCountEqual(launches[position::4], list(times))
-            doc = json.loads(out.read_text())
-            self.assertEqual(list(doc['variants']), list(times))
-            self.assertIn('both/single  both/outlined', output.getvalue())
-            cases = dict(quick.compare(doc['references']['sse'][::-1], doc['variants'], 4))
-            self.assertEqual(cases[113, 'f64', 'forward'], [1, 3, 3, .5, .5, 1.5, 1.5, .75, 3])
-
-    def test_sse2_sample_pairs_each_rader_prime_with_its_inner_fft(self):
-        sizes = quick.sizes_from_spec(quick.SSE2_COLUMNS)
-        self.assertEqual(sizes[1::2], [61, 71, 73, 79, 89, 97, 113])
-        self.assertEqual(sizes[::2], [n - 1 for n in sizes[1::2]])
-        for n in sizes[1::2]:
-            self.assertEqual(planner(n, 'f64', True), 'interleaved-rader')
-            self.assertEqual(planner(n - 1, 'f64', True), 'interleaved-mixed')
-
-    def test_sse2_columns_rejects_arm_and_conflicting_modes(self):
-        for extra in ([], ['--rader-inner']):
-            with patch('sys.argv', ['quick.py', '--sse2-columns', *extra]), \
-                    patch('platform.machine', return_value='arm64' if not extra else 'x86_64'), \
-                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                quick.main()
 
     def test_rader_inner_uses_production_build_on_arm(self):
         for machine in ('arm64', 'aarch64'):

@@ -49,7 +49,7 @@ macro_rules! butterflies {
     };
 }
 
-#[cfg(any(target_arch = "x86_64", feature = "planner-audit-short"))]
+#[cfg(target_arch = "x86_64")]
 mod short_first;
 
 pub(crate) mod fused;
@@ -232,88 +232,6 @@ pub(crate) const fn lab_kernel<T: FftRoots<N>, const N: usize, const INVERSE: bo
 
 pub(super) const fn supports(n: usize) -> bool {
     radix(n).is_some()
-}
-
-// One vector across all first-pass bins eliminates the intermediate
-// split buffers. A wider second butterfly can erase that saving.
-#[cfg(all(
-    feature = "planner-audit-strip",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-const fn strip_width(n: usize, lanes: usize) -> Option<usize> {
-    if !matches!(lanes, 2 | 4 | 8) || !n.is_multiple_of(lanes) {
-        return None;
-    }
-    let c = n / lanes;
-    if c < lanes || !has_butterfly(c) {
-        return None;
-    }
-    if cfg!(feature = "planner-audit-cost") {
-        let ordinary_height = plan_radix(n, lanes, false);
-        // The unrolled standalone schedule can override the tile factors.
-        #[cfg(target_arch = "x86_64")]
-        let ordinary_height = if cfg!(all(
-            target_feature = "avx",
-            not(feature = "simd-audit-sse2")
-        )) || crate::planner::sse2_short(n, lanes)
-        {
-            short_first::selected_height(n, lanes)
-        } else {
-            ordinary_height
-        };
-        let Some(h) = ordinary_height else {
-            return None;
-        };
-        let width = n / h;
-        let budget = if cfg!(target_arch = "aarch64") {
-            32
-        } else {
-            16
-        };
-        // Count vector butterfly work and store/reload pairs above
-        // the register budget. Debit the ordinary plan for its split
-        // intermediate, two components written and read once.
-        const fn work(r: usize) -> usize {
-            r * factorize(r).radix_sum()
-        }
-        let passes = c.div_ceil(lanes);
-        let strip = passes * work(lanes) + work(c) + 2 * (2 * c + 2 * lanes).saturating_sub(budget);
-        let ordinary = width.div_ceil(lanes) * work(h) + h.div_ceil(lanes) * work(width) + 4 * c;
-        if strip >= ordinary {
-            return None;
-        }
-    }
-    Some(c)
-}
-
-#[cfg(all(
-    test,
-    feature = "planner-audit-strip",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-#[test]
-fn strip_plans_use_complete_vectors_and_available_butterflies() {
-    for lanes in [2, 4, 8] {
-        let mut selected = 0;
-        for n in 1..=crate::MAX_LEN {
-            if let Some(c) = strip_width(n, lanes) {
-                assert_eq!(n, lanes * c);
-                assert!(c >= lanes && RADICES.contains(&c));
-                selected += 1;
-            } else if !cfg!(feature = "planner-audit-cost") {
-                assert!(
-                    !n.is_multiple_of(lanes)
-                        || n / lanes < lanes
-                        || !RADICES.contains(&(n / lanes))
-                );
-            }
-        }
-        // A cost model can legitimately keep the original plan throughout.
-        if !cfg!(feature = "planner-audit-cost") {
-            assert!(selected > 0);
-        }
-    }
-    assert_eq!(strip_width(24, 1), None);
 }
 
 // The butterfly catalogue operates on either interleaved or split lanes.
@@ -578,29 +496,6 @@ pub(super) fn apply<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    #[cfg(all(
-        feature = "planner-audit-strip",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    if !RADER_INNER {
-        macro_rules! strip_width {
-            ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
-                const {
-                    let run: Option<fn(&[Complex<T>; N], &mut [Complex<T>; N]) -> bool> =
-                        match strip_width(N, T::Simd::LANES) {
-                            $(Some($w) => Some(T::try_strip::<INVERSE, $w>),)+
-                            _ => None,
-                        };
-                    run
-                }
-            };
-        }
-        if let Some(run) = butterflies!(strip_width, at) {
-            if run(input, output) {
-                return;
-            }
-        }
-    }
     macro_rules! select_height {
         ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
             const {
@@ -614,7 +509,7 @@ pub(super) fn apply<
     }
     let kernel = const {
         let default = butterflies!(select_height, at);
-        #[cfg(any(target_arch = "x86_64", feature = "planner-audit-short"))]
+        #[cfg(target_arch = "x86_64")]
         let default = if RADER_INNER {
             default
         } else {
@@ -655,12 +550,7 @@ fn plan<
             };
         }
         let try_tiles = butterflies!(select_tiles, at);
-        let force_columns = !RADER_INNER
-            && cfg!(any(
-                feature = "planner-audit-four",
-                feature = "planner-audit-single"
-            ));
-        if !force_columns && try_tiles(input, output) {
+        if try_tiles(input, output) {
             return;
         }
     }
@@ -669,7 +559,7 @@ fn plan<
             const {
                 let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match N / HEIGHT {
                     $($w => if single::preferred(N, T::Simd::LANES, RADER_INNER) {
-                        if RADER_INNER && single::unroll_stores(N, T::Simd::LANES) {
+                        if RADER_INNER && crate::planner::sse2_rader_columns(N, T::Simd::LANES) {
                             single::apply::<T, N, INVERSE, HEIGHT, $w, true>
                         } else {
                             single::apply::<T, N, INVERSE, HEIGHT, $w, false>

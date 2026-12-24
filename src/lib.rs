@@ -144,21 +144,10 @@ impl FftScalar for f64 {
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
     #[cfg(all(
-        feature = "planner-audit-power-block",
+        feature = "planner-audit-power-eight",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     fn try_power<const INVERSE: bool>(
-        _input: &[Complex<Self>; N],
-        _output: &mut [Complex<Self>; N],
-    ) -> bool {
-        false
-    }
-
-    #[cfg(all(
-        feature = "planner-audit-strip",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    fn try_strip<const INVERSE: bool, const C: usize>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
     ) -> bool {
@@ -233,7 +222,7 @@ macro_rules! impl_fft_roots {
     ($scalar:ty, $narrow:ident) => {
         impl<const N: usize> FftRoots<N> for $scalar {
             #[cfg(all(
-                feature = "planner-audit-power-block",
+                feature = "planner-audit-power-eight",
                 any(target_arch = "aarch64", target_arch = "x86_64")
             ))]
             #[inline(always)]
@@ -250,26 +239,6 @@ macro_rules! impl_fft_roots {
                 >(input, output);
                 true
             }
-            #[cfg(all(
-                feature = "planner-audit-strip",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ))]
-            #[inline(always)]
-            fn try_strip<const INVERSE: bool, const C: usize>(
-                input: &[Complex<Self>; N],
-                output: &mut [Complex<Self>; N],
-            ) -> bool {
-                interleaved::native::tiled::strip::<
-                    Self,
-                    Self::Simd,
-                    N,
-                    INVERSE,
-                    C,
-                    { <Self::Simd as SimdBackend<Self>>::LANES },
-                >(input, output);
-                true
-            }
-
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             #[inline(always)]
             fn try_tiles<const INVERSE: bool, const H: usize, const C: usize>(
