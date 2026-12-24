@@ -1,0 +1,91 @@
+name: AVX-512 benchmarks
+
+# Other backends are timed on dedicated machines with crates/benches/sweep.py.
+on:
+  workflow_dispatch:
+  push:
+    branches: [convert-proc-macro-to-const-generics]
+    paths:
+      - '.github/workflows/avx512.yml'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'benches/**'
+      - 'crates/benches/Cargo.*'
+      - 'crates/benches/src/**'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Runner ${{ matrix.replica }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # Some hosted CPUs lack AVX-512. Replicas also sample AMD and Intel.
+        replica: [1, 2, 3]
+    env:
+      CARGO_BUILD_JOBS: '1'
+      RUSTFLAGS: '-C target-cpu=native'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check for AVX-512
+        id: cpu
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          mkdir "$RUNNER_TEMP/results"
+          LC_ALL=C lscpu > "$RUNNER_TEMP/results/cpu.txt"
+          rustc -vV > "$RUNNER_TEMP/results/compiler.txt"
+          rustc --print cfg -C target-cpu=native >> "$RUNNER_TEMP/results/compiler.txt"
+          model=$(sed -n 's/^Model name: *//p' "$RUNNER_TEMP/results/cpu.txt")
+          echo "### $model" >> "$GITHUB_STEP_SUMMARY"
+          if grep -qFx 'target_feature="avx512f"' "$RUNNER_TEMP/results/compiler.txt"; then
+            echo 'avx512=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::$model has no AVX-512. Nothing was measured."
+            echo 'No AVX-512. Nothing was measured.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Measure composite lengths
+        if: steps.cpu.outputs.avx512
+        env:
+          FFT_TRIALS: '12'
+        run: |
+          cargo build --release --locked --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite
+          crates/benches/target/release/composite > "$RUNNER_TEMP/results/composite.csv"
+          python3 -B crates/benches/src/bin/composite/report.py "$RUNNER_TEMP/results/composite.csv" \
+            > "$RUNNER_TEMP/results/composite.md"
+          cat "$RUNNER_TEMP/results/composite.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Sweep lengths 1-200 against the previous push
+        if: steps.cpu.outputs.avx512
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # New branches, rewritten history and manual runs use the first parent.
+          baseline=$(git rev-parse HEAD^1)
+          if [[ -n "$BEFORE" ]] && git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null; then
+            baseline=$BEFORE
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push ]] && git diff --quiet "$baseline" HEAD -- src Cargo.toml; then
+            echo 'The library did not change. Skipped the sweep.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git worktree add --detach "$RUNNER_TEMP/previous" "$baseline"
+          python3 -B crates/benches/sweep.py --backends fma --sizes 1-200 \
+            --baseline "$RUNNER_TEMP/previous" --output "$RUNNER_TEMP/results/sweep"
+          bench=$PWD/crates/benches
+          revision=$(git rev-parse HEAD)
+          cd "$RUNNER_TEMP/results"
+          python3 -B "$bench/scorecard.py" . --revision "$revision" \
+            --csv scores.csv --cases-csv score-cases.csv > scorecard.md
+          python3 -B "$bench/regressions.py" . --revision "$revision" --baseline "$baseline" > regressions.md
+          cat scorecard.md regressions.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: avx512-${{ matrix.replica }}
+          path: ${{ runner.temp }}/results/

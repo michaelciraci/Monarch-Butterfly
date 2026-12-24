@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the Rust benchmark in paired CI trials. For local timings use cargo bench."""
+"""Time two checkouts in paired trials. For quick timings use cargo bench."""
 import argparse
 import csv
 import hashlib
@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 from regressions import IMPLEMENTATIONS, command, comparison_metadata, sizes_from_spec
 from scorecard import reusable_trials
 
+X86_BACKENDS = {'sse2': 'candidate', 'avx': 'avx_backend', 'fma': 'avx_fma'}
 HARNESS = Path(__file__).resolve().parent
 ROOT = HARNESS.parents[1]
 
@@ -90,14 +91,18 @@ def main():
     parser.add_argument('--sizes', required=True)
     parser.add_argument('--trials', type=int, default=3)
     parser.add_argument('--output', type=Path, required=True, help='artifact directory')
+    parser.add_argument('--backends', default='sse2,avx,fma', help='x86 backends to measure (default %(default)s)')
     args = parser.parse_args()
     sizes = sizes_from_spec(args.sizes)
     if args.trials < 2:
         parser.error('need at least two trials')
 
+    selected = args.backends.split(',')
+    if not set(selected).issubset(X86_BACKENDS):
+        parser.error('expected --backends from ' + ','.join(X86_BACKENDS))
     variants = {'candidate': None}
     if platform.machine() == 'x86_64':
-        variants.update(IMPLEMENTATIONS)
+        variants = {name: IMPLEMENTATIONS[name] for key, name in X86_BACKENDS.items() if key in selected}
     meta = dict(automatic_x86=True, machine=platform.machine(), platform=platform.platform(),
                 revision=command(['git', 'rev-parse', 'HEAD'], cwd=ROOT),
                 dirty_checkout=bool(command(['git', 'status', '--porcelain'], cwd=ROOT)),
@@ -117,7 +122,7 @@ def main():
 
     args.output.mkdir(parents=True, exist_ok=True)
     current, control = [], []
-    sse = [] if variants['candidate'] == 'simd-audit-sse2' else None
+    sse = [] if variants.get('candidate') == 'simd-audit-sse2' else None
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         new = prepare(ROOT, work / 'current')
@@ -132,7 +137,7 @@ def main():
                 baseline_features = []
             builds['previous_' + name] = old, baseline_features
         # Limit peak compiler memory and use identical batches for each pair.
-        batch_size = 10 if sys.platform == 'darwin' else 20
+        batch_size = 20
         meta['batch_size'] = batch_size
         for start in range(0, len(sizes), batch_size):
             batch = sizes[start:start + batch_size]

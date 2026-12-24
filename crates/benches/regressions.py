@@ -74,7 +74,9 @@ def paired_cases(document, revision, baseline):
     if trials < 2:
         raise ValueError('repeat trials are required')
     host = runner(meta)
-    backends = PRIMARY[host]
+    backends = {name: label for name, label in PRIMARY[host].items() if name in meta['variants']}
+    if not backends:
+        raise ValueError('no production backends measured')
     features = IMPLEMENTATIONS.copy()
     # Older x86 artifacts predate automatic AVX and have no SSE2 override.
     if host != 'x86' or not meta.get('automatic_x86'):
@@ -121,10 +123,11 @@ def collect(directory, revision, baseline, extra_sizes=()):
             if case in cases:
                 raise ValueError(f"{path}: duplicate {row['backend']} case {case}")
             cases[case] = row
-    for backends in PRIMARY.values():
-        for label in backends.values():
-            if rows.get(label, {}).keys() != CASES:
-                raise ValueError(f'{label}: expected all {len(CASES)} cases')
+    if not rows:
+        raise ValueError('no sweep results found')
+    for label, cases in rows.items():
+        if cases.keys() != CASES:
+            raise ValueError(f'{label}: expected all {len(CASES)} cases')
     changed, declared, trials = settings[:3]
     affected = set(changed) | set(declared) | set(extra_sizes)
     for cases in rows.values():
@@ -164,7 +167,8 @@ def report(directory, revision, baseline, rows, affected, trials):
     print('| Backend | All cases | Other lengths | >5% slower | >10% slower | Every trial >5% | Every trial >10% |')
     print('|---|---:|---:|---:|---:|---:|---:|')
     summary = []
-    groups = [(label, list(rows[label].values())) for builds in PRIMARY.values() for label in builds.values()]
+    groups = [(label, list(rows[label].values())) for builds in PRIMARY.values()
+              for label in builds.values() if label in rows]
     details = [dict(revision=revision, baseline=baseline, **r) for _, cases in groups for r in cases]
     for label, cases in groups + [('Combined', details)]:
         total = summarize(cases, trials)

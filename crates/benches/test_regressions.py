@@ -2,7 +2,7 @@ import csv
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -36,7 +36,7 @@ def shard(system='macOS', cpu='arm64'):
 
 class RegressionReport(unittest.TestCase):
     def test_scorecard_batches_cover_all_requested_sizes(self):
-        for system, machine, lengths in [('darwin', 'arm64', [10, 10, 3]), ('linux', 'x86_64', [20, 3])]:
+        for system, machine, lengths in [('darwin', 'arm64', [20, 3]), ('linux', 'x86_64', [20, 3])]:
             with self.subTest(system=system), TemporaryDirectory() as tmp:
                 (Path(tmp) / 'Cargo.toml').write_text('[features]\nsimd-audit-sse2 = []\n')
                 args = ['sweep.py', '--sizes', '1-23', '--baseline', tmp, '--output', tmp]
@@ -89,6 +89,41 @@ class RegressionReport(unittest.TestCase):
                 self.assertEqual(order.index((0, control)), order.index((0, name)) + 1)
                 self.assertEqual(order.index((1, name)), order.index((1, control)) + 1)
             self.assertEqual(len(list(sweep.focused_comparison(doc))), 24)
+
+    def test_single_backend_sweep(self):
+        for backends, code in [('fma', None), ('avx512', 2)]:
+            with self.subTest(backends=backends), TemporaryDirectory() as tmp:
+                args = ['sweep.py', '--sizes', '8', '--baseline', tmp, '--output', tmp, '--backends', backends]
+                with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
+                        patch.object(sweep, 'run_group') as run, \
+                        patch.multiple(sweep, prepare=lambda src, dst: src,
+                                       comparison_metadata=lambda *a: {}, command=lambda *a, **kw: '',
+                                       focused_comparison=lambda *a: []), \
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    if code:
+                        with self.assertRaises(SystemExit):
+                            sweep.main()
+                        continue
+                    sweep.main()
+                self.assertEqual(list(run.call_args.args[1]), ['avx_fma', 'previous_avx_fma'])
+                self.assertIsNone(run.call_args.args[6])
+
+    def test_partial_backends(self):
+        cases = {(n, p, d) for n in (8, 17) for p in ('f32', 'f64') for d in ('forward', 'inverse')}
+        doc = shard('macOS', 'x86_64')
+        for name in ('candidate', 'avx_backend'):
+            del doc['metadata']['variants'][name]
+        for key in ('reusable', 'previous_reusable'):
+            doc[key] = [r for r in doc[key] if r['implementation'] == 'avx_fma']
+        with TemporaryDirectory() as tmp, patch.object(regressions, 'CASES', cases):
+            root = Path(tmp)
+            (root / 'intel').mkdir()
+            (root / 'intel/results.json').write_text(json.dumps(doc))
+            results = regressions.collect(root, 'new', 'old')
+            self.assertEqual(list(results[0]), ['AVX+FMA'])
+            with redirect_stdout(io.StringIO()) as output:
+                regressions.report(root, 'new', 'old', *results)
+            self.assertNotIn('NEON', output.getvalue())
 
     def test_focused_comparison_pairs_both_libraries_by_trial(self):
         doc = shard()

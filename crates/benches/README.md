@@ -76,11 +76,8 @@ cargo run --locked --release --manifest-path crates/benches/Cargo.toml --bin blo
 RustFFT computes the same batch for `block` and the complete length for
 the other parts. Judge changes by `both`. Isolated passes can mislead.
 
-[Composite FFT experiments](../../.github/workflows/composite.yml) runs
-three independent Linux x86 jobs and one Linux ARM job. Hosted jobs can
-receive identical CPUs. Check each artifact's `cpu.txt` before grouping
-results by model. Artifacts also include trials, compiler configuration,
-build statistics and the report.
+[AVX-512 benchmarks](../../.github/workflows/avx512.yml) runs this on
+hosted CPUs. Run it on other machines directly.
 
 ## Measuring whole plans
 
@@ -93,7 +90,7 @@ RustFFT timing from that launch. The paired revision comparison continues
 to use the automatic runs for both revisions.
 
 Use `scorecard.py --auto` for historical comparisons and shards without
-SSE samples. Use `--sse` for the isolated SSE row. Forced SSE2 jobs in
+SSE samples. Use `--sse` for the isolated SSE row. Forced SSE2 runs in
 Quick, Family Audit and Plan Lab use SSE4.1. Archived Quick files with only `references.auto` still
 replay against their original reference.
 
@@ -121,7 +118,7 @@ twiddles while transposing full SIMD tiles, and joins the second pass
 directly into the output. Each pass reuses a column buffer. The two passes
 share a split intermediate matrix. Residual stages use radix-2 or radix-4.
 
-The scaling job records paired trials in `scale-powers.json`. Use each
+The first command records paired trials in `scale-powers.json`. Use each
 `/ref` column to judge wins against RustFFT and `/default` for the paired
 effect. The last ratio isolates zero initialization in thin8. Four trials
 balance launch positions once. Accuracy uses broadband input per component
@@ -143,8 +140,8 @@ to `power_asm.py`.
 
 ### Focused plan headroom
 
-The focused workflow uploads **plan-headroom**. Reproduce it from the
-quick artifacts of one run with
+Compare the best observed plan with production from saved `quick.py`
+results, such as a downloaded run of the retired focused workflow.
 
 ```sh
 python3 -B crates/benches/headroom.py target/quick-RUN --csv target/headroom.csv
@@ -189,7 +186,7 @@ host. These are benchmark features. Normal builds keep existing plans.
   through the product and first inverse pass. It reuses the input work
   array. The reversed variant swaps the two factors. At 256 both factors
   are 16. Compare both with production, which can already use Rader.
-  Without a custom sample, CI then runs `--future-tiles` on all primes
+  Use `--future-tiles` to test all primes
   from 201 through 240 with 448 and 480 as additional padding choices.
   The headroom report keeps the entire larger range out of training.
   Pass the same backend to both commands when reproducing this locally.
@@ -197,9 +194,8 @@ host. These are benchmark features. Normal builds keep existing plans.
 ### Scaling check
 
 The opt-in `planner-audit-extended` build exercises lengths 201–256.
-The default API and five-backend scorecard still cover 1–200. On pushes,
-the focused workflow runs these lengths separately on native x86 and
-Linux ARM. Reproduce locally with
+The default API and scorecard still cover 1–200. Run these lengths
+separately with
 
 ```sh
 for sizes in 201-220 221-240 241-256; do
@@ -343,52 +339,11 @@ reward timing noise. Inspect trial wins (`faster`) and RustFFT drift
 so more heavily sampled machines contribute more. The evaluator makes
 no changes to dispatch.
 
-### Automatic cost model calibration
-
-[FFT cost model calibration](../../.github/workflows/calibration.yml)
-runs on pushes to `convert-proc-macro-to-const-generics` that change the
-calibration or Plan Lab workflows, the evaluator or its tests, or the
-Plan Lab collection or assembly scripts. Library-only pushes do not
-start calibration.
-
-On the first run, Plan Lab measures the 20 lengths above with six trials
-and native compiler flags. Each of two Linux x86 runners measures SSE2,
-AVX and FMA. Linux ARM and Apple Silicon each measure the native backend.
-This gives eight sets of timings. Hosted runners may share a CPU model.
-
-The run summary links to the measurement run and shows both holdouts.
-Download `calibration-reports-*` for coverage, candidate timings and
-by-size and by-cpu reports. The measurement run keeps the eight raw
-JSON files in `calibration-data-*` and assembly in `plan-lab-*`.
-
-Evaluator-only changes reuse the latest unexpired matching data on this
-branch. Changes to the library, harness or either workflow invalidate
-reuse at the next calibration. Replays use the original machines and
-toolchains. To collect again with a newer toolchain or different hosts,
-select `refresh` on manual dispatch when the workflow is available on
-the default branch.
-
-### Manual workflow
-
-The **FFT plan lab** workflow defaults to `compare` with sizes 9, 11
-and 24. Select `native` for a shorter run. It runs two independent Linux x86 jobs
-and one each on Linux ARM and Apple Silicon. Hosted x86 jobs can land on
-the same CPU model. Check coverage before drawing conclusions about
-microarchitectures. Start with a small selection to gauge build times.
-Download and archive the artifacts before they expire.
-
-```sh
-gh run download RUN_ID -p 'plan-lab-*' -D target/lab-RUN_ID
-python3 -B crates/benches/plan_lab.py report target/lab-RUN_ID > target/lab-RUN_ID.csv
-```
-
 ## Focused checks
 
-The **Focused FFT benchmarks** workflow runs on Linux x86 and ARM.
-It measures the production planner against RustFFT and the open experiments
+Run [quick.py](quick.py) on each machine. It measures the production planner against RustFFT and the open experiments
 below. Settled experiments were removed after `ea7d039`. Check out that
-commit to replay one. Each job records raw trials, CPU details and target features. Use Python
-3.9 or later to run the same checks locally.
+commit to replay one. It needs Python 3.9 or later.
 
 ```sh
 python3 -B crates/benches/quick.py
@@ -417,8 +372,8 @@ use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
 
 ### Large prime convolutions
 
-The focused jobs compare production, zero-padded Rader at 360 and 384,
-and fused Bluestein at 384. SSE2 and AVX each run on two runners. Run on a compatible backend from `avx`,
+This study compares production, zero-padded Rader at 360 and 384,
+and fused Bluestein at 384. Run on a compatible backend from `avx`,
 `fma`, `sse2` and `neon`.
 
 ```sh
@@ -507,8 +462,7 @@ Use `--backend neon` on ARM. `typed/default` below one favors precomputation.
 
 ### Paired planner experiments
 
-On a matching branch push, **Focused FFT benchmarks** runs two paired
-comparisons. Production sweeps use no planner audit features.
+[family_audit.py](family_audit.py) runs two paired comparisons. Production sweeps use no planner audit features.
 
 | Study | Before | After | Targets |
 | --- | --- | --- | --- |
@@ -518,9 +472,6 @@ comparisons. Production sweeps use no planner audit features.
 The `radix3` feature affects the shared butterfly wherever called. The
 study samples standalone transforms and keeps the factor plans unchanged.
 
-Each study runs on two x86 runners, which can have the same CPU model.
-Both studies run on SSE2, AVX and AVX+FMA on each x86 host and once on
-native Linux ARM.
 Run portable checks on Apple Silicon with `native`. Use a machine that
 supports the selected instructions. Replay older studies at their measured
 commit. Use `0bbf551` for the six-study matrix that included the retired
@@ -535,13 +486,11 @@ python3 -B crates/benches/family_audit.py blocked native target/blocked
 
 The harness checks candidate accuracy against RustFFT, builds both binaries,
 then alternates launch order over six paired trials. It checks both precisions
-and directions. Each `family-<study>-<host>-<replica>` artifact records the
-CPU and Rust target features. Backend directories contain `samples.json`,
-`cases.csv` and `report.md`. To regenerate the CSV and summary from a
-downloaded artifact at the measured revision, run e.g.
+and directions. The output directory contains `samples.json` and `cases.csv`.
+To regenerate the report from saved samples at the measured revision, run e.g.
 
 ```sh
-python3 -B crates/benches/family_audit.py blocked sse2 family-blocked-x86-1/sse2 --replay
+python3 -B crates/benches/family_audit.py blocked sse2 target/blocked --replay
 ```
 
 Time changes are geometric means of per-case median candidate/default
@@ -582,43 +531,53 @@ To reproduce the [paired Good-Thomas experiment](https://github.com/michaelcirac
 use the scripts and instructions at commit `60ec484`. Use `ae19414` for
 the previous composite and SSE2 validation study.
 
-## Full CI reports
+## Full sweeps
 
-On normal pushes to `convert-proc-macro-to-const-generics`, **Optimization
-sweeps** runs a full comparison against the first parent for each first-parent
-commit changing `src/` or `Cargo.toml`. Automatic runs prefix artifacts with
-the commit SHA. On branch creation or a history rewrite, only the tip is
-checked for library changes.
+[sweep.py](sweep.py) compares two checkouts at all 200 lengths. Run it on
+an idle machine for each architecture of interest.
 
-The **Full backend scorecard** workflow also runs manually on Apple
-Silicon, Linux ARM and Linux x86. Open the job summary for results or
-download the `backend-scorecard` artifact.
+```sh
+export CARGO_BUILD_JOBS=1 RUSTFLAGS='-C target-cpu=native'
+git worktree add --detach target/previous HEAD^1
+python3 -B crates/benches/sweep.py --baseline target/previous --sizes 1-200 --output target/sweep/host
+cd target/sweep
+python3 -B ../../crates/benches/scorecard.py . --revision "$(git rev-parse HEAD)" --csv scores.csv --cases-csv score-cases.csv
+python3 -B ../../crates/benches/regressions.py . --revision "$(git rev-parse HEAD)" --baseline "$(git rev-parse HEAD^1)"
+```
 
-Each platform runs four jobs covering 50 lengths each. Every job benchmarks
-both builds on the same runner. To limit compiler memory, paired builds
-cover 10 lengths at a time on macOS and up to 20 on Linux. The report
-combines all four jobs and requires all 800 cases per backend.
+Reports need clean checkouts and all 200 lengths. To combine machines, put
+each `results.json` in its own directory under `target/sweep`. On x86, use
+`--backends` to measure a subset of `sse2,avx,fma`.
+
+### AVX-512
+
+[AVX-512 benchmarks](../../.github/workflows/avx512.yml) runs on pushes to
+`convert-proc-macro-to-const-generics` that change the library or benchmarks.
+Each of three hosted x86 runners measures the composite lengths, then sweeps
+AVX+FMA against the previous push if the library changed. Native compiler
+flags let LLVM use AVX-512 in that backend. Runners without AVX-512 stop with
+a warning and measure nothing. Each runner reports on its own. Check
+`cpu.txt` before comparing them.
+
+### Reports
 
 | File | Contents |
 | --- | --- |
-| `reusable.csv` | Wins, losses and ties over 800 cases per backend |
-| `reusable-cases.csv` | Median Monarch/RustFFT ratio for each case |
-| `auto.csv`, `auto-cases.csv` | Same reports using unrestricted RustFFT throughout |
+| `scores.csv` | Wins, losses and ties over 800 cases per backend |
+| `score-cases.csv` | Median Monarch/RustFFT ratio for each case |
+| `auto.csv`, `auto-cases.csv` | Same reports using unrestricted RustFFT throughout, from `scorecard.py --auto` |
 | `regressions.csv` | Geometric mean time change against the control build |
 | `regression-cases.csv` | Paired ratios and repeated slowdowns by case |
 
-The five rows cover the two NEON hosts, SSE2, AVX and AVX+FMA.
-The runner compares the same backend in both builds using the current benchmark and lockfile.
+Each measured backend gets a row and needs all 800 cases.
+The sweep compares the same backend in both builds using the current benchmark and lockfile.
 It alternates launch order and pairs each trial before taking the median.
-Compare revisions within a run because runner hardware can change between runs.
+Paired builds cover up to 20 lengths at a time to limit compiler memory.
 
-The baseline defaults to the first parent. Supply a full lowercase commit SHA in `baseline_sha` to compare
-against an earlier revision.
 The report infers planner family changes. To identify kernel changes too,
-add a commit trailer such as `FFT-Sizes: 18,27,45` or set the manual
-`affected_sizes` input. All sizes remain in the report.
+add a commit trailer such as `FFT-Sizes: 18,27,45`. All sizes remain in the report.
 
-The Python utilities here only orchestrate CI and report results.
+The Python utilities here only run benchmarks and report results.
 Run their tests with `python3 -B -m unittest discover -s crates/benches`.
 
 ## Public interleaved plans

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a five-backend scorecard from one complete workflow run."""
+"""Score every backend measured by a sweep. Each one needs all 800 cases."""
 import argparse
 import csv
 import json
@@ -62,7 +62,7 @@ def reusable_rows(document):
 def runner(meta):
     host = (meta['platform'].split('-')[0], meta['machine'])
     platform = {('macOS', 'arm64'): 'apple', ('Linux', 'aarch64'): 'linux-arm',
-                ('Linux', 'x86_64'): 'x86'}.get(host)
+                ('Linux', 'x86_64'): 'x86', ('macOS', 'x86_64'): 'x86'}.get(host)
     if not platform:
         raise ValueError(f'unexpected host {host}')
     return platform
@@ -90,7 +90,7 @@ def collect(directory, revision, *, sse=False, auto=False):
         platform = runner(meta)
         if sse and platform != 'x86':
             continue
-        if platform == 'x86' and not auto:
+        if platform == 'x86' and not auto and 'candidate' in meta['variants']:
             variant = meta['variants']['candidate']
             if variant.get('feature') != 'simd-audit-sse2' or 'rustfft_sse' not in document:
                 raise ValueError(f'{path}: expected forced SSE2 and RustFFT SSE4.1')
@@ -102,11 +102,11 @@ def collect(directory, revision, *, sse=False, auto=False):
                 others = [r for r in document['reusable'] if r['implementation'] != 'candidate']
                 document = dict(document, reusable=others + document['rustfft_sse'])
         rows = reusable_rows(document)
-        if not scores:
-            scores = {label: {} for label, _, _ in backends}
+        measured = {METRICS.get(name, name) for name in meta['variants']}
         for label, host, metric in backends:
-            if platform != host:
+            if platform != host or metric not in measured:
                 continue
+            scores.setdefault(label, {})
             for row in rows:
                 case = row['size'], row['precision'], row['direction']
                 ratio = row.get(metric + '_over_auto')
@@ -120,7 +120,7 @@ def collect(directory, revision, *, sse=False, auto=False):
     for label, cases in scores.items():
         if cases.keys() != CASES:
             raise ValueError(f'{label}: expected all {len(CASES)} cases, got {len(cases)}')
-    return scores
+    return {label: scores[label] for label, _, _ in backends if label in scores}
 
 
 def report(scores, revision, output, *, auto=False):

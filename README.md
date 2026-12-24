@@ -78,7 +78,7 @@ recompiles the selected lengths when that list changes. The default tests
 cover representative lengths. Run `./scripts/all-sizes.sh test` to check
 all 200 lengths in small groups as CI does, or `./scripts/all-sizes.sh bench`
 to benchmark them. See the [benchmark notes](crates/benches/README.md) for the
-focused benchmarks, automatic full sweeps and comparisons with an earlier commit.
+focused benchmarks, full sweeps and comparisons with an earlier commit.
 
 ## Usage
 

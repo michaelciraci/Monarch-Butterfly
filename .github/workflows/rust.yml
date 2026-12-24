@@ -40,6 +40,42 @@ jobs:
           cargo test --features simd-audit-avx --lib
           cargo test --features simd-audit-fma --lib --test miri_safety
 
+  # Checks for the benchmark code. Timing runs elsewhere.
+  benchmarks:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_BUILD_JOBS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check report calculations
+        run: |
+          python3 -B -m unittest discover -s crates/benches
+          python3 -B -m unittest discover -s crates/benches/src/bin/composite
+      - name: Check composite lengths on a bounded stack
+        run: cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite
+      - name: Check open experiments
+        run: |
+          for feature in radix3 blocked prime-tail outline linear-rader-384 padded-fused reversed; do
+            FFT_SIZES=17,27,54,96,97,107,149,167,173,179,191 \
+              cargo test --release --features "planner-audit-$feature" --lib --test accuracy
+          done
+          FFT_SIZES=201,211,240,256 cargo test --release --features planner-audit-extended --test accuracy
+
+  arm:
+    runs-on: ubuntu-24.04-arm
+    env:
+      CARGO_BUILD_JOBS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run NEON tests
+        run: cargo test
+      - name: Check all 200 lengths in small builds
+        run: ./scripts/all-sizes.sh test
+
   miri:
     runs-on: ubuntu-latest
     env:

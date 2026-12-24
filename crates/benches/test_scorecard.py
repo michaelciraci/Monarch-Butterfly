@@ -61,6 +61,24 @@ class ReusableScorecard(unittest.TestCase):
             self.assertEqual(set(scores['AVX'].values()), {2})
             self.assertEqual(set(scores['AVX+FMA'].values()), {3})
 
+    def test_partial_sweeps_score_only_measured_backends(self):
+        cases = {(8, p, d) for p in ('f32', 'f64') for d in ('forward', 'inverse')}
+        with TemporaryDirectory() as directory, patch('scorecard.CASES', cases):
+            path = Path(directory) / 'avx512/results.json'
+            path.parent.mkdir()
+            meta = dict(self.document['metadata'], platform='Linux', machine='x86_64', revision='test',
+                        dirty_checkout=False, variants={'avx_fma': {'sizes': [8]}})
+            samples = [r for r in self.document['reusable'] if r['implementation'] == 'avx_fma']
+            for system in ('Linux', 'macOS'):
+                meta['platform'] = system
+                path.write_text(json.dumps(dict(metadata=meta, reusable=samples)))
+                for auto in (False, True):
+                    self.assertEqual(list(collect(Path(directory), 'test', auto=auto)), ['AVX+FMA'])
+            # A backend that was started still needs every case.
+            with patch('scorecard.CASES', cases | {(9, 'f32', 'forward')}):
+                with self.assertRaisesRegex(ValueError, 'expected all 5'):
+                    collect(Path(directory), 'test')
+
     def test_missing_or_duplicate_trial(self):
         samples = self.document['reusable']
         last = samples.pop()
