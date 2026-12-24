@@ -26,6 +26,37 @@ pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
     fn split(x: &[Complex<T>; W]) -> (Self::Vector, Self::Vector);
     fn join(re: Self::Vector, im: Self::Vector, out: &mut [Complex<T>; W]);
     fn transpose(rows: [Self::Vector; W]) -> [Self::Vector; W];
+
+    /// The sample held by each lane after `split_lanes`. AVX shuffles within
+    /// 128-bit halves, so restoring the natural order takes extra shuffles.
+    #[cfg(feature = "planner-audit-composite")]
+    const ORDER: [usize; W] = {
+        let mut order = [0; W];
+        let mut i = 0;
+        while i < W {
+            order[i] = i;
+            i += 1;
+        }
+        order
+    };
+    /// Like `split`, with lanes in `ORDER`.
+    #[cfg(feature = "planner-audit-composite")]
+    #[inline(always)]
+    fn split_lanes(x: &[Complex<T>; W]) -> (Self::Vector, Self::Vector) {
+        Self::split(x)
+    }
+    /// Like `join`, for lanes in `ORDER`.
+    #[cfg(feature = "planner-audit-composite")]
+    #[inline(always)]
+    fn join_lanes(re: Self::Vector, im: Self::Vector, out: &mut [Complex<T>; W]) {
+        Self::join(re, im, out);
+    }
+    /// Like `transpose`, for rows that are already in memory.
+    #[cfg(feature = "planner-audit-composite")]
+    #[inline(always)]
+    fn transpose_from(rows: [&Self::Vector; W]) -> [Self::Vector; W] {
+        Self::transpose(rows.map(|v| *v))
+    }
 }
 
 // Keep small squares and the x86 radix-2 square kernels interleaved.
@@ -512,6 +543,18 @@ mod tests {
                 let mut out = [Complex::new(T::zero(), T::zero()); W];
                 B::join(re[c], im[c], &mut out);
                 assert_eq!(out, from_fn(|r| value(r, c)));
+            }
+            #[cfg(feature = "planner-audit-composite")]
+            {
+                // Transposing native-order rows restores the natural order.
+                let rows: [_; W] = from_fn(|r| B::split_lanes(&from_fn(|c| value(r, c))));
+                let re = B::transpose_from(from_fn(|r| &rows[B::ORDER[r]].0));
+                let im = B::transpose_from(from_fn(|r| &rows[B::ORDER[r]].1));
+                for lane in 0..W {
+                    let mut out = [Complex::new(T::zero(), T::zero()); W];
+                    B::join_lanes(re[lane], im[lane], &mut out);
+                    assert_eq!(out, from_fn(|r| value(r, B::ORDER[lane])));
+                }
             }
         }
         #[cfg(all(

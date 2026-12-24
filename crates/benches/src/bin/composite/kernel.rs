@@ -215,6 +215,7 @@ pub fn batched<
     };
     let zero = Complex::new(T::zero(), T::zero());
     let mut rows = [[zero; W]; A];
+    let mut bins = rows;
     for base in (0..B).step_by(W) {
         let width = (B - base).min(W);
         for (i, row) in rows.iter_mut().enumerate() {
@@ -227,14 +228,15 @@ pub fn batched<
                 row[..width].copy_from_slice(&input[i * B + base..][..width]);
             }
         }
-        T::batch::<A, INV>(&mut rows);
+        T::batch::<A, INV>(&rows, &mut bins);
         for lane in 0..width {
-            for (u, row) in rows.iter().enumerate() {
+            for (u, row) in bins.iter().enumerate() {
                 output[(base + lane) * A + u] = row[lane];
             }
         }
     }
     let mut columns = [[zero; W]; B];
+    let mut bins = columns;
     for base in (0..A).step_by(W) {
         let width = (A - base).min(W);
         for (j, row) in columns.iter_mut().enumerate() {
@@ -243,15 +245,15 @@ pub fn batched<
                 *value = twiddle::<T, N, INV, GOOD_THOMAS>(output[j * A + u], u, j);
             }
         }
-        T::batch::<B, INV>(&mut columns);
+        T::batch::<B, INV>(&columns, &mut bins);
         for v in 0..B {
             if GOOD_THOMAS {
                 for (lane, dest) in output[v * A + base..][..width].iter_mut().enumerate() {
                     let u = base + lane;
-                    *dest = columns[(v + u * inv) % B][lane];
+                    *dest = bins[(v + u * inv) % B][lane];
                 }
             } else {
-                output[v * A + base..][..width].copy_from_slice(&columns[v][..width]);
+                output[v * A + base..][..width].copy_from_slice(&bins[v][..width]);
             }
         }
     }

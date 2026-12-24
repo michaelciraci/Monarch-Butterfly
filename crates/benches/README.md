@@ -34,7 +34,7 @@ Public dispatch is unchanged.
 | cooley-tukey, good-thomas | Original single-column loop using the public butterflies |
 | blocked-… | Same first pass and butterflies, gathering and writing four neighboring columns per block |
 | batch-… | Both passes run [independent transforms in native SIMD lanes](../../src/interleaved/native/tiled/batch.rs), storing only live lanes in partial groups |
-| simd-… | Same leaves as batch, with contiguous twiddles, SIMD tile transposes and split values between passes. Covers 480, 960, 1440, 1536 and the powers |
+| simd-… | Same leaves as batch, reading and writing the matrix directly, with contiguous twiddles, SIMD tile transposes and split values between passes. Covers 480, 960, 1440, 1536 and the powers |
 | block8, thin8 | Existing balanced and eight-row radix-8 power controls with a full split intermediate on the stack |
 
 The SIMD catalogue uses the shared butterfly kernels, two small factors
@@ -63,6 +63,18 @@ compares each blocked, batch or simd method against the original algorithm with
 the same factor order. The power controls use the fastest original shape.
 Ratios use matching trial numbers and then geometric means across cases.
 These results estimate the best observed choices without training a planner.
+
+The [blocks benchmark](src/bin/blocks.rs) times the parts of the simd
+layout: each batched block, each pass alone and the complete transform.
+Use it to find which part makes a length slow.
+
+```sh
+cargo run --locked --release --manifest-path crates/benches/Cargo.toml --bin blocks --features monarch-butterfly/planner-audit-composite > crates/benches/target/blocks.csv
+```
+
+`FFT_PART=block` limits it to one part, and `FFT_TRIALS` works as above.
+RustFFT computes the same batch for `block` and the complete length for
+the other parts. Judge changes by `both`. Isolated passes can mislead.
 
 [Composite FFT experiments](../../.github/workflows/composite.yml) runs
 three independent Linux x86 jobs and one Linux ARM job. Hosted jobs can

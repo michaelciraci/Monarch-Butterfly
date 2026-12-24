@@ -59,6 +59,63 @@ impl Tile<f64, 2> for crate::simd::sse2::F64 {
 
 #[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
 impl Tile<f32, 8> for crate::simd::F32 {
+    #[cfg(feature = "planner-audit-composite")]
+    const ORDER: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
+
+    #[cfg(feature = "planner-audit-composite")]
+    #[inline(always)]
+    fn split_lanes(x: &[Complex<f32>; 8]) -> (__m256, __m256) {
+        // SAFETY: AVX is enabled. The two loads cover eight repr(C) pairs.
+        unsafe {
+            let p = x.as_ptr().cast();
+            let (a, b) = (_mm256_loadu_ps(p), _mm256_loadu_ps(p.add(8)));
+            (
+                _mm256_shuffle_ps::<0x88>(a, b),
+                _mm256_shuffle_ps::<0xdd>(a, b),
+            )
+        }
+    }
+
+    #[cfg(feature = "planner-audit-composite")]
+    #[inline(always)]
+    fn join_lanes(re: __m256, im: __m256, out: &mut [Complex<f32>; 8]) {
+        // SAFETY: AVX is enabled. The two stores fill eight output pairs.
+        unsafe {
+            let p = out.as_mut_ptr().cast();
+            _mm256_storeu_ps(p, _mm256_unpacklo_ps(re, im));
+            _mm256_storeu_ps(p.add(8), _mm256_unpackhi_ps(re, im));
+        }
+    }
+
+    #[cfg(feature = "planner-audit-composite")]
+    #[inline(always)]
+    fn transpose_from(rows: [&__m256; 8]) -> [__m256; 8] {
+        // Pair 128-bit halves while loading, which needs no shuffle port.
+        // SAFETY: AVX is enabled. Each load reads one half of a vector.
+        unsafe {
+            let half = |i: usize, h: usize| {
+                let load = |v: &__m256| _mm_loadu_ps(core::ptr::from_ref(v).cast::<f32>().add(h));
+                _mm256_insertf128_ps::<1>(_mm256_castps128_ps256(load(rows[i])), load(rows[i + 4]))
+            };
+            let quad = |h: usize| {
+                let [a, b, c, d] = [half(0, h), half(1, h), half(2, h), half(3, h)];
+                let ab = _mm256_unpacklo_ps(a, b);
+                let cd = _mm256_unpacklo_ps(c, d);
+                let ba = _mm256_unpackhi_ps(a, b);
+                let dc = _mm256_unpackhi_ps(c, d);
+                [
+                    _mm256_shuffle_ps::<0x44>(ab, cd),
+                    _mm256_shuffle_ps::<0xee>(ab, cd),
+                    _mm256_shuffle_ps::<0x44>(ba, dc),
+                    _mm256_shuffle_ps::<0xee>(ba, dc),
+                ]
+            };
+            let [a, b, c, d] = quad(0);
+            let [e, f, g, h] = quad(4);
+            [a, b, c, d, e, f, g, h]
+        }
+    }
+
     #[cfg(feature = "planner-audit-power-packed")]
     #[inline(always)]
     fn packed_product(x: [Complex<f32>; 4], roots: [Complex<f32>; 4]) -> [Complex<f32>; 4] {
@@ -131,6 +188,51 @@ impl Tile<f32, 8> for crate::simd::F32 {
 
 #[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
 impl Tile<f64, 4> for crate::simd::F64 {
+    #[cfg(feature = "planner-audit-composite")]
+    const ORDER: [usize; 4] = [0, 2, 1, 3];
+
+    #[cfg(feature = "planner-audit-composite")]
+    #[inline(always)]
+    fn split_lanes(x: &[Complex<f64>; 4]) -> (__m256d, __m256d) {
+        // SAFETY: AVX is enabled. The two loads cover four repr(C) pairs.
+        unsafe {
+            let p = x.as_ptr().cast();
+            let (a, b) = (_mm256_loadu_pd(p), _mm256_loadu_pd(p.add(4)));
+            (_mm256_unpacklo_pd(a, b), _mm256_unpackhi_pd(a, b))
+        }
+    }
+
+    #[cfg(feature = "planner-audit-composite")]
+    #[inline(always)]
+    fn join_lanes(re: __m256d, im: __m256d, out: &mut [Complex<f64>; 4]) {
+        // SAFETY: AVX is enabled. The two stores fill four output pairs.
+        unsafe {
+            let p = out.as_mut_ptr().cast();
+            _mm256_storeu_pd(p, _mm256_unpacklo_pd(re, im));
+            _mm256_storeu_pd(p.add(4), _mm256_unpackhi_pd(re, im));
+        }
+    }
+
+    #[cfg(feature = "planner-audit-composite")]
+    #[inline(always)]
+    fn transpose_from(rows: [&__m256d; 4]) -> [__m256d; 4] {
+        // Pair 128-bit halves while loading, which needs no shuffle port.
+        // SAFETY: AVX is enabled. Each load reads one half of a vector.
+        unsafe {
+            let half = |i: usize, h: usize| {
+                let load = |v: &__m256d| _mm_loadu_pd(core::ptr::from_ref(v).cast::<f64>().add(h));
+                _mm256_insertf128_pd::<1>(_mm256_castpd128_pd256(load(rows[i])), load(rows[i + 2]))
+            };
+            let (a, b, c, d) = (half(0, 0), half(1, 0), half(0, 2), half(1, 2));
+            [
+                _mm256_unpacklo_pd(a, b),
+                _mm256_unpackhi_pd(a, b),
+                _mm256_unpacklo_pd(c, d),
+                _mm256_unpackhi_pd(c, d),
+            ]
+        }
+    }
+
     #[cfg(feature = "planner-audit-power-packed")]
     #[inline(always)]
     fn packed_product(x: [Complex<f64>; 4], roots: [Complex<f64>; 4]) -> [Complex<f64>; 4] {
