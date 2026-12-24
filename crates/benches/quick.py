@@ -11,7 +11,6 @@ from pathlib import Path
 from statistics import geometric_mean, median
 from tempfile import TemporaryDirectory
 
-from analyze_families import factors
 from sweep import HARNESS, ROOT, build, measure, reusable_trials, sizes_from_spec
 
 POWERS = [1 << bits for bits in range(8, 15)]
@@ -21,45 +20,11 @@ POWER_FEATURES = {'default': ['planner-audit-power-eight'], 'thin8': ['planner-a
 
 # Small, prime, power of two, four-row, and pressure-sensitive transforms.
 SAMPLE = '8,17,22,28,33,56,64,68,88,96,109,116,124,136,153,161,181,187'
-# Direct primes, 2p and 3p stages, plus full-vector and unrelated controls.
-PRIME_TAIL = '17,37,41,43,61,74,82,97,107,122,123,146,149,167,173,178,179,183,194,96'
-RADER_INNER = '96,97,108,109,138,139,180,181,190,191,192,193'
-
-# Keep the same public transforms in every build. Only the internal
-# convolution exceeds the public size limit.
-TILED_PRIMES = [n for n in range(97, 193) if len(factors(n)) == 1]
-BLUESTEIN = '167,173,179'
-BLUESTEIN_VARIANTS = {'pad360': 'padded', 'pad384': 'padded-384', 'fused': 'padded-fused'}
-CONVOLUTIONS = {'rader360': 'linear-rader', 'rader384': 'linear-rader-384', 'fused': 'padded-fused'}
-
-# Pair the outer primes with standalone inner lengths. Unrelated controls
-# include previously unstable composites and direct prime butterflies.
-RADER_DIAG = '88,89,96,97,102,103,108,109,112,113,138,139,143,145,162,163,167,179,192,193'
-
-
-def outline_variants(backend):
-    base = ['simd-audit-' + backend]
-    return {'default': base, 'outlined': base + ['planner-audit-outline']}
-
-
-# Compare each experiment to current production on the same backend.
-F32_STUDIES = {
-    # Newly promoted primes and their inner FFTs. Include the unrelated
-    # 145, 152 and 160 regressions as controls alongside 136.
-    'rader': ('70,71,78,79,100,101,126,127,130,131,136,137,138,139,145,150,151,152,160', {'typed': 'rader-f32'}),
-    'rader-large': ('156,157,162,163,180,181,190,191,192,193,196,197,198,199', {'typed': 'rader-f32'}),
-}
 
 
 def extra_pairs(variants):
     if 'thin8-nozero' in variants:
         return [('thin8-nozero', 'thin8')]
-    if 'tiled' in variants:
-        return [('tiled', 'natural'), ('reversed', 'natural'), ('reversed', 'tiled')]
-    if 'rader384' in variants:
-        return [('rader384', 'rader360'), ('rader384', 'fused')]
-    if 'pad384' in variants:
-        return [('pad384', 'pad360'), ('fused', 'pad384')]
     return []
 
 
@@ -125,23 +90,9 @@ def power_counters(directory, variants, sizes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--powers', action='store_true', help='compare radix-8 matrix shapes and scratch initialization, 256 to 16384')
-    mode.add_argument('--tiles', choices=('avx', 'fma', 'sse2', 'neon'),
-                      help='compare natural and grouped Bluestein spectra across prime lengths')
-    mode.add_argument('--convolution', choices=('avx', 'fma', 'sse2', 'neon'),
-                      help='compare zero-padded Rader with fused Bluestein and production')
-    mode.add_argument('--bluestein', choices=('avx', 'fma', 'sse2', 'neon'),
-                      help='compare production with 360, 384 and fused 384 convolutions')
-    mode.add_argument('--diagnose', choices=('avx', 'fma', 'sse2'),
-                      help='compare inline and separate Rader inner FFTs on one backend')
-    mode.add_argument('--prime-tail', nargs='?', const='native', choices=('native', 'sse2', 'avx', 'fma', 'neon'),
-                      help='compare overlapping f32 prime tails on the same backend (default native)')
-    mode.add_argument('--f32-study', choices=F32_STUDIES, help='compare pre-rounded Rader spectra with production')
-    parser.add_argument('--backend', choices=('neon', 'sse2'), help='backend for --f32-study')
+    parser.add_argument('--powers', action='store_true', help='compare radix-8 matrix shapes and scratch initialization, 256 to 16384')
     parser.add_argument('--perf', action='store_true', help='collect optional Linux counters after --powers')
     parser.add_argument('--accuracy', action='store_true', help='check each variant before timing')
-    mode.add_argument('--rader-inner', action='store_true', help='measure Rader and its inner FFTs, comparing outlining on x86-64')
     parser.add_argument('--sizes', help='lengths or ranges, up to 20 lengths')
     parser.add_argument('--trials', type=int, default=4)
     parser.add_argument('--output', type=Path, default=ROOT / 'target/quick.json')
@@ -149,28 +100,6 @@ def main():
     if args.perf and not args.powers:
         parser.error('--perf requires --powers')
     machine = platform.machine()
-    sample = RADER_INNER if args.rader_inner else SAMPLE
-    experiments = {}
-    if args.tiles:
-        sample = ','.join(map(str, TILED_PRIMES))
-        experiments = {name: name for name in ('natural', 'tiled', 'reversed')}
-    if args.convolution:
-        sample, experiments = BLUESTEIN, CONVOLUTIONS
-    if args.bluestein:
-        sample, experiments = BLUESTEIN, BLUESTEIN_VARIANTS
-    if args.diagnose:
-        if machine != 'x86_64':
-            parser.error('--diagnose requires x86-64')
-        sample = RADER_DIAG
-    if args.prime_tail:
-        sample = PRIME_TAIL
-    if args.backend and not args.f32_study:
-        parser.error('--backend requires --f32-study')
-    if args.f32_study:
-        # AVX production already uses a pre-rounded spectrum.
-        if machine == 'x86_64' and args.backend != 'sse2':
-            parser.error('x86-64 needs --backend sse2')
-        sample, experiments = F32_STUDIES[args.f32_study]
     if args.powers:
         if machine not in ('x86_64', 'arm64', 'aarch64'):
             parser.error('power studies need native x86-64 or ARM64 tiles')
@@ -178,29 +107,10 @@ def main():
         if not set(sizes).issubset(POWERS):
             parser.error('power studies require powers of two from 256 to 16384')
     else:
-        sizes = sizes_from_spec(args.sizes or sample)
-    if args.tiles and not set(sizes).issubset(TILED_PRIMES):
-        parser.error('expected a subset of the prime sample ' + sample)
+        sizes = sizes_from_spec(args.sizes or SAMPLE)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
-    features = outline_variants(args.diagnose) if args.diagnose else {'default': []}
-    if args.powers:
-        features = POWER_FEATURES
-    backend = (args.tiles or args.convolution or args.bluestein
-               or args.prime_tail or args.backend)
-    if backend:
-        if backend in ('sse2', 'avx', 'fma'):
-            if machine != 'x86_64':
-                parser.error(f'{backend} requires x86-64')
-            features['default'] = ['simd-audit-' + backend]
-        elif backend == 'neon' and machine not in ('aarch64', 'arm64'):
-            parser.error('neon requires AArch64')
-    for name, feature in experiments.items():
-        features[name] = [*features['default'], 'planner-audit-' + feature]
-    if args.prime_tail:
-        features['overlap'] = [*features['default'], 'planner-audit-prime-tail']
-    if args.rader_inner and machine == 'x86_64':
-        features['outlined'] = ['planner-audit-outline']
+    features = POWER_FEATURES if args.powers else {'default': []}
     variants = {k: dict(sizes=sizes, features=v) for k, v in features.items()}
     result = dict(machine=machine, trials=args.trials, variants=variants, references={})
     with TemporaryDirectory() as tmp:
@@ -214,30 +124,17 @@ def main():
                     env.setdefault('RUST_MIN_STACK', '16777216')
                 subprocess.run(cmd, cwd=ROOT, env=env, check=True)
             build(HARNESS, ROOT / 'target/quick', Path(tmp) / name, sizes, flags)
-        references = ['sse'] if 'simd-audit-sse2' in features['default'] else ['auto']
-        rows = {ref: [] for ref in references}
+        rows = []
         for trial in range(args.trials):
             order = list(variants)
-            if len(order) == 3:
-                # Three trials per cycle give each plan each position.
-                i = trial % 3
-                order = order[i:] + order[:i]
-                if trial % 6 >= 3:
-                    order.reverse()
-            elif len(order) == 4:
+            if len(order) == 4:
                 # Balance positions and immediate predecessors over four trials.
                 order = [order[(trial + offset) % 4] for offset in (0, 1, 3, 2)]
-            elif trial % 2:
-                order.reverse()
-            for ref in (references[::-1] if trial % 2 else references):
-                for name in order:
-                    binary = Path(tmp) / name
-                    rows[ref].extend(measure(binary, name, trial, ref))
-        for ref, samples in rows.items():
-            label = 'SSE4.1' if ref == 'sse' else ref
-            print(f'{machine}  Monarch vs RustFFT {label}')
-            report(samples, variants, args.trials)
-            result['references'][ref] = samples
+            for name in order:
+                rows.extend(measure(Path(tmp) / name, name, trial))
+        print(f'{machine}  Monarch vs RustFFT auto')
+        report(rows, variants, args.trials)
+        result['references']['auto'] = rows
         if args.perf:
             result['perf'] = power_counters(Path(tmp), variants, sizes)
             if 'unavailable' in result['perf']:

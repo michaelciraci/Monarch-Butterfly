@@ -51,7 +51,7 @@ def measure(binary, name, trial, reference="auto"):
                    implementation=name, monarch_ns=float(monarch), rustfft_ns=float(rustfft))
 
 
-def run_group(work, builds, sizes, trials, current, control, sse=None, *, reference='auto'):
+def run_group(work, builds, sizes, trials, current, control, sse=None):
     # Compile before measuring so the compiler never competes with the benchmark.
     for binary, (harness, features) in builds.items():
         build(harness, work / 'target', work / binary, sizes, features)
@@ -66,7 +66,7 @@ def run_group(work, builds, sizes, trials, current, control, sse=None, *, refere
         for binary in order:
             name = binary.removeprefix('previous_')
             records = current if name == binary else control
-            records.extend(measure(work / binary, name, trial, reference))
+            records.extend(measure(work / binary, name, trial))
         if sse is not None and not trial % 2:
             sse.extend(measure(work / 'candidate', 'candidate', trial, 'sse'))
 

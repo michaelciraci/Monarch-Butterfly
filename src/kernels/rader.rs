@@ -2,6 +2,7 @@
 use super::Split;
 use crate::factors::{factorize, smallest_factor};
 use crate::planner::{supports_rader, FftPlan, RADER_PLANS};
+use crate::simd::mul_add;
 use crate::{interleaved, Complex, FftRoots, FftScalar, Roots, SimdBackend, MAX_SIMD_LANES};
 
 // Rader reduces a prime-length transform to a cyclic convolution of length N-1.
@@ -52,13 +53,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     const ACTIVE: bool = RADER_PLANS.slot[N] != usize::MAX || (N >= 160 && supports_rader(N));
     const LEN: usize = if N > 1 { N - 1 } else { 1 };
 
-    const NEED_POWERS: bool = {
-        #[cfg(feature = "planner-audit-linear-rader")]
-        let padded = interleaved::padded::length(N).is_some();
-        #[cfg(not(feature = "planner-audit-linear-rader"))]
-        let padded = false;
-        Self::ACTIVE || padded || crate::planner::padded_rader(N)
-    };
+    const NEED_POWERS: bool = Self::ACTIVE || crate::planner::padded_rader(N);
 
     const GENERATOR: usize = {
         let mut generator = 2;
@@ -134,8 +129,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         spectrum
     }
 
-    #[cfg(any(target_arch = "x86_64", feature = "planner-audit-linear-rader"))]
-    pub(crate) const fn padded_kernel<const M: usize>() -> [Complex<f64>; M] {
+    #[cfg(target_arch = "x86_64")]
+    const fn padded_kernel<const M: usize>() -> [Complex<f64>; M] {
         Self::normalize(Self::kernel_fft::<M>(M, &Roots::<M>::VALUES), M)
     }
 
@@ -176,8 +171,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
 
     // Zero-pad both operands to obtain a linear convolution, then fold
     // its last N-2 samples back into the first period of length N-1.
-    #[cfg(any(target_arch = "x86_64", feature = "planner-audit-linear-rader"))]
-    pub(crate) fn padded<T: FftRoots<M>, const M: usize>(
+    #[cfg(target_arch = "x86_64")]
+    fn padded<T: FftRoots<M>, const M: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
         kernel: &[Complex<T>; M],
@@ -259,8 +254,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             let wi = T::from_f64(kernel.im);
             let ar = scratch.re[i];
             let ai = scratch.im[i];
-            scratch.re[i] = ar.mul_add(wr, -ai * wi);
-            scratch.im[i] = ai.mul_add(wr, ar * wi);
+            scratch.re[i] = mul_add(ar, wr, -ai * wi);
+            scratch.im[i] = mul_add(ai, wr, ar * wi);
             i += 1;
         }
         Self::inner_fft::<T, T::Simd, true>(&scratch, &mut values, &roots_re, &roots_im);
@@ -370,8 +365,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                                 } else {
                                     -roots_im[exponent]
                                 };
-                                vr[j] = xr.mul_add(wr, -xi * wi);
-                                vi[j] = xi.mul_add(wr, xr * wi);
+                                vr[j] = mul_add(xr, wr, -xi * wi);
+                                vi[j] = mul_add(xi, wr, xr * wi);
                             }
                             j += 1;
                         }
@@ -410,10 +405,10 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                                 } else {
                                     -roots_im[exponent]
                                 };
-                                even_re = sums_re[j].mul_add(wr, even_re);
-                                even_im = sums_im[j].mul_add(wr, even_im);
-                                odd_re = diffs_re[j].mul_add(wi, odd_re);
-                                odd_im = diffs_im[j].mul_add(wi, odd_im);
+                                even_re = mul_add(sums_re[j], wr, even_re);
+                                even_im = mul_add(sums_im[j], wr, even_im);
+                                odd_re = mul_add(diffs_re[j], wi, odd_re);
+                                odd_im = mul_add(diffs_im[j], wi, odd_im);
                                 j += 1;
                             }
                             let low = base + k * sub + q;
@@ -501,8 +496,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                     };
                     let br = output.re[b];
                     let bi = output.im[b];
-                    let b_re = br.mul_add(wr, -bi * wi);
-                    let b_im = bi.mul_add(wr, br * wi);
+                    let b_re = mul_add(br, wr, -bi * wi);
+                    let b_im = mul_add(bi, wr, br * wi);
                     let a_re = output.re[a];
                     let a_im = output.im[a];
                     if radix == 2 {
@@ -520,8 +515,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                         };
                         let cr = output.re[c];
                         let ci = output.im[c];
-                        let c_re = cr.mul_add(wr2, -ci * wi2);
-                        let c_im = ci.mul_add(wr2, cr * wi2);
+                        let c_re = mul_add(cr, wr2, -ci * wi2);
+                        let c_im = mul_add(ci, wr2, cr * wi2);
                         let sum_re = b_re + c_re;
                         let sum_im = b_im + c_im;
                         let base_re = a_re - T::HALF * sum_re;

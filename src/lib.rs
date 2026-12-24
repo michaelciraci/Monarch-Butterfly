@@ -103,9 +103,9 @@ pub trait FftScalar: Float + FloatConst {
         self * rhs
     }
 
-    /// Uses a fused multiply-add for f32 and relaxed multiply-add for f64.
+    /// Multiplies and adds. f32 fuses when the target can, and f64 is relaxed.
     fn kernel_mul_add(self, rhs: Self, addend: Self) -> Self {
-        self.mul_add(rhs, addend)
+        simd::mul_add(self, rhs, addend)
     }
 }
 
@@ -184,15 +184,6 @@ pub trait FftRoots<const N: usize>: FftScalar {
     /// Optional native tiled kernel. Other scalar types retain their usual plan.
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     fn try_tiles<const INVERSE: bool, const H: usize, const C: usize>(
-        _input: &[Complex<Self>; N],
-        _output: &mut [Complex<Self>; N],
-    ) -> bool {
-        false
-    }
-
-    #[cfg(feature = "planner-audit-padded")]
-    #[doc(hidden)]
-    fn try_padded<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
     ) -> bool {
@@ -338,40 +329,6 @@ macro_rules! impl_fft_roots {
             }
 
             $($padded)?
-
-            #[cfg(feature = "planner-audit-padded")]
-            #[inline(always)]
-            fn try_padded<const INVERSE: bool>(
-                input: &[Complex<Self>; N],
-                output: &mut [Complex<Self>; N],
-            ) -> bool {
-                use interleaved::padded;
-                let Some(run) = (const {
-                    type Kernel<S, const P: usize> = fn(&[Complex<S>; P], &mut [Complex<S>; P]);
-                    match padded::length(N) {
-                        Some(256) => {
-                            Some(padded::apply::<Self, N, INVERSE, 256> as Kernel<Self, N>)
-                        }
-                        Some(320) => {
-                            Some(padded::apply::<Self, N, INVERSE, 320> as Kernel<Self, N>)
-                        }
-                        Some(360) => {
-                            Some(padded::apply::<Self, N, INVERSE, 360> as Kernel<Self, N>)
-                        }
-                        Some(384) => {
-                            Some(padded::apply::<Self, N, INVERSE, 384> as Kernel<Self, N>)
-                        }
-                        Some(448) => {
-                            Some(padded::apply::<Self, N, INVERSE, 448> as Kernel<Self, N>)
-                        }
-                        _ => None,
-                    }
-                }) else {
-                    return false;
-                };
-                run(input, output);
-                true
-            }
 
             #[inline(always)]
             fn try_interleaved_rader<const INVERSE: bool>(

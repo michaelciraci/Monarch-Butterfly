@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from scorecard import collect, reusable_rows
+from sweep import run_group
 
 
 class ReusableScorecard(unittest.TestCase):
@@ -78,6 +79,38 @@ class ReusableScorecard(unittest.TestCase):
             with patch('scorecard.CASES', cases | {(9, 'f32', 'forward')}):
                 with self.assertRaisesRegex(ValueError, 'expected all 5'):
                     collect(Path(directory), 'test')
+
+    def test_separate_sse_reference(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            calls = []
+            def measure(binary, name, trial, reference='auto'):
+                calls.append((binary.name, trial, reference))
+                return [dict(r, implementation=name, monarch_ns=10, rustfft_ns=20 if reference == 'sse' else 5)
+                        for r in self.document['reusable']
+                        if r['implementation'] == 'candidate' and r['trial'] == trial + 1]
+            primary, control, extra = [], [], []
+            with patch('sweep.build'), patch('sweep.measure', measure):
+                run_group(root, {'candidate': (None, []), 'previous_candidate': (None, [])},
+                          [8], 3, primary, control, extra)
+            self.assertEqual([i for i, c in enumerate(calls) if c[-1] == 'sse'], [2, 3, 8])
+            self.assertEqual(len(primary), len(control))
+            self.assertTrue(all(r['rustfft_ns'] == 5 for r in primary + control))
+            meta = dict(trials=3, platform='Linux', machine='x86_64', revision='test',
+                        dirty_checkout=False, reusable_reference='process_immutable_with_scratch',
+                        variants={'candidate': dict(sizes=[8], feature='simd-audit-sse2')})
+            shard = root / 'x86'
+            shard.mkdir()
+            doc = dict(metadata=meta, reusable=primary, rustfft_sse=extra)
+            with patch('scorecard.CASES', {(r['size'], r['precision'], r['direction']) for r in extra}):
+                path = shard / 'results.json'
+                path.write_text(json.dumps(doc))
+                scores = collect(root, 'test', sse=True)
+                self.assertEqual(set(scores['SSE2 vs SSE4.1'].values()), {0.5})
+                extra.pop()
+                path.write_text(json.dumps(doc))
+                with self.assertRaisesRegex(ValueError, 'missing'):
+                    collect(root, 'test', sse=True)
 
     def test_missing_or_duplicate_trial(self):
         samples = self.document['reusable']

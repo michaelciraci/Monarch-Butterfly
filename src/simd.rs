@@ -61,6 +61,21 @@ pub trait SimdBackend<T: FftScalar> {
     fn reverse_lanes(value: Self::Vector) -> Self::Vector;
 }
 
+/// Scalar multiply-add for butterflies and vector tails. x86 without FMA would
+/// turn a fused operation into a library call costing several nanoseconds, so
+/// it multiplies and then adds, as the vector backends do there.
+#[inline(always)]
+pub(crate) fn mul_add<T: FftScalar>(a: T, b: T, c: T) -> T {
+    if cfg!(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_feature = "fma")
+    )) {
+        a * b + c
+    } else {
+        a.mul_add(b, c)
+    }
+}
+
 /// One-lane backend used on unsupported architectures and by downstream
 /// `FftScalar` implementations that do not provide a vector backend.
 #[doc(hidden)]
@@ -104,7 +119,7 @@ impl<T: FftScalar> SimdBackend<T> for ScalarBackend<T> {
 
     #[inline(always)]
     fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
-        [a[0].mul_add(b[0], c[0])]
+        [mul_add(a[0], b[0], c[0])]
     }
 
     #[inline(always)]

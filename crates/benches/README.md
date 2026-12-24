@@ -85,8 +85,7 @@ to use the automatic runs for both revisions.
 
 Use `scorecard.py --auto` for historical comparisons and shards without
 SSE samples. Use `--sse` for the isolated SSE row. Forced SSE2 runs in
-Quick, Family Audit and Plan Lab use SSE4.1. Archived Quick files with only `references.auto` still
-replay against their original reference.
+Plan Lab use SSE4.1.
 
 ### Power-of-two decomposition study
 
@@ -132,55 +131,6 @@ measurement. To inspect x86 code on an ARM host with the target installed,
 pass `--target x86_64-unknown-linux-gnu --flags '-C target-cpu=x86-64-v3'`
 to `power_asm.py`.
 
-### Focused plan headroom
-
-Compare the best observed plan with production from saved `quick.py`
-results, such as a downloaded run of the retired focused workflow.
-
-```sh
-python3 -B crates/benches/headroom.py target/quick-RUN --csv target/headroom.csv
-```
-
-Each row compares candidates from a single job, length, direction and
-precision. The best observed plan minimizes median paired Monarch time
-relative to production. The last column counts cases where any variant
-beats its own RustFFT reference. These two choices can differ when the
-reference drifts. Check the CSV for reference drift and individual
-slowdowns. Replicas count as separate measurements.
-
-The offline selector groups observations by study, backend, inferred
-production family, precision and direction. It estimates relative cost
-from the geometric mean of per-length median ratios. It retains production
-unless at least two other lengths predict a saving above 3%. This margin
-is an experimental parameter. No measurements from the test length enter
-the estimate. With multiple CPU models the second evaluation excludes
-both the test length and all measurements from the test CPU model.
-For direct prime transforms the additional scaled model fits the ratio
-after dividing by `M log2(M) / N²`, where M is the padded FFT length.
-It restores this factor for the unseen length. Rader cases retain their
-own family estimates. This measures selection among the available binaries. Historical
-size-specific overrides inside those binaries can still affect results.
-
-### Family experiments
-
-From the repository root on AArch64, run
-
-```sh
-export CARGO_BUILD_JOBS=1 RUSTFLAGS='-C target-cpu=native'
-python3 -B crates/benches/quick.py --tiles neon --accuracy --trials 8 --output target/tiles.json
-```
-
-On x86-64 substitute `sse2`, `avx` or `fma` for `neon` on a suitable
-host. These are benchmark features. Normal builds keep existing plans.
-
-* **Tiles** covers all 19 primes from 97 through 192. The natural-order
-  Bluestein control and both grouped variants use identical chirps,
-  precision and the smallest of 256, 320 and 384 that fits the linear
-  convolution. Grouped execution keeps four adjacent frequencies together
-  through the product and first inverse pass. It reuses the input work
-  array. The reversed variant swaps the two factors. At 256 both factors
-  are 16. Compare both with production, which can already use Rader.
-
 ## FFT plan lab
 
 Use [plan_lab.py](plan_lab.py) to compare alternative implementations on
@@ -208,9 +158,7 @@ Keep the raw JSON outside disposable build directories for long-term use.
   lengths. For example, `mixed-8` at 88 means 8×11 and `mixed-11` means
   11×8. Width must be at least four. A forced pair uses the shared mixed
   kernel's tile and column choices. Production can use specialized paths.
-- The radix3 and blocked studies supply additional builds.
-  Their control cases stay in the raw data. The CSV includes only their
-  target cases. Some candidates can execute the same code as production.
+- Some candidates can execute the same code as production.
   The lab does not yet enumerate all possible layouts or Rader inner plans.
 - `run` builds all variants of a batch before measuring, rotates their
   starting order and reverses every other trial. Each binary checks both
@@ -289,8 +237,8 @@ python3 -B crates/benches/plan_eval.py target/sample --holdout cpu > target/by-c
 ```
 
 Each case compares production with at least two forced mixed plans in one
-run, compiler target, length, precision and direction. Direct and focused
-variants are excluded. Production measures the actual planner, including
+run, compiler target, length, precision and direction. Direct rows
+are excluded. Production measures the actual planner, including
 special cases. The four-column baseline ranks all measured pairs by the
 original four-column work formula, breaking ties by smaller height. It
 doesn't enforce production eligibility rules.
@@ -314,95 +262,21 @@ no changes to dispatch.
 
 ## Focused checks
 
-Run [quick.py](quick.py) on each machine. It measures the production planner against RustFFT and the open experiments
-below. Settled experiments were removed after `ea7d039`. Check out that
-commit to replay one. It needs Python 3.9 or later.
+Run [quick.py](quick.py) on each machine. It measures the production planner against RustFFT, or with `--powers` the
+[power-of-two plans](#power-of-two-decomposition-study). Older experiments
+are gone from the code. Check out `3b96639` or `ea7d039` to replay one. It needs Python 3.9 or later.
 
 ```sh
 python3 -B crates/benches/quick.py
 python3 -B crates/benches/quick.py --sizes 27,54,190,191
-python3 -B crates/benches/quick.py --rader-inner --output target/rader-inner.json
 ```
 
 Each build covers up to 20 lengths. The default is four trials.
-The Rader check pairs primes with their standalone inner FFTs.
-On AArch64, the production Rader convolution calls separate functions for
-its inner forward and inverse FFTs. The focused check measures that build once
-per trial. On x86-64 it also builds with `planner-audit-outline` to test
-separate calls. Launch order alternates each trial on x86-64.
-The median paired `outlined/default` ratio measures
-the change, with values below one favoring separate calls.
-AVX and AVX+FMA already use separate calls at 89 and 113 for f32,
-163 for f64, and 193 for both precisions. In these cases
-`outlined/default` measures build and timing variation. Use the paired
-production sweep to evaluate each promotion.
-Compare CPU models before interpreting differences across runs.
 
 On x86-64, use `simd-audit-sse2`, `simd-audit-avx` or `simd-audit-fma`
 to benchmark a specific Monarch backend on a compatible host. RustFFT
 selects its own backend automatically. For a separate SSE4.1 reference
 use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
-
-### Large prime convolutions
-
-This study compares production, zero-padded Rader at 360 and 384,
-and fused Bluestein at 384. Run on a compatible backend from `avx`,
-`fma`, `sse2` and `neon`.
-
-```sh
-RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/quick.py \
-  --convolution neon --accuracy --trials 8 --output target/convolution-neon.json
-```
-
-Rader permutes the nonzero indices using a generator modulo the prime.
-Zero-padding its two length N−1 operands to at least 2N−3 gives a linear
-convolution. Adding the final N−2 samples back into the first period
-recovers the cyclic result. The fixed kernel is normalized in f64 before
-rounding. The features are `planner-audit-linear-rader` and
-`planner-audit-linear-rader-384`. Compare `rader384/rader360` for the
-inner length and `rader384/fused` for the algorithms at the same length.
-Check each against production and RustFFT separately.
-
-### Bluestein experiments
-
-The earlier Bluestein-only comparison remains available manually.
-
-```sh
-RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/quick.py \
-  --bluestein neon --accuracy --trials 8 --output target/blue-neon.json
-```
-
-| Variant | Cargo feature | Computation |
-|---|---|---|
-| default | No planner override | Production direct butterfly or packed Rader (173 f64) |
-| pad360 | `planner-audit-padded` | Historical smooth convolution from ed15023 |
-| pad384 | `planner-audit-padded-384` | Same algorithm with a 384-point inner FFT |
-| fused | `planner-audit-padded-fused` | 384 with pre-rounded coefficients and chirp multiplication during input and output copies |
-
-Only 167, 173 and 179 change, in both directions and precisions.
-The 360 and 384 lengths are internal. The public limit remains 200.
-The two longer feature names enable their prerequisites automatically.
-Other sizes passed through `--sizes` serve as unchanged controls.
-Ratios below one favor the numerator. Use `pad384/pad360` to measure
-the effect of convolution length and `fused/pad384` for the combined
-copy and coefficient changes. Check `/default` and `/ref` separately
-to compare with production and the selected RustFFT planner.
-
-### Separate Rader inner calls
-
-Run on a host with AVX, FMA and SSE4.1. Each binary checks its output before timing.
-
-```sh
-for backend in avx fma sse2; do
-  RUSTFLAGS="-C target-cpu=native" python3 -B crates/benches/quick.py \
-    --diagnose "$backend" --accuracy --trials 8 --output "target/diagnose-$backend.json"
-done
-```
-
-An outlined/default ratio below one favors separate inner FFT functions.
-The best choice varies between AMD and Intel at some primes, so compare
-CPU models before promoting a length. Standalone inner lengths measure
-drift and cannot be subtracted from prime timings to isolate overhead.
 
 ### Replay a regression
 
@@ -417,61 +291,6 @@ python3 -B crates/benches/replay.py "$CURRENT" "$BASELINE" \
 Compare current/previous with RustFFT drift and the count of trials over
 5% slower. Inspect the binaries with `objdump -Cd` to check the code and
 alignment in the timed batch.
-
-### Rader spectrum checks
-
-AVX and AVX+FMA precompute the normalized f32 spectrum. SSE2 and NEON
-convert the f64 coefficients during multiplication. The two samples cover
-the primes most recently promoted on AVX and their inner FFTs.
-
-```sh
-for study in rader rader-large; do
-  python3 -B crates/benches/quick.py --f32-study "$study" --backend sse2 \
-    --accuracy --trials 8 --output "target/$study-sse2.json"
-done
-```
-
-Use `--backend neon` on ARM. `typed/default` below one favors precomputation.
-
-### Paired planner experiments
-
-[family_audit.py](family_audit.py) runs two paired comparisons. Production sweeps use no planner audit features.
-
-| Study | Before | After | Targets |
-| --- | --- | --- | --- |
-| `radix3` | Production | Two independent multiply-adds for the non-DC outputs of the mixed radix-3 butterfly | 14 mixed lengths with largest prime factor 3 |
-| `blocked` | Production | Group the direct prime coefficient tables by two SIMD vectors of frequencies, then input pair | Standalone direct primes from 53 through 200 |
-
-The `radix3` feature affects the shared butterfly wherever called. The
-study samples standalone transforms and keeps the factor plans unchanged.
-
-Run portable checks on Apple Silicon with `native`. Use a machine that
-supports the selected instructions. Replay older studies at their measured
-commit. Use `0bbf551` for the six-study matrix that included the retired
-`small` and `product` baselines.
-
-```sh
-export CARGO_BUILD_JOBS=1
-export RUSTFLAGS="-C target-cpu=native"
-python3 -B crates/benches/family_audit.py radix3 native target/radix3
-python3 -B crates/benches/family_audit.py blocked native target/blocked
-```
-
-The harness checks candidate accuracy against RustFFT, builds both binaries,
-then alternates launch order over six paired trials. It checks both precisions
-and directions. The output directory contains `samples.json` and `cases.csv`.
-To regenerate the report from saved samples at the measured revision, run e.g.
-
-```sh
-python3 -B crates/benches/family_audit.py blocked sse2 target/blocked --replay
-```
-
-Time changes are geometric means of per-case median candidate/default
-ratios. Wins compare each build with its own paired RustFFT timings. Check
-reference drift, losses and consistent slowdowns separately from controls.
-Packed Rader at 149 and 173 f64 is a control
-in the direct-prime study. Compare repeated runs separately and keep
-experimental wins out of the production scorecard.
 
 ### Const-generic mixed-radix schedule
 

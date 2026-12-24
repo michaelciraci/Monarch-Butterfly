@@ -1,6 +1,7 @@
 //! Small odd transforms with up to seven symmetric input pairs.
 //! Larger standalone transforms and large prime stages use PrimeButterfly.
 use super::Split;
+use crate::simd::mul_add;
 use crate::{Complex, FftScalar, Roots};
 use num_traits::Float;
 
@@ -61,10 +62,10 @@ impl<const N: usize, const SWAP: bool> OddButterfly<N, SWAP> {
                 let root = Roots::<N>::VALUES[((k + 1) * (r + 1)) % N];
                 let wr = T::from_f64(root.re);
                 let wi = T::from_f64(root.im);
-                even_re = sum_re.mul_add(wr, even_re);
-                even_im = sum_im.mul_add(wr, even_im);
-                odd_re = diff_re.mul_add(wi, odd_re);
-                odd_im = diff_im.mul_add(wi, odd_im);
+                even_re = mul_add(sum_re, wr, even_re);
+                even_im = mul_add(sum_im, wr, even_im);
+                odd_re = mul_add(diff_re, wi, odd_re);
+                odd_im = mul_add(diff_im, wi, odd_im);
                 r += 1;
             }
             let odd = rotate_odd::<INVERSE, T>(Complex::new(odd_re, odd_im));
@@ -127,10 +128,10 @@ impl<const N: usize, const SWAP: bool> OddButterfly<N, SWAP> {
                             let root = Roots::<N>::VALUES[((($k + 1) * ($r + 1)) % N)];
                             let wr = T::from_f64(root.re);
                             let wi = T::from_f64(root.im);
-                            even_re = sums_re[$r].mul_add(wr, even_re);
-                            even_im = sums_im[$r].mul_add(wr, even_im);
-                            odd_re = diffs_re[$r].mul_add(wi, odd_re);
-                            odd_im = diffs_im[$r].mul_add(wi, odd_im);
+                            even_re = mul_add(sums_re[$r], wr, even_re);
+                            even_im = mul_add(sums_im[$r], wr, even_im);
+                            odd_re = mul_add(diffs_re[$r], wi, odd_re);
+                            odd_im = mul_add(diffs_im[$r], wi, odd_im);
                         };
                     }
                     term!(0);

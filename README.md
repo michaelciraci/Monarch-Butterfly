@@ -36,16 +36,33 @@ On AArch64 and x86-64, the planner chooses between interleaved and
 tiled SIMD kernels at compile time. The tiled kernels keep real and imaginary
 components in separate vectors and transpose between passes.
 
-On x86-64 the compilation target selects SSE2, AVX or AVX with FMA.
-No Cargo feature is needed. This checkout uses `target-cpu=native` for
-local builds. When used as a dependency, Monarch follows the consuming
-project's target flags. A generic x86-64 binary keeps SSE2 even when run
-on a newer CPU. For a local build on the machine that will run the FFT,
-`RUSTFLAGS="-C target-cpu=native" cargo build --release` enables the host's
-features. Such binaries may require those features on other machines.
-
 The library supports `no_std` and uses stack storage without heap allocation.
 It is an example implementation, not a performance-optimized release.
+
+## Enabling more CPU features
+
+Monarch chooses its SIMD code when you compile and does not check the CPU at
+run time. By default, Rust builds x86-64 programs for any x86-64 CPU, which
+limits Monarch to SSE2. On an Intel i7-9750H, enabling AVX and FMA made
+lengths 1 to 200 about twice as fast on average.
+
+```sh
+# The CPU of the machine doing the build
+RUSTFLAGS="-C target-cpu=native" cargo build --release
+
+# Any x86-64 CPU with AVX2 and FMA
+RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release
+```
+
+The cost is portability. The binary can crash with an illegal instruction on
+a CPU that lacks the enabled features, so keep the default if you don't know
+where it will run. To make the choice permanent, set `rustflags` in your
+project's `.cargo/config.toml`. A library cannot set this for the programs
+that depend on it.
+
+No Cargo feature is needed. AArch64 builds use NEON by default. This
+repository's own config sets `target-cpu=native`, which does not carry over
+to projects that depend on Monarch.
 
 ## Finding the code
 

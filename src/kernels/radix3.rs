@@ -1,5 +1,6 @@
 //! Specialized 9 × 9 and 3 × power-of-two transforms.
 use super::{CooleyBuffer, Split};
+use crate::simd::mul_add;
 use crate::{scalar_twiddle, FftRoots, FftScalar, ScalarBackend, SimdBackend};
 #[inline(always)]
 fn radix3_values<T: FftScalar, const INVERSE: bool>(
@@ -174,11 +175,11 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool> Radix9Square<T, N, INV
                 let value_im = first_pass.read_im(source);
                 second_pass.write_re(
                     destination,
-                    value_re.mul_add(twiddle_re, -value_im * twiddle_im),
+                    mul_add(value_re, twiddle_re, -value_im * twiddle_im),
                 );
                 second_pass.write_im(
                     destination,
-                    value_im.mul_add(twiddle_re, value_re * twiddle_im),
+                    mul_add(value_im, twiddle_re, value_re * twiddle_im),
                 );
                 column += 1;
             }
@@ -305,8 +306,8 @@ impl<const N: usize, const INVERSE: bool> Radix3PowerOfTwo<N, INVERSE> {
                     let a = base + j;
                     let b = a + half;
                     let tw = scalar_twiddle::<N, INVERSE, T>(j * root_scale);
-                    let tr = values.re[b].mul_add(tw.re, -values.im[b] * tw.im);
-                    let ti = values.im[b].mul_add(tw.re, values.re[b] * tw.im);
+                    let tr = mul_add(values.re[b], tw.re, -values.im[b] * tw.im);
+                    let ti = mul_add(values.im[b], tw.re, values.re[b] * tw.im);
                     let ar = values.re[a];
                     let ai = values.im[a];
                     values.re[a] = ar + tr;
@@ -362,12 +363,12 @@ impl<const N: usize, const INVERSE: bool> Radix3PowerOfTwo<N, INVERSE> {
             let tw2 = scalar_twiddle::<N, INVERSE, T>(2 * k);
             let x0 = (row0.re[k], row0.im[k]);
             let x1 = (
-                row1.re[k].mul_add(tw1.re, -row1.im[k] * tw1.im),
-                row1.im[k].mul_add(tw1.re, row1.re[k] * tw1.im),
+                mul_add(row1.re[k], tw1.re, -row1.im[k] * tw1.im),
+                mul_add(row1.im[k], tw1.re, row1.re[k] * tw1.im),
             );
             let x2 = (
-                row2.re[k].mul_add(tw2.re, -row2.im[k] * tw2.im),
-                row2.im[k].mul_add(tw2.re, row2.re[k] * tw2.im),
+                mul_add(row2.re[k], tw2.re, -row2.im[k] * tw2.im),
+                mul_add(row2.im[k], tw2.re, row2.re[k] * tw2.im),
             );
             let values = radix3_values::<T, INVERSE>(x0, x1, x2);
             output.re[k] = values.0 .0;

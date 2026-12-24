@@ -5,8 +5,6 @@ use super::{scalar_twiddle, Complex, FftRoots, FftScalar, SimdBackend};
 use core::array::from_fn;
 
 mod mixed;
-#[cfg(feature = "planner-audit-padded")]
-pub(crate) mod padded;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use mixed::composite;
 pub(crate) use mixed::fused;

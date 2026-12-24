@@ -17,20 +17,6 @@ std = ["num-traits/std"]
 simd-audit-sse2 = []
 simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]
-# Benchmark separate Rader inner FFTs on x86. AArch64 already uses them.
-planner-audit-outline = []
-# Zero-padded Rader uses the same internal FFT lengths as Bluestein.
-planner-audit-linear-rader = ["planner-audit-padded"]
-planner-audit-linear-rader-384 = ["planner-audit-linear-rader", "planner-audit-padded-384"]
-# Bluestein study. The base feature restores the 360-point schedule.
-planner-audit-padded = []
-planner-audit-padded-384 = ["planner-audit-padded"]
-planner-audit-padded-fused = ["planner-audit-padded-384"]
-# Matched Bluestein controls with a shared family of smooth inner FFTs.
-planner-audit-natural = ["planner-audit-padded-fused"]
-planner-audit-tiled = ["planner-audit-natural"]
-planner-audit-reversed = ["planner-audit-tiled"]
-
 # Paired planner comparisons. Production uses the measured defaults.
 plan-lab = []
 # Powers of two from 256 through 16384 as balanced radix-8 passes, in place of
@@ -40,19 +26,11 @@ planner-audit-power-eight = []
 planner-audit-composite = ["planner-audit-power-eight"]
 planner-audit-power-thin = ["planner-audit-power-eight"]
 planner-audit-power-nozero = ["planner-audit-power-eight"]
-# Independent multiply-adds in the shared radix-3 butterfly.
-planner-audit-radix3 = []
-# Prime coefficients grouped by two vectors of frequencies.
-planner-audit-blocked = []
-# Finish f32 prime butterflies with an overlapping SIMD vector.
-planner-audit-prime-tail = []
 # Single frequency vector with independent partial sums over input pairs.
 # Settled. See CHAINS in src/kernels/prime.rs before removing.
 planner-audit-acc1 = []
 planner-audit-acc2 = []
 planner-audit-acc4 = []
-# Force a pre-rounded f32 Rader spectrum. AVX already uses one.
-planner-audit-rader-f32 = []
 
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }

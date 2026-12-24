@@ -62,7 +62,7 @@ pub(crate) const fn sse2_rader_columns(inner: usize, lanes: usize) -> bool {
 // All AVX f32 Rader plans use pre-rounded spectra. Other backends
 // still convert the normalized f64 coefficients during multiplication.
 pub(crate) const fn precompute_rader_f32(lanes: usize) -> bool {
-    cfg!(feature = "planner-audit-rader-f32") || (cfg!(target_arch = "x86_64") && lanes == 8)
+    cfg!(target_arch = "x86_64") && lanes == 8
 }
 
 // Four-lane tails won in both directions on all four AVX and AVX+FMA
@@ -72,9 +72,10 @@ pub(crate) const fn narrow_prime_tail(n: usize, lanes: usize) -> bool {
 }
 
 // f32 only. Match the outer length, including the measured 2p and 3p cases.
-// On SSE2 the scalar tail calls fmaf, so overlapping always wins. The AVX
-// lengths improved by >5% in every trial on EPYC AVX and Xeon AVX+FMA. The
-// NEON lengths won on Neoverse N2 and Apple.
+// SSE2 always overlaps. That was measured when its scalar tail still called
+// fmaf, and has not been timed against the cheaper tail. The AVX lengths
+// improved by >5% in every trial on EPYC AVX and Xeon AVX+FMA. The NEON
+// lengths won on Neoverse N2 and Apple.
 pub(crate) const fn overlap_prime_tail(n: usize, lanes: usize) -> bool {
     if cfg!(target_arch = "aarch64") {
         return lanes == 4 && matches!(n, 149 | 167 | 173);
@@ -94,13 +95,10 @@ pub(crate) const fn block_prime_table(n: usize, scalar_bytes: usize) -> bool {
 
 // With hardware FMA, two independent multiply-adds beat a scale and two adds.
 // NEON varied by CPU and keeps the latter.
-pub(crate) const FUSED_RADIX3: bool = {
-    #[cfg(target_arch = "x86_64")]
-    let fused = crate::simd::USE_FMA;
-    #[cfg(not(target_arch = "x86_64"))]
-    let fused = false;
-    fused || cfg!(feature = "planner-audit-radix3")
-};
+#[cfg(target_arch = "x86_64")]
+pub(crate) const FUSED_RADIX3: bool = crate::simd::USE_FMA;
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) const FUSED_RADIX3: bool = false;
 
 /// Inner length of the zero-padded Rader transform for SSE2 f32. These primes
 /// have no fast transform of length N - 1.
@@ -180,12 +178,6 @@ fn small<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    #[cfg(feature = "planner-audit-padded")]
-    if const { interleaved::padded::length(N).is_some() } && T::try_padded::<INVERSE>(input, output)
-    {
-        return;
-    }
-
     #[cfg(feature = "plan-lab")]
     if let Some(run) = const { interleaved::lab_kernel::<T, N, INVERSE>() } {
         return run(input, output);
@@ -364,11 +356,11 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         let arm = cfg!(all(target_arch = "aarch64", target_os = "linux"));
         let apple = cfg!(all(target_arch = "aarch64", target_os = "macos"));
         let measured = (INVERSE && (x86 || arm)) || (N == 7 && arm);
-        // Without hardware FMA, the scalar odd butterfly calls fma/fmaf
-        // inside its accumulation loop. The shared rows avoid those calls.
+        // Without hardware FMA, the shared rows beat the scalar odd butterfly
+        // through 9 points. From 11 the scalar loop wins, by half in f64.
         let unfused_x86 = x86 && !cfg!(target_feature = "fma");
         N == 6
-            || (unfused_x86 && matches!(N, 9 | 11))
+            || (unfused_x86 && matches!(N, 3 | 5 | 7 | 9))
             || (N == 5 && x86 && T::PREFER_DIRECT_FIVE)
             || (matches!(N, 5 | 7) && T::PREFER_DIRECT_ODD_F64 && (measured || apple))
     }
@@ -407,10 +399,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
     // N is one less than the outer prime. AVX and AVX+FMA use eight
     // lanes for f32 and four for f64. Select each precision independently.
     const fn outline_rader_inner<T: FftScalar>() -> bool {
-        if cfg!(any(
-            target_arch = "aarch64",
-            feature = "planner-audit-outline"
-        )) {
+        if cfg!(target_arch = "aarch64") {
             return true;
         }
         if !cfg!(target_arch = "x86_64") {
@@ -498,10 +487,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 
 #[test]
 fn rader_outline_scope() {
-    let all = cfg!(any(
-        target_arch = "aarch64",
-        feature = "planner-audit-outline"
-    ));
+    let all = cfg!(target_arch = "aarch64");
     let avx = cfg!(all(
         target_arch = "x86_64",
         target_feature = "avx",
@@ -549,12 +535,7 @@ fn rader_outline_scope() {
 fn precomputed_rader_scope() {
     for lanes in [1, 2, 4, 8] {
         let avx = cfg!(target_arch = "x86_64") && lanes == 8;
-        let expected = if cfg!(feature = "planner-audit-rader-f32") {
-            true
-        } else {
-            avx
-        };
-        assert_eq!(precompute_rader_f32(lanes), expected);
+        assert_eq!(precompute_rader_f32(lanes), avx);
     }
 }
 
@@ -716,21 +697,28 @@ mod planner_tests {
             cfg!(target_arch = "x86_64")
         );
         assert_eq!(FftPlan::<5, true>::direct_row::<f64>(), inverse);
-        assert_eq!(FftPlan::<5, false>::direct_row::<f64>(), apple);
+        let unfused_x86 = cfg!(all(target_arch = "x86_64", not(target_feature = "fma")));
+        assert_eq!(
+            FftPlan::<5, false>::direct_row::<f64>(),
+            apple || unfused_x86
+        );
         assert_eq!(FftPlan::<7, true>::direct_row::<f64>(), inverse);
-        assert_eq!(FftPlan::<7, false>::direct_row::<f64>(), linux_arm || apple);
+        assert_eq!(
+            FftPlan::<7, false>::direct_row::<f64>(),
+            linux_arm || apple || unfused_x86
+        );
         assert!(FftPlan::<6, true>::direct_row::<f32>());
         assert!(FftPlan::<6, false>::direct_row::<f64>());
-        assert!(!FftPlan::<7, false>::direct_row::<f32>());
+        assert_eq!(FftPlan::<7, false>::direct_row::<f32>(), unfused_x86);
         fn check<const N: usize>(expected: bool) {
             assert_eq!(FftPlan::<N, false>::direct_row::<f32>(), expected);
             assert_eq!(FftPlan::<N, true>::direct_row::<f32>(), expected);
             assert_eq!(FftPlan::<N, false>::direct_row::<f64>(), expected);
             assert_eq!(FftPlan::<N, true>::direct_row::<f64>(), expected);
         }
-        let unfused_x86 = cfg!(all(target_arch = "x86_64", not(target_feature = "fma")));
+        check::<3>(unfused_x86);
         check::<9>(unfused_x86);
-        check::<11>(unfused_x86);
+        check::<11>(false);
         check::<13>(false);
     }
 }

@@ -1,5 +1,6 @@
 //! Vectorized symmetric-pair transforms for large odd radices.
 use super::{CooleyBuffer, CooleyTukey, Split};
+use crate::simd::mul_add;
 use crate::{FftRoots, SimdBackend, MAX_FACTORS, MAX_ODD_HALF, MAX_SIMD_LANES};
 
 // Large odd DFTs use the same symmetric-pair butterfly whether they appear as
@@ -29,9 +30,8 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
     // split this vector across two blocks, so keep its original tail.
     #[inline(always)]
     fn overlap_tail(half: usize, lanes: usize) -> bool {
-        (cfg!(feature = "planner-audit-prime-tail") || crate::planner::overlap_prime_tail(N, lanes))
+        crate::planner::overlap_prime_tail(N, lanes)
             && !Self::narrow_tail(half, lanes)
-            && !cfg!(feature = "planner-audit-blocked")
             && core::mem::size_of::<T>() == core::mem::size_of::<f32>()
             && half >= lanes
             && !half.is_multiple_of(lanes)
@@ -39,13 +39,11 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
 
     #[inline(always)]
     fn narrow_tail(half: usize, lanes: usize) -> bool {
-        !cfg!(feature = "planner-audit-prime-tail")
-            && crate::planner::narrow_prime_tail(N, lanes)
+        crate::planner::narrow_prime_tail(N, lanes)
             && cfg!(all(
                 target_arch = "x86_64",
                 target_feature = "avx",
-                not(feature = "simd-audit-sse2"),
-                not(feature = "planner-audit-blocked")
+                not(feature = "simd-audit-sse2")
             ))
             && core::mem::size_of::<T>() == 4
             && lanes == 8
@@ -70,8 +68,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
 
     const BLOCKED: bool = DEPTH == MAX_FACTORS
         && N >= MIN_BATCHED_PRIME_RADIX
-        && (cfg!(feature = "planner-audit-blocked")
-            || crate::planner::block_prime_table(N, core::mem::size_of::<T>()));
+        && crate::planner::block_prime_table(N, core::mem::size_of::<T>());
 
     // Store one two-vector frequency block for all input pairs contiguously.
     // The final partial block retains pair-major order with a shorter stride.
@@ -330,10 +327,10 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             let mut pair = 0;
             while pair < half {
                 let twiddle = Self::offset(pair, k);
-                even_re = pair_sums_re[pair].mul_add(roots_re[twiddle], even_re);
-                even_im = pair_sums_im[pair].mul_add(roots_re[twiddle], even_im);
-                odd_re = pair_diffs_re[pair].mul_add(roots_im[twiddle], odd_re);
-                odd_im = pair_diffs_im[pair].mul_add(roots_im[twiddle], odd_im);
+                even_re = mul_add(pair_sums_re[pair], roots_re[twiddle], even_re);
+                even_im = mul_add(pair_sums_im[pair], roots_re[twiddle], even_im);
+                odd_re = mul_add(pair_diffs_re[pair], roots_im[twiddle], odd_re);
+                odd_im = mul_add(pair_diffs_im[pair], roots_im[twiddle], odd_im);
                 pair += 1;
             }
             let (odd_out_re, odd_out_im) = if INVERSE {

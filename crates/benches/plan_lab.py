@@ -16,7 +16,6 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from analyze_families import RADICES, factors
-import family_audit
 import plan_asm
 from sweep import HARNESS, ROOT, command, measure, reusable_trials, sizes_from_spec
 
@@ -37,11 +36,6 @@ def variants(sizes):
         eligible = [n for n in sizes if n % h == 0 and n // h in RADICES and (h == 1 or n // h >= 4)]
         if eligible:
             plans['direct' if h == 1 else f'mixed-{h}'] = dict(height=h, sizes=eligible)
-    # Reuse the focused experiments' feature definitions and case filters.
-    for study, targets in family_audit.TARGETS.items():
-        eligible = sorted(set(sizes).intersection(targets))
-        if eligible:
-            plans[study] = dict(height=0, sizes=eligible, study=study, flag='planner-audit-' + study)
     return plans
 
 
@@ -156,8 +150,6 @@ def build(work, target, binary, plan, backend, flags, archive):
     features = ['monarch-butterfly/plan-lab']
     if backend != 'native':
         features.append('monarch-butterfly/simd-audit-' + backend)
-    if 'flag' in plan:
-        features.append('monarch-butterfly/' + plan['flag'])
     env = dict(os.environ, FFT_LAB_HEIGHT=str(plan['height']), FFT_SIZES=','.join(map(str, plan['sizes'])),
                RUSTFLAGS=flags)
     env.pop('CARGO_ENCODED_RUSTFLAGS', None)
@@ -247,9 +239,6 @@ def target_results(doc, key, times, native):
             w = n // h if h else None
             for p in ('f32', 'f64'):
                 for d in ('forward', 'inverse'):
-                    if 'study' in plan and not family_audit.is_target(
-                            dict(m, study=plan['study']), n, p, d):
-                        continue
                     ratios, drift, values, relative = [], [], [], []
                     vs_native, reference_vs_native = [], []
                     for t in range(1, doc['trials'] + 1):

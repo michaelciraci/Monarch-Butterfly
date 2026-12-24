@@ -31,18 +31,8 @@ class PlanLab(unittest.TestCase):
                   if p['height'] > 1 for n in p['sizes']}
         self.assertEqual(actual, {(h, w) for h in lab.RADICES for w in lab.RADICES
                                   if w >= 4 and h * w <= 200})
-        self.assertEqual(set(lab.variants([131])), {'production'})
-        self.assertEqual(set(lab.variants([167])), {'production', 'blocked'})
-
-    def test_focused_variants_match_audit_builds(self):
-        for backend in lab.BACKENDS:
-            plans = lab.variants(list(range(1, 201)))
-            for study, targets in lab.family_audit.TARGETS.items():
-                builds = lab.family_audit.configuration(study, backend)
-                flags = set(builds['default']['features']) ^ set(builds['candidate']['features'])
-                plan, = (p for p in plans.values() if p.get('study') == study)
-                self.assertEqual({plan['flag']}, flags)
-                self.assertEqual(plan['sizes'], targets)
+        for n in (131, 167):
+            self.assertEqual(set(lab.variants([n])), {'production'})
 
     def test_balanced_order(self):
         names = ['production', 'direct', 'mixed-4']
@@ -64,7 +54,7 @@ class PlanLab(unittest.TestCase):
         for r in doc['samples']:
             if r['implementation'] == 'production' and r['trial'] == 2:
                 r['monarch_ns'] = 200
-        rows = [r for r in lab.results(doc) if r['candidate'] == 'radix3']
+        rows = [r for r in lab.results(doc) if r['candidate'] == 'mixed-4']
         self.assertEqual(len(rows), 4)
         for r in rows:
             self.assertEqual(r['faster'], 2)

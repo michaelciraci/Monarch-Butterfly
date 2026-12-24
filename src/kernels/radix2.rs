@@ -1,5 +1,6 @@
 //! Power-of-two transforms with radix-4 and radix-2 stages.
 use super::Split;
+use crate::simd::mul_add;
 use crate::{scalar_twiddle, FftRoots, FftScalar, SimdBackend};
 
 pub(crate) struct Radix2Butterfly<const N: usize, const INVERSE: bool>;
@@ -58,8 +59,8 @@ macro_rules! radix4_butterfly {
                 let im = $output.im[i];
                 let tw = scalar_twiddle::<N, INVERSE, T>(power * $j * (N / $len));
                 (
-                    re.mul_add(tw.re, -im * tw.im),
-                    im.mul_add(tw.re, re * tw.im),
+                    mul_add(re, tw.re, -im * tw.im),
+                    mul_add(im, tw.re, re * tw.im),
                 )
             };
             let (x1r, x1i) = load(i1, 1);
@@ -329,8 +330,8 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
             let a = base + j;
             let b = a + half;
             let tw = scalar_twiddle::<N, INVERSE, T>(j * root_scale);
-            let tr = output.re[b].mul_add(tw.re, -output.im[b] * tw.im);
-            let ti = output.im[b].mul_add(tw.re, output.re[b] * tw.im);
+            let tr = mul_add(output.re[b], tw.re, -output.im[b] * tw.im);
+            let ti = mul_add(output.im[b], tw.re, output.re[b] * tw.im);
             let ar = output.re[a];
             let ai = output.im[a];
             output.re[a] = ar + tr;
