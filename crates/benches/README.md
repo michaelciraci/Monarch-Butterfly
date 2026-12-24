@@ -34,6 +34,7 @@ Public dispatch is unchanged.
 | cooley-tukey, good-thomas | Original single-column loop using the public butterflies |
 | blocked-… | Same first pass and butterflies, gathering and writing four neighboring columns per block |
 | batch-… | Both passes run [independent transforms in native SIMD lanes](../../src/interleaved/native/tiled/batch.rs), storing only live lanes in partial groups |
+| simd-… | Same leaves as batch, with contiguous twiddles, SIMD tile transposes and split values between passes. Covers 480, 960, 1440, 1536 and the powers |
 | block8, thin8 | Existing balanced and eight-row radix-8 power controls with a full split intermediate on the stack |
 
 The SIMD catalogue uses the shared butterfly kernels, two small factors
@@ -44,7 +45,8 @@ the control implementations. The experiment targets x86-64 and AArch64.
 
 The catalogue samples 24 lengths including every power of two from 256
 through 16,384. Each precision and direction tests 75 original shapes,
-75 blocked shapes, 75 SIMD shapes and 14 power controls. The release
+75 blocked shapes, 75 SIMD shapes, 14 power controls and 24 simd layout
+shapes. The release
 test requests a 256 KiB thread stack for the output-reusing methods.
 Power controls run in a separate test with the ordinary test thread stack.
 Each candidate checks a last-index impulse and seeded complex data against
@@ -57,7 +59,7 @@ in each pair. Setup is outside the timer. Each measurement doubles the
 iteration count until a batch takes at least 3 ms. The report selects
 the lowest median Monarch time per length, precision and direction and
 reports the median paired time ratio against RustFFT. The second table
-compares each blocked or SIMD method against the original algorithm with
+compares each blocked, batch or simd method against the original algorithm with
 the same factor order. The power controls use the fastest original shape.
 Ratios use matching trial numbers and then geometric means across cases.
 These results estimate the best observed choices without training a planner.

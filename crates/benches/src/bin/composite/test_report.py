@@ -23,9 +23,11 @@ class ReportTests(unittest.TestCase):
                             sample('cooley-tukey', 32, 100),
                             sample('batch-cooley-tukey', 16, 150),
                             sample('blocked-cooley-tukey', 32, 110),
+                            sample('simd-cooley-tukey', 16, 90),
                             sample('thin8', 8, 80)])
         self.assertIn('batch | 1 | 1 | 0.750 | 1.500', text)
         self.assertIn('blocked | 1 | 0 | 1.100 | 1.100', text)
+        self.assertIn('simd | 1 | 1 | 0.450 | 0.900', text)
         self.assertIn('thin8 | 1 | 1 | 0.800 | 0.800', text)
 
     def test_invalid_trials(self):

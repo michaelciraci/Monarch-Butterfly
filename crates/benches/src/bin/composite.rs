@@ -132,6 +132,42 @@ macro_rules! catalogue {
                         });
                     }};
                 }
+                // Same decomposition and leaves as batch, with contiguous
+                // twiddles and split values between passes.
+                macro_rules! layout {
+                    ($a:literal,$b:literal) => {{
+                        cases.push(Case {
+                            size: $a * $b,
+                            rows: $b,
+                            algorithm: "simd-cooley-tukey",
+                            run: <$t>::layout::<{ $a * $b }, $a, $b, INV>,
+                        });
+                    }};
+                }
+                layout!(15, 32);
+                layout!(32, 15);
+                layout!(15, 64);
+                layout!(64, 15);
+                layout!(32, 45);
+                layout!(45, 32);
+                layout!(32, 48);
+                layout!(48, 32);
+                layout!(16, 16);
+                layout!(8, 32);
+                layout!(32, 8);
+                layout!(16, 32);
+                layout!(32, 16);
+                layout!(16, 64);
+                layout!(64, 16);
+                layout!(32, 32);
+                layout!(32, 64);
+                layout!(64, 32);
+                layout!(32, 128);
+                layout!(128, 32);
+                layout!(64, 64);
+                layout!(64, 128);
+                layout!(128, 64);
+                layout!(128, 128);
                 controls!(16, 16);
                 controls!(32, 16);
                 controls!(32, 32);
