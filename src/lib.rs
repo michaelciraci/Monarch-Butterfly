@@ -9,7 +9,10 @@
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[doc(hidden)]
-pub use interleaved::native::tiled::batch::Batch;
+pub use interleaved::native::tiled::{
+    power::PowerControl,
+    staged::{plan, Staged},
+};
 
 mod factors;
 mod interleaved;

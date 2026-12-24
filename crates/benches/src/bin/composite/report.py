@@ -15,10 +15,10 @@ def compare(cases):
             raise ValueError(f'missing baseline for {n}')
         fastest = min(original, key=lambda k: median(x for x, _ in choices[k].values()))
         for (name, a, b), samples in choices.items():
-            if name in ('thin8', 'block8'):
+            if name in ('staged', 'thin8', 'block8'):
                 reference = fastest
                 method = name
-            elif name.startswith(('batch-', 'blocked-', 'simd-')):
+            elif name.startswith('blocked-'):
                 method, algorithm = name.split('-', 1)
                 reference = algorithm, a, b
             else:
@@ -35,8 +35,8 @@ def compare(cases):
         rel, rust = zip(*values)
         print(f'| {family} | {precision} | {method} | {len(rel)} | {sum(x < 1 for x in rel)} '
               f'| {geometric_mean(rel):.3f} | {geometric_mean(rust):.3f} |')
-    print('\nBatch, blocked and simd use the same algorithm and factor order as the baseline. '
-          'Power controls use the fastest original shape for each case. Ratios are geometric means.')
+    print('\nBlocked uses the same algorithm and factor order as the baseline. '
+          'Staged and the power controls use the fastest original shape for each case. Ratios are geometric means.')
 
 
 def report(rows):

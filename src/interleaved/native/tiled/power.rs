@@ -136,3 +136,35 @@ pub(super) fn columns<
     level!(RADIX.pow(3));
     bins
 }
+
+/// A power-of-two control with explicit dimensions, for the composite benchmark.
+#[cfg(feature = "planner-audit-composite")]
+pub trait PowerControl: Sized {
+    fn power<const N: usize, const H: usize, const C: usize, const INV: bool>(
+        x: &[Complex<Self>],
+        y: &mut [Complex<Self>],
+    );
+}
+
+#[cfg(feature = "planner-audit-composite")]
+macro_rules! control {
+    ($t:ty) => {
+        impl PowerControl for $t {
+            fn power<const N: usize, const H: usize, const C: usize, const INV: bool>(
+                x: &[Complex<Self>],
+                y: &mut [Complex<Self>],
+            ) {
+                type S = <$t as crate::FftScalar>::Simd;
+                const W: usize = <S as crate::SimdBackend<$t>>::LANES;
+                super::passes::<Self, S, N, INV, H, C, W, H, true>(
+                    x.try_into().unwrap(),
+                    y.try_into().unwrap(),
+                );
+            }
+        }
+    };
+}
+#[cfg(feature = "planner-audit-composite")]
+control!(f32);
+#[cfg(feature = "planner-audit-composite")]
+control!(f64);

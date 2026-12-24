@@ -33,20 +33,15 @@ Public dispatch is unchanged.
 |---|---|
 | cooley-tukey, good-thomas | Original single-column loop using the public butterflies |
 | blocked-… | Same first pass and butterflies, gathering and writing four neighboring columns per block |
-| batch-… | Both passes run [independent transforms in native SIMD lanes](../../src/interleaved/native/tiled/batch.rs), storing only live lanes in partial groups |
-| simd-… | Same leaves as batch, reading and writing the matrix directly, with contiguous twiddles, SIMD tile transposes and split values between passes. Covers 480, 960, 1440, 1536 and the powers |
+| staged | [One pass per radix](../../src/interleaved/native/tiled/staged.rs) with factors computed from the length, reusing the output |
 | block8, thin8 | Existing balanced and eight-row radix-8 power controls with a full split intermediate on the stack |
 
-The SIMD catalogue uses the shared butterfly kernels, two small factors
-for wider composite leaves, and Rader for 37, 67 and 101. Extend the
-batch dispatch when adding a dimension outside the butterfly catalogue.
 Use the feature above by itself so other power experiments do not change
 the control implementations. The experiment targets x86-64 and AArch64.
 
 The catalogue samples 24 lengths including every power of two from 256
 through 16,384. Each precision and direction tests 75 original shapes,
-75 blocked shapes, 75 SIMD shapes, 14 power controls and 24 simd layout
-shapes. The release
+75 blocked shapes, 14 power controls and 24 staged lengths. The release
 test requests a 256 KiB thread stack for the output-reusing methods.
 Power controls run in a separate test with the ordinary test thread stack.
 Each candidate checks a last-index impulse and seeded complex data against
@@ -59,25 +54,24 @@ in each pair. Setup is outside the timer. Each measurement doubles the
 iteration count until a batch takes at least 3 ms. The report selects
 the lowest median Monarch time per length, precision and direction and
 reports the median paired time ratio against RustFFT. The second table
-compares each blocked, batch or simd method against the original algorithm with
-the same factor order. The power controls use the fastest original shape.
+compares each blocked method against the original algorithm with the same
+factor order. Staged and the power controls use the fastest original shape.
 Ratios use matching trial numbers and then geometric means across cases.
 These results estimate the best observed choices without training a planner.
 
-The [blocks benchmark](src/bin/blocks.rs) times the parts of the simd
-layout: each batched block, each pass alone and the complete transform.
-Use it to find which part makes a length slow.
+The [staged benchmark](src/bin/staged.rs) times the generic engine alone.
+It takes any product of the [radix kernels](../../src/interleaved/native/tiled/radix.rs),
+which cover butterflies through 31 and most primes through 199. `FFT_SIZES`
+selects up to 20 lengths when compiling, and lengths without a plan are
+skipped. The test checks them against RustFFT on a 256 KiB stack.
 
 ```sh
-cargo run --locked --release --manifest-path crates/benches/Cargo.toml --bin blocks --features monarch-butterfly/planner-audit-composite > crates/benches/target/blocks.csv
+FFT_SIZES=300,611,720 cargo test --release --manifest-path crates/benches/Cargo.toml --bin staged --features monarch-butterfly/planner-audit-composite
+FFT_SIZES=300,611,720 cargo run --release --manifest-path crates/benches/Cargo.toml --bin staged --features monarch-butterfly/planner-audit-composite > crates/benches/target/staged.csv
 ```
 
-`FFT_PART=block` limits it to one part, and `FFT_TRIALS` works as above.
-RustFFT computes the same batch for `block` and the complete length for
-the other parts. Judge changes by `both`. Isolated passes can mislead.
-
-[AVX-512 benchmarks](../../.github/workflows/avx512.yml) runs this on
-hosted CPUs. Run it on other machines directly.
+[AVX-512 benchmarks](../../.github/workflows/avx512.yml) runs the composite
+benchmark on hosted CPUs. Run it on other machines directly.
 
 ## Measuring whole plans
 

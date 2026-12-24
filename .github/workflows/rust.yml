@@ -57,6 +57,10 @@ jobs:
           python3 -B -m unittest discover -s crates/benches/src/bin/composite
       - name: Check composite lengths on a bounded stack
         run: cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite
+      - name: Check the staged engine
+        run: |
+          cargo test --release --lib --features planner-audit-composite
+          FFT_SIZES=98,243,343,611,1155,2310,5555,45000 cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin staged --features monarch-butterfly/planner-audit-composite
       - name: Check open experiments
         run: |
           for feature in radix3 blocked prime-tail outline linear-rader-384 padded-fused reversed; do
@@ -87,6 +91,8 @@ jobs:
     - name: Check FFT memory safety
       run: |
         cargo +nightly miri test --test miri_safety
+        RUSTFLAGS="-C target-cpu=x86-64-v3" cargo +nightly miri test \
+          --features planner-audit-composite --lib staged
         cargo +nightly miri test --features planner-audit-power-eight --test miri_safety power_matrix
         RUSTFLAGS="-C target-cpu=x86-64-v3" cargo +nightly miri test \
           --features planner-audit-power-nozero --test miri_safety power_matrix

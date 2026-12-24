@@ -3,6 +3,7 @@
 mod kernel;
 
 use kernel::transform;
+use monarch_butterfly::{plan, FftScalar, SimdBackend, Staged};
 use num_complex::Complex;
 use rustfft::{FftDirection, FftNum, FftPlanner};
 use std::{
@@ -16,6 +17,11 @@ struct Case<T> {
     rows: usize,
     algorithm: &'static str,
     run: Kernel<T>,
+}
+
+fn first_radix<T: FftScalar>(n: usize) -> usize {
+    let lanes = <T::Simd as SimdBackend<T>>::LANES;
+    plan(n, lanes, size_of::<Complex<T>>()).unwrap().radices[0]
 }
 
 const fn coprime(mut a: usize, mut b: usize) -> bool {
@@ -57,20 +63,11 @@ macro_rules! shape {
             transform::<$t, { $a * $b }, $a, $b, $inv, false>,
             transform::<$t, { $a * $b }, $a, $b, $inv, true>
         );
-        {
-            use monarch_butterfly::{FftScalar, SimdBackend};
-            const W: usize = <<$t as FftScalar>::Simd as SimdBackend<$t>>::LANES;
-            both!(
-                "blocked-",
-                kernel::blocked::<$t, { $a * $b }, $a, $b, $inv, false>,
-                kernel::blocked::<$t, { $a * $b }, $a, $b, $inv, true>
-            );
-            both!(
-                "batch-",
-                kernel::batched::<$t, W, { $a * $b }, $a, $b, $inv, false>,
-                kernel::batched::<$t, W, { $a * $b }, $a, $b, $inv, true>
-            );
-        }
+        both!(
+            "blocked-",
+            kernel::blocked::<$t, { $a * $b }, $a, $b, $inv, false>,
+            kernel::blocked::<$t, { $a * $b }, $a, $b, $inv, true>
+        );
     }};
 }
 
@@ -115,7 +112,7 @@ macro_rules! catalogue {
             pair!(125, 128);
             shape!(cases, $t, INV, 128, 128);
             {
-                use monarch_butterfly::Batch;
+                use monarch_butterfly::PowerControl;
                 macro_rules! controls {
                     ($h:literal,$c:literal) => {{
                         cases.push(Case {
@@ -132,42 +129,6 @@ macro_rules! catalogue {
                         });
                     }};
                 }
-                // Same decomposition and leaves as batch, with contiguous
-                // twiddles and split values between passes.
-                macro_rules! layout {
-                    ($a:literal,$b:literal) => {{
-                        cases.push(Case {
-                            size: $a * $b,
-                            rows: $b,
-                            algorithm: "simd-cooley-tukey",
-                            run: <$t>::layout::<{ $a * $b }, $a, $b, INV>,
-                        });
-                    }};
-                }
-                layout!(15, 32);
-                layout!(32, 15);
-                layout!(15, 64);
-                layout!(64, 15);
-                layout!(32, 45);
-                layout!(45, 32);
-                layout!(32, 48);
-                layout!(48, 32);
-                layout!(16, 16);
-                layout!(8, 32);
-                layout!(32, 8);
-                layout!(16, 32);
-                layout!(32, 16);
-                layout!(16, 64);
-                layout!(64, 16);
-                layout!(32, 32);
-                layout!(32, 64);
-                layout!(64, 32);
-                layout!(32, 128);
-                layout!(128, 32);
-                layout!(64, 64);
-                layout!(64, 128);
-                layout!(128, 64);
-                layout!(128, 128);
                 controls!(16, 16);
                 controls!(32, 16);
                 controls!(32, 32);
@@ -175,6 +136,41 @@ macro_rules! catalogue {
                 controls!(64, 64);
                 controls!(128, 64);
                 controls!(128, 128);
+                // One entry per length. The engine picks its own factors.
+                macro_rules! staged {
+                    ($n:literal) => {
+                        cases.push(Case {
+                            size: $n,
+                            rows: $n / first_radix::<$t>($n),
+                            algorithm: "staged",
+                            run: <$t as Staged>::staged::<$n, INV>,
+                        })
+                    };
+                }
+                staged!(201);
+                staged!(243);
+                staged!(256);
+                staged!(360);
+                staged!(441);
+                staged!(480);
+                staged!(512);
+                staged!(555);
+                staged!(729);
+                staged!(960);
+                staged!(1000);
+                staged!(1024);
+                staged!(1440);
+                staged!(1536);
+                staged!(2048);
+                staged!(2520);
+                staged!(3125);
+                staged!(4096);
+                staged!(5040);
+                staged!(5555);
+                staged!(8192);
+                staged!(10000);
+                staged!(16000);
+                staged!(16384);
                 cases.sort_by_key(|case| case.size);
             }
             cases

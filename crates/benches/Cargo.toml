@@ -15,8 +15,8 @@ path = "src/bin/composite.rs"
 required-features = ["monarch-butterfly/planner-audit-composite"]
 
 [[bin]]
-name = "blocks"
-path = "src/bin/blocks.rs"
+name = "staged"
+path = "src/bin/staged.rs"
 required-features = ["monarch-butterfly/planner-audit-composite"]
 
 [dependencies]

@@ -7,12 +7,14 @@ use crate::factors::factorize;
 use core::array::from_fn;
 use core::mem::MaybeUninit;
 
-#[cfg(feature = "planner-audit-composite")]
-pub(crate) mod batch;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(feature = "planner-audit-power-eight")]
 pub(crate) mod power;
+#[cfg(feature = "planner-audit-composite")]
+mod radix;
+#[cfg(feature = "planner-audit-composite")]
+pub(crate) mod staged;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 

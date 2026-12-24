@@ -59,7 +59,7 @@ macro_rules! sizes {
 }
 const RADICES: &[usize] = butterflies!(sizes, at);
 
-const fn has_butterfly(radix: usize) -> bool {
+pub(super) const fn has_butterfly(radix: usize) -> bool {
     let mut i = 0;
     while i < RADICES.len() {
         if RADICES[i] == radix {

@@ -24,7 +24,7 @@ pub const fn sizes(default: &str) -> ([usize; 20], usize) {
                 "FFT_SIZES expects a comma-separated list"
             );
             n = n * 10 + (digit - b'0') as usize;
-            assert!(n <= 16384, "FFT_SIZES exceeds the audit limit of 16384");
+            assert!(n <= 65536, "FFT_SIZES exceeds the audit limit of 65536");
         }
         i += 1;
     }
