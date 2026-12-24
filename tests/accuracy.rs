@@ -16,15 +16,14 @@ fn compare<const N: usize, T: FftRoots<N> + rustfft::FftNum>(tolerance: T) {
     let cast = <T as FftScalar>::from_f64;
     // A long ramp has a large DC term and severe cancellation in individual
     // components. Exercise every bin with bounded, broadband input as well.
-    let large_power =
-        N >= 256 && N.is_power_of_two() && cfg!(feature = "planner-audit-power-eight");
+    let large = N > 200;
     let mut state = 17u32;
     let mut sample = || {
         state = state.wrapping_mul(1664525).wrapping_add(1013904223);
         cast(state as f64 / u32::MAX as f64 - 0.5)
     };
     let input: [_; N] = std::array::from_fn(|i| {
-        if large_power {
+        if large {
             Complex::new(sample(), sample())
         } else {
             Complex::new(cast(i as f64 + 7.0), cast((i * i % 31) as f64))
@@ -33,7 +32,7 @@ fn compare<const N: usize, T: FftRoots<N> + rustfft::FftNum>(tolerance: T) {
     let mut planner = ReferencePlanner::new();
     let forward = planner.plan_fft_forward(N);
     let inverse = planner.plan_fft_inverse(N);
-    if large_power {
+    if large {
         let ramp: Vec<_> = (0..N)
             .map(|i| Complex::new(cast(i as f64 + 7.0), cast((i * i % 31) as f64)))
             .collect();

@@ -94,3 +94,45 @@ fn rejects_wrong_lengths_before_writing() {
         }
     }
 }
+
+// These lengths use the staged engine. 210 and 222 have few columns per pass,
+// and 1024 and 1111 exceed the 16 KiB block in f64.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[test]
+fn lengths_above_200_match_the_definition() {
+    fn check<const N: usize>() {
+        let input: [Complex<f64>; N] = core::array::from_fn(|i| {
+            Complex::new((i * i % 31) as f64 - 15.0, (i * 7 % 13) as f64 - 6.0)
+        });
+        let single = input.map(|z| Complex::new(z.re as f32, z.im as f32));
+        let roots: Vec<_> = (0..N)
+            .map(|k| Complex::from_polar(1.0, core::f64::consts::TAU * k as f64 / N as f64))
+            .collect();
+        for inverse in [false, true] {
+            let mut output = [Complex::new(f64::NAN, f64::NAN); N];
+            let mut output32 = [Complex::new(f32::NAN, f32::NAN); N];
+            if inverse {
+                ifft::<N, _>(&input, &mut output);
+                ifft::<N, _>(&single, &mut output32);
+            } else {
+                fft::<N, _>(&input, &mut output);
+                fft::<N, _>(&single, &mut output32);
+            }
+            for k in 0..N {
+                let mut sum = Complex::new(0.0, 0.0);
+                for (i, &z) in input.iter().enumerate() {
+                    let root = roots[i * k % N];
+                    sum += z * if inverse { root } else { root.conj() };
+                }
+                assert!((sum - output[k]).norm() < 1e-10 * N as f64, "{N} bin {k}");
+                let wide = Complex::new(output32[k].re as f64, output32[k].im as f64);
+                assert!((sum - wide).norm() < 1e-4 * N as f64, "{N} f32 bin {k}");
+            }
+        }
+    }
+    check::<201>();
+    check::<210>();
+    check::<222>();
+    check::<1024>();
+    check::<1111>();
+}

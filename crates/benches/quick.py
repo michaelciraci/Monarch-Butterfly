@@ -127,9 +127,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--powers', action='store_true', help='compare radix-8 matrix shapes and scratch initialization, 256 to 16384')
-    mode.add_argument('--extended', action='store_true', help='test unseen lengths 201 through 256')
-    mode.add_argument('--future-tiles', choices=('avx', 'fma', 'sse2', 'neon'),
-                      help='test grouped spectra on unseen primes above 200')
     mode.add_argument('--tiles', choices=('avx', 'fma', 'sse2', 'neon'),
                       help='compare natural and grouped Bluestein spectra across prime lengths')
     mode.add_argument('--convolution', choices=('avx', 'fma', 'sse2', 'neon'),
@@ -154,13 +151,8 @@ def main():
     machine = platform.machine()
     sample = RADER_INNER if args.rader_inner else SAMPLE
     experiments = {}
-    if args.extended:
-        sample = '201-220'
-    if args.future_tiles:
-        args.tiles = args.future_tiles
     if args.tiles:
-        primes = [n for n in range(201, 241) if len(factors(n)) == 1] if args.future_tiles else TILED_PRIMES
-        sample = ','.join(map(str, primes))
+        sample = ','.join(map(str, TILED_PRIMES))
         experiments = {name: name for name in ('natural', 'tiled', 'reversed')}
     if args.convolution:
         sample, experiments = BLUESTEIN, CONVOLUTIONS
@@ -186,18 +178,14 @@ def main():
         if not set(sizes).issubset(POWERS):
             parser.error('power studies require powers of two from 256 to 16384')
     else:
-        sizes = sizes_from_spec(args.sizes or sample, limit=256 if args.extended or args.future_tiles else 200)
-    if args.extended and min(sizes) <= 200:
-        parser.error('--extended requires sizes above 200')
-    if args.tiles and not set(sizes).issubset(primes):
+        sizes = sizes_from_spec(args.sizes or sample)
+    if args.tiles and not set(sizes).issubset(TILED_PRIMES):
         parser.error('expected a subset of the prime sample ' + sample)
     if len(sizes) > 20 or args.trials < 2:
         parser.error('use at most 20 lengths and at least two trials')
     features = outline_variants(args.diagnose) if args.diagnose else {'default': []}
     if args.powers:
         features = POWER_FEATURES
-    if args.extended:
-        features['default'] = ['planner-audit-extended']
     backend = (args.tiles or args.convolution or args.bluestein
                or args.prime_tail or args.backend)
     if backend:
@@ -207,8 +195,6 @@ def main():
             features['default'] = ['simd-audit-' + backend]
         elif backend == 'neon' and machine not in ('aarch64', 'arm64'):
             parser.error('neon requires AArch64')
-    if args.future_tiles:
-        features['default'].append('planner-audit-extended')
     for name, feature in experiments.items():
         features[name] = [*features['default'], 'planner-audit-' + feature]
     if args.prime_tail:

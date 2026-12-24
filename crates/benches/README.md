@@ -27,7 +27,7 @@ and B from the catalogue with 201 ≤ A × B ≤ 16,384. The first pass writes B
 transforms of length A into the output. The second pass reads complete
 columns before overwriting them in natural bin order. Cooley–Tukey uses a
 static root table. Good–Thomas permutes indices for coprime dimensions.
-Public dispatch is unchanged.
+Public dispatch uses the staged engine at these lengths.
 
 | CSV method | Execution |
 |---|---|
@@ -91,8 +91,8 @@ replay against their original reference.
 ### Power-of-two decomposition study
 
 Run the seven powers from 256 through 16384 on native ARM64 or x86-64.
-Use `--sizes 4096,8192` to time a subset. These audit builds leave the
-public size range at 1–200.
+Use `--sizes 4096,8192` to time a subset. These audit builds
+replace the staged engine at these lengths only.
 
 ```sh
 python3 -B crates/benches/quick.py --powers --accuracy --trials 12 \
@@ -180,27 +180,6 @@ host. These are benchmark features. Normal builds keep existing plans.
   through the product and first inverse pass. It reuses the input work
   array. The reversed variant swaps the two factors. At 256 both factors
   are 16. Compare both with production, which can already use Rader.
-  Use `--future-tiles` to test all primes
-  from 201 through 240 with 448 and 480 as additional padding choices.
-  The headroom report keeps the entire larger range out of training.
-  Pass the same backend to both commands when reproducing this locally.
-
-### Scaling check
-
-The opt-in `planner-audit-extended` build exercises lengths 201–256.
-The default API and scorecard still cover 1–200. Run these lengths
-separately with
-
-```sh
-for sizes in 201-220 221-240 241-256; do
-  python3 -B crates/benches/quick.py --extended --sizes "$sizes" --accuracy \
-    --trials 4 --output "target/scale-$sizes.json"
-done
-```
-
-This range tests existing dispatch beyond the original tuning sample.
-Keep its scores separate because the larger build changes static table
-bounds. Extending further requires revisiting the stage and prime limits.
 
 ## FFT plan lab
 

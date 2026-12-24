@@ -4,10 +4,18 @@
 
 # Monarch Butterfly
 
-This prototype computes forward and inverse FFTs for 1 through 200 complex
-samples. The size is a const generic, and twiddle factors are computed at
+This prototype computes forward and inverse FFTs of fixed lengths. The size is a const generic, and twiddle factors are computed at
 compile time on stable Rust. The planner selects a fixed-size kernel or
 composes smaller butterflies.
+
+| Length | Supported |
+|---|---|
+| 1 to 200 | Every length |
+| Above 200 | `f32` and `f64` on AArch64 and x86-64, if every prime factor is at most 199 and none is 83, 107, 149, 167, 173 or 179 |
+
+Any other length is a compile error. Lengths above 200 cover 71% of those up
+to 1,000, including every power of two. They take longer to compile, about
+9 seconds for forward and inverse transforms of length 1,000 in both precisions.
 
 On SIMD targets, the planner searches for [compatible factor pairs](crates/benches/README.md#public-interleaved-plans)
 in a shared set of butterflies. It estimates the work for both passes,
@@ -54,6 +62,9 @@ small odd transforms and the split-complex fallback.
   in separate arrays. Its submodules implement [Cooley–Tukey](src/kernels/cooley_tukey.rs),
   [prime butterflies](src/kernels/prime.rs), [Rader](src/kernels/rader.rs)
   and the specialized kernels. Rader also has an interleaved entry point.
+- [The staged engine](src/interleaved/native/tiled/staged.rs) runs every
+  length above 200, with one pass per [radix](src/interleaved/native/tiled/radix.rs).
+  It computes the factors, strides and twiddles from the length.
 - [Factorization](src/factors.rs) supplies the planner and the kernels with
   the same ascending prime factors. [SIMD selection](src/simd.rs) chooses
   the backend and defines the vector load and store contracts.
@@ -73,10 +84,10 @@ Each selected length runs forward and inverse transforms in both `f32` and
 `f64`. The benchmark prints nanoseconds per transform and Monarch time
 divided by RustFFT time. **A ratio below 1 favors Monarch.**
 
-`FFT_SIZES` takes up to 20 comma-separated lengths from 1 to 200. Cargo
+`FFT_SIZES` takes up to 20 comma-separated supported lengths. Cargo
 recompiles the selected lengths when that list changes. The default tests
 cover representative lengths. Run `./scripts/all-sizes.sh test` to check
-all 200 lengths in small groups as CI does, or `./scripts/all-sizes.sh bench`
+lengths 1 to 200 in small groups as CI does, or `./scripts/all-sizes.sh bench`
 to benchmark them. See the [benchmark notes](crates/benches/README.md) for the
 focused benchmarks, full sweeps and comparisons with an earlier commit.
 

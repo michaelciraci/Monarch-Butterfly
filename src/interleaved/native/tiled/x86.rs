@@ -59,10 +59,8 @@ impl Tile<f64, 2> for crate::simd::sse2::F64 {
 
 #[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
 impl Tile<f32, 8> for crate::simd::F32 {
-    #[cfg(feature = "planner-audit-composite")]
     const ORDER: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
 
-    #[cfg(feature = "planner-audit-composite")]
     #[inline(always)]
     fn split_lanes(x: &[Complex<f32>; 8]) -> (__m256, __m256) {
         // SAFETY: AVX is enabled. The two loads cover eight repr(C) pairs.
@@ -76,7 +74,6 @@ impl Tile<f32, 8> for crate::simd::F32 {
         }
     }
 
-    #[cfg(feature = "planner-audit-composite")]
     #[inline(always)]
     fn join_lanes(re: __m256, im: __m256, out: &mut [Complex<f32>; 8]) {
         // SAFETY: AVX is enabled. The two stores fill eight output pairs.
@@ -87,7 +84,6 @@ impl Tile<f32, 8> for crate::simd::F32 {
         }
     }
 
-    #[cfg(feature = "planner-audit-composite")]
     #[inline(always)]
     fn transpose_from(rows: [&__m256; 8]) -> [__m256; 8] {
         // Pair 128-bit halves while loading, which needs no shuffle port.
@@ -169,10 +165,8 @@ impl Tile<f32, 8> for crate::simd::F32 {
 
 #[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
 impl Tile<f64, 4> for crate::simd::F64 {
-    #[cfg(feature = "planner-audit-composite")]
     const ORDER: [usize; 4] = [0, 2, 1, 3];
 
-    #[cfg(feature = "planner-audit-composite")]
     #[inline(always)]
     fn split_lanes(x: &[Complex<f64>; 4]) -> (__m256d, __m256d) {
         // SAFETY: AVX is enabled. The two loads cover four repr(C) pairs.
@@ -183,7 +177,6 @@ impl Tile<f64, 4> for crate::simd::F64 {
         }
     }
 
-    #[cfg(feature = "planner-audit-composite")]
     #[inline(always)]
     fn join_lanes(re: __m256d, im: __m256d, out: &mut [Complex<f64>; 4]) {
         // SAFETY: AVX is enabled. The two stores fill four output pairs.
@@ -194,7 +187,6 @@ impl Tile<f64, 4> for crate::simd::F64 {
         }
     }
 
-    #[cfg(feature = "planner-audit-composite")]
     #[inline(always)]
     fn transpose_from(rows: [&__m256d; 4]) -> [__m256d; 4] {
         // Pair 128-bit halves while loading, which needs no shuffle port.

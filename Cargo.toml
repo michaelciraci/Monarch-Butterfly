@@ -33,10 +33,10 @@ planner-audit-reversed = ["planner-audit-tiled"]
 
 # Paired planner comparisons. Production uses the measured defaults.
 plan-lab = []
-# Out-of-range validation only. The published default remains 1..=200.
-planner-audit-extended = []
-# Powers of two from 256 through 16384 as balanced radix-8 passes.
+# Powers of two from 256 through 16384 as balanced radix-8 passes, in place of
+# the staged engine.
 planner-audit-power-eight = []
+# Exposes the staged engine at every length, and the power controls.
 planner-audit-composite = ["planner-audit-power-eight"]
 planner-audit-power-thin = ["planner-audit-power-eight"]
 planner-audit-power-nozero = ["planner-audit-power-eight"]

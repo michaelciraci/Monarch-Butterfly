@@ -71,12 +71,43 @@ pub(crate) const fn narrow_prime_tail(n: usize, lanes: usize) -> bool {
     cfg!(target_arch = "x86_64") && lanes == 8 && matches!(n, 37 | 41 | 74 | 82 | 123)
 }
 
-// Both directions improved by >5% in every trial on EPYC AVX and Xeon
-// AVX+FMA. Match the outer length, including the measured 2p and 3p cases.
+// f32 only. Match the outer length, including the measured 2p and 3p cases.
+// On SSE2 the scalar tail calls fmaf, so overlapping always wins. The AVX
+// lengths improved by >5% in every trial on EPYC AVX and Xeon AVX+FMA. The
+// NEON lengths won on Neoverse N2 and Apple.
 pub(crate) const fn overlap_prime_tail(n: usize, lanes: usize) -> bool {
+    if cfg!(target_arch = "aarch64") {
+        return lanes == 4 && matches!(n, 149 | 167 | 173);
+    }
     cfg!(target_arch = "x86_64")
-        && lanes == 8
-        && matches!(n, 43 | 107 | 122 | 146 | 149 | 167 | 173 | 178 | 183)
+        && (lanes == 4
+            || lanes == 8 && matches!(n, 43 | 107 | 122 | 146 | 149 | 167 | 173 | 178 | 183))
+}
+
+// Group a prime's coefficients by frequency once both tables outgrow a 32 KiB
+// L1 cache, from 92 points in f64. In f32, grouping would rule out overlapping
+// tails, which matter more.
+pub(crate) const fn block_prime_table(n: usize, scalar_bytes: usize) -> bool {
+    let half = n / 2;
+    scalar_bytes == 8 && 2 * half * half * scalar_bytes > 32 * 1024
+}
+
+// With hardware FMA, two independent multiply-adds beat a scale and two adds.
+// NEON varied by CPU and keeps the latter.
+pub(crate) const FUSED_RADIX3: bool = {
+    #[cfg(target_arch = "x86_64")]
+    let fused = crate::simd::USE_FMA;
+    #[cfg(not(target_arch = "x86_64"))]
+    let fused = false;
+    fused || cfg!(feature = "planner-audit-radix3")
+};
+
+/// Inner length of the zero-padded Rader transform for SSE2 f32. These primes
+/// have no fast transform of length N - 1.
+#[cfg(target_arch = "x86_64")]
+pub(crate) const PADDED_RADER: usize = 360;
+pub(crate) const fn padded_rader(n: usize) -> bool {
+    cfg!(target_arch = "x86_64") && matches!(n, 167 | 173 | 179)
 }
 
 #[inline(always)]
@@ -85,9 +116,11 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     output: &mut [Complex<T>],
 ) {
     const {
+        assert!(N >= 1, "FFT length must be at least 1");
         assert!(
-            (N >= 1 && N <= MAX_LEN) || audit_power(N),
-            "FFT size outside supported range"
+            N <= MAX_LEN || audit_power(N) || T::STAGED,
+            "unsupported FFT length: above 200, only f32 and f64 on AArch64 and x86-64, \
+             with prime factors up to 199 other than 83, 107, 149, 167, 173 and 179"
         );
     }
     let input: &[_; N] = input.try_into().expect("input length must match FFT size");
@@ -96,27 +129,35 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         .expect("output length must match FFT size");
 
     // Select before instantiation. The small-plan factor and prime tables
-    // deliberately retain their original bounds.
-    #[cfg(all(
-        feature = "planner-audit-power-eight",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    {
-        type Run<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
-        let run = const {
-            if audit_power(N) {
-                large_power::<N, INVERSE, T> as Run<T, N>
-            } else {
-                small::<N, INVERSE, T> as Run<T, N>
-            }
+    // end at MAX_LEN.
+    type Run<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
+    let run = const {
+        let plan = if N <= MAX_LEN {
+            small::<N, INVERSE, T> as Run<T, N>
+        } else {
+            large::<N, INVERSE, T> as Run<T, N>
         };
-        run(input, output)
-    }
-    #[cfg(not(all(
-        feature = "planner-audit-power-eight",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    )))]
-    small::<N, INVERSE, T>(input, output)
+        #[cfg(all(
+            feature = "planner-audit-power-eight",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        let plan = if audit_power(N) {
+            large_power::<N, INVERSE, T> as Run<T, N>
+        } else {
+            plan
+        };
+        plan
+    };
+    run(input, output)
+}
+
+#[inline(always)]
+fn large<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    let done = T::try_staged::<INVERSE>(input, output);
+    debug_assert!(done, "transform checks for a staged plan");
 }
 
 #[cfg(all(
@@ -159,6 +200,13 @@ fn small<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         }
     } {
         return run(input, output);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if const { padded_rader(N) && T::Simd::LANES == 4 && size_of::<T>() == 4 }
+        && T::try_padded_rader::<INVERSE>(input, output)
+    {
+        return;
     }
 
     // Keep interleaved passes inlined through the caller's final stores.
@@ -216,7 +264,7 @@ const fn rader_inner(m: usize) -> Option<RaderInner> {
     None
 }
 
-// Reserve one slot for each prime in 17..=256 so extending the
+// Reserve more slots than there are primes in 17..=MAX_LEN so extending the
 // butterfly catalog does not require adding a dispatch case.
 pub(crate) struct RaderPlans {
     pub(crate) slot: [usize; MAX_LEN + 1],
@@ -370,8 +418,8 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         }
         match (T::Simd::LANES, core::mem::size_of::<T>()) {
             (2, 8) => sse2_rader_columns(N, 2),
-            (8, 4) => matches!(N, 88 | 112 | 192),
-            (4, 8) => matches!(N, 162 | 192),
+            (8, 4) => matches!(N, 88 | 96 | 112 | 180 | 192),
+            (4, 8) => matches!(N, 96 | 138 | 162 | 180 | 192),
             _ => false,
         }
     }
@@ -511,9 +559,21 @@ fn precomputed_rader_scope() {
 }
 
 #[test]
+fn prime_table_scope() {
+    for n in 1..=MAX_LEN {
+        assert!(!block_prime_table(n, 4));
+        assert_eq!(block_prime_table(n, 8), n >= 92);
+    }
+}
+
+#[test]
 fn prime_tail_scope() {
     for n in 1..=MAX_LEN {
-        assert!(!overlap_prime_tail(n, 4));
+        assert_eq!(
+            overlap_prime_tail(n, 4),
+            cfg!(target_arch = "x86_64")
+                || cfg!(target_arch = "aarch64") && matches!(n, 149 | 167 | 173)
+        );
         assert!(!overlap_prime_tail(n, 2));
     }
     for n in [37, 41, 74, 82, 123] {

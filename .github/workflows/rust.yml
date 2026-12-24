@@ -59,15 +59,16 @@ jobs:
         run: cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite
       - name: Check the staged engine
         run: |
-          cargo test --release --lib --features planner-audit-composite
+          cargo test --release --lib
           FFT_SIZES=98,243,343,611,1155,2310,5555,45000 cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin staged --features monarch-butterfly/planner-audit-composite
+      - name: Check public lengths above 200
+        run: FFT_SIZES=201,202,210,222,240,256,343,398,611,1000,1155,2048,5555,16384 cargo test --release --test accuracy
       - name: Check open experiments
         run: |
           for feature in radix3 blocked prime-tail outline linear-rader-384 padded-fused reversed; do
             FFT_SIZES=17,27,54,96,97,107,149,167,173,179,191 \
               cargo test --release --features "planner-audit-$feature" --lib --test accuracy
           done
-          FFT_SIZES=201,211,240,256 cargo test --release --features planner-audit-extended --test accuracy
 
   arm:
     runs-on: ubuntu-24.04-arm
@@ -92,7 +93,7 @@ jobs:
       run: |
         cargo +nightly miri test --test miri_safety
         RUSTFLAGS="-C target-cpu=x86-64-v3" cargo +nightly miri test \
-          --features planner-audit-composite --lib staged
+          --lib staged
         cargo +nightly miri test --features planner-audit-power-eight --test miri_safety power_matrix
         RUSTFLAGS="-C target-cpu=x86-64-v3" cargo +nightly miri test \
           --features planner-audit-power-nozero --test miri_safety power_matrix

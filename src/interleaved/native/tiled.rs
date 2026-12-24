@@ -11,9 +11,7 @@ use core::mem::MaybeUninit;
 mod neon;
 #[cfg(feature = "planner-audit-power-eight")]
 pub(crate) mod power;
-#[cfg(feature = "planner-audit-composite")]
 mod radix;
-#[cfg(feature = "planner-audit-composite")]
 pub(crate) mod staged;
 #[cfg(target_arch = "x86_64")]
 mod x86;
@@ -25,7 +23,6 @@ pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
 
     /// The sample held by each lane after `split_lanes`. AVX shuffles within
     /// 128-bit halves, so restoring the natural order takes extra shuffles.
-    #[cfg(feature = "planner-audit-composite")]
     const ORDER: [usize; W] = {
         let mut order = [0; W];
         let mut i = 0;
@@ -36,19 +33,16 @@ pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
         order
     };
     /// Like `split`, with lanes in `ORDER`.
-    #[cfg(feature = "planner-audit-composite")]
     #[inline(always)]
     fn split_lanes(x: &[Complex<T>; W]) -> (Self::Vector, Self::Vector) {
         Self::split(x)
     }
     /// Like `join`, for lanes in `ORDER`.
-    #[cfg(feature = "planner-audit-composite")]
     #[inline(always)]
     fn join_lanes(re: Self::Vector, im: Self::Vector, out: &mut [Complex<T>; W]) {
         Self::join(re, im, out);
     }
     /// Like `transpose`, for rows that are already in memory.
-    #[cfg(feature = "planner-audit-composite")]
     #[inline(always)]
     fn transpose_from(rows: [&Self::Vector; W]) -> [Self::Vector; W] {
         Self::transpose(rows.map(|v| *v))
@@ -500,7 +494,6 @@ mod tests {
                 B::join(re[c], im[c], &mut out);
                 assert_eq!(out, from_fn(|r| value(r, c)));
             }
-            #[cfg(feature = "planner-audit-composite")]
             {
                 // Transposing native-order rows restores the natural order.
                 let rows: [_; W] = from_fn(|r| B::split_lanes(&from_fn(|c| value(r, c))));

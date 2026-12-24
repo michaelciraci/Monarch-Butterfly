@@ -1,6 +1,12 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 //! Fixed-size FFTs. The planner selects a kernel at compile time.
+//!
+//! Lengths from 1 to 200 are always supported. Above 200, `f32` and `f64`
+//! transforms on AArch64 and x86-64 support every length whose prime factors
+//! are at most 199 and not 83, 107, 149, 167, 173 or 179. Any other length is
+//! a compile error.
+//!
 //! Interleaved kernels operate directly on complex samples. Split kernels
 //! work with separate real and imaginary arrays.
 
@@ -27,18 +33,24 @@ use planner::{transform, RADER_PLANS};
 #[doc(hidden)]
 pub use simd::{ScalarBackend, SimdBackend};
 
-const MAX_LEN: usize = if cfg!(feature = "planner-audit-extended") {
-    256
-} else {
-    200
-};
+// The planner tunes each length up to here. Longer ones use the staged engine.
+const MAX_LEN: usize = 200;
 const MAX_ODD_HALF: usize = MAX_LEN / 2;
 const MAX_FACTORS: usize = 8;
 const MAX_SIMD_LANES: usize = 16;
 
 /// Writes the forward FFT of `input` into `output`, leaving `input` unchanged.
 ///
-/// `N` must be between 1 and 200 inclusive. Every output sample is overwritten.
+/// Every output sample is overwritten. An unsupported `N` does not compile.
+/// The [crate documentation](crate) lists the supported lengths.
+///
+/// ```compile_fail
+/// # use num_complex::Complex;
+/// // 211 is a prime above 199.
+/// let input = [Complex::new(0.0_f32, 0.0); 211];
+/// let mut output = input;
+/// monarch_butterfly::fft::<211, _>(&input, &mut output);
+/// ```
 ///
 /// # Panics
 /// Panics if either slice has a length other than `N`.
@@ -49,8 +61,8 @@ pub fn fft<const N: usize, T: FftRoots<N>>(input: &[Complex<T>], output: &mut [C
 
 /// Writes the unnormalized inverse FFT of `input` into `output`.
 ///
-/// `N` must be between 1 and 200 inclusive. A forward transform followed by
-/// this inverse scales each input sample by `N`.
+/// A forward transform followed by this inverse scales each input sample by
+/// `N`. The [crate documentation](crate) lists the supported lengths.
 ///
 /// # Panics
 /// Panics if either slice has a length other than `N`.
@@ -146,6 +158,18 @@ impl FftScalar for f64 {
 #[doc(hidden)]
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
+
+    /// Whether `try_staged` supports this length. Only set above `MAX_LEN`.
+    const STAGED: bool = false;
+
+    /// One pass per radix, for lengths beyond the tuned planner.
+    fn try_staged<const INVERSE: bool>(
+        _input: &[Complex<Self>; N],
+        _output: &mut [Complex<Self>; N],
+    ) -> bool {
+        false
+    }
+
     #[cfg(all(
         feature = "planner-audit-power-eight",
         any(target_arch = "aarch64", target_arch = "x86_64")
@@ -169,6 +193,15 @@ pub trait FftRoots<const N: usize>: FftScalar {
     #[cfg(feature = "planner-audit-padded")]
     #[doc(hidden)]
     fn try_padded<const INVERSE: bool>(
+        _input: &[Complex<Self>; N],
+        _output: &mut [Complex<Self>; N],
+    ) -> bool {
+        false
+    }
+
+    /// Rader with a zero-padded convolution. Only f32 on SSE2 uses it.
+    #[cfg(target_arch = "x86_64")]
+    fn try_padded_rader<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
     ) -> bool {
@@ -222,8 +255,28 @@ macro_rules! rader_kernel {
 }
 
 macro_rules! impl_fft_roots {
-    ($scalar:ty, $narrow:ident) => {
+    ($scalar:ty, $narrow:ident $(, $padded:item)?) => {
         impl<const N: usize> FftRoots<N> for $scalar {
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+            const STAGED: bool = N > MAX_LEN
+                && interleaved::native::tiled::staged::plan(
+                    N,
+                    <Self::Simd as SimdBackend<Self>>::LANES,
+                    size_of::<Complex<Self>>(),
+                )
+                .is_some();
+
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+            #[inline(always)]
+            fn try_staged<const INVERSE: bool>(
+                input: &[Complex<Self>; N],
+                output: &mut [Complex<Self>; N],
+            ) -> bool {
+                use interleaved::native::tiled::staged::Staged;
+                <Self as Staged>::staged::<N, INVERSE>(input, output);
+                true
+            }
+
             #[cfg(all(
                 feature = "planner-audit-power-eight",
                 any(target_arch = "aarch64", target_arch = "x86_64")
@@ -284,6 +337,8 @@ macro_rules! impl_fft_roots {
                 true
             }
 
+            $($padded)?
+
             #[cfg(feature = "planner-audit-padded")]
             #[inline(always)]
             fn try_padded<const INVERSE: bool>(
@@ -308,9 +363,6 @@ macro_rules! impl_fft_roots {
                         }
                         Some(448) => {
                             Some(padded::apply::<Self, N, INVERSE, 448> as Kernel<Self, N>)
-                        }
-                        Some(480) => {
-                            Some(padded::apply::<Self, N, INVERSE, 480> as Kernel<Self, N>)
                         }
                         _ => None,
                     }
@@ -351,7 +403,30 @@ macro_rules! impl_fft_roots {
     };
 }
 
-impl_fft_roots!(f32, F32);
+impl_fft_roots!(
+    f32,
+    F32,
+    #[cfg(target_arch = "x86_64")]
+    fn try_padded_rader<const INVERSE: bool>(
+        input: &[Complex<f32>; N],
+        output: &mut [Complex<f32>; N],
+    ) -> bool {
+        // Select before instantiation, since other lengths have no kernel.
+        type Kernel<const P: usize> = fn(&[Complex<f32>; P], &mut [Complex<f32>; P]);
+        let run = const {
+            if planner::padded_rader(N) {
+                Some(Rader::<N, INVERSE>::padded_f32::<{ planner::PADDED_RADER }> as Kernel<N>)
+            } else {
+                None
+            }
+        };
+        let Some(run) = run else {
+            return false;
+        };
+        run(input, output);
+        true
+    }
+);
 impl_fft_roots!(f64, F64);
 
 #[inline(always)]

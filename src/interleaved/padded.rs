@@ -10,7 +10,7 @@ pub(crate) const fn length(n: usize) -> Option<usize> {
         if n < 97 || !crate::factors::is_prime(n) {
             return None;
         }
-        let lengths = [256, 320, 384, 448, 480];
+        let lengths = [256, 320, 384, 448];
         let mut i = 0;
         while i < lengths.len() {
             if lengths[i] >= 2 * n - 1 {
@@ -156,8 +156,6 @@ pub(crate) fn apply<
                 (384, true) => tiled::<T, M, 24, 16>,
                 (448, false) => tiled::<T, M, 16, 28>,
                 (448, true) => tiled::<T, M, 28, 16>,
-                (480, false) => tiled::<T, M, 20, 24>,
-                (480, true) => tiled::<T, M, 24, 20>,
                 _ => unreachable!(),
             };
             product
@@ -231,10 +229,7 @@ fn padding_scope() {
     for n in 1..=crate::MAX_LEN {
         if cfg!(feature = "planner-audit-natural") && !cfg!(feature = "planner-audit-linear-rader")
         {
-            assert_eq!(
-                length(n).is_some(),
-                (97..=240).contains(&n) && crate::factors::is_prime(n)
-            );
+            assert_eq!(length(n).is_some(), n >= 97 && crate::factors::is_prime(n));
             if let Some(m) = length(n) {
                 assert!(m >= 2 * n && m - 64 < 2 * n && interleaved::supports(m));
             }

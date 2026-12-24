@@ -97,33 +97,11 @@ note: stack-frame-layout (analysis):
                     self.assertRaises(SystemExit):
                 quick.main()
 
-    def test_extended_sizes_are_opt_in(self):
+    def test_sizes_stay_in_the_tuned_range(self):
         with self.assertRaises(ValueError):
             quick.sizes_from_spec('201')
         with self.assertRaises(ValueError):
             quick.sizes_from_spec('257', limit=256)
-        with TemporaryDirectory() as tmp:
-            out = Path(tmp) / 'quick.json'
-            args = ['quick.py', '--extended', '--sizes', '241-256', '--output', str(out)]
-            with patch('sys.argv', args), patch.object(quick, 'build') as build, \
-                    patch.object(quick, 'measure', return_value=[]), patch.object(quick, 'report'), \
-                    redirect_stdout(io.StringIO()):
-                quick.main()
-            self.assertEqual(build.call_args.args[-2:], (list(range(241, 257)), ['planner-audit-extended']))
-
-    def test_extrapolation_keeps_the_same_backend(self):
-        with TemporaryDirectory() as tmp:
-            out = Path(tmp) / 'quick.json'
-            args = ['quick.py', '--future-tiles', 'avx', '--output', str(out)]
-            with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
-                    patch.object(quick, 'build'), patch.object(quick, 'measure', return_value=[]), \
-                    patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
-                quick.main()
-            variants = json.loads(out.read_text())['variants']
-            self.assertEqual(set(variants), {'default', 'natural', 'tiled', 'reversed'})
-            for v in variants.values():
-                self.assertEqual(v['sizes'], [211, 223, 227, 229, 233, 239])
-                self.assertEqual(v['features'][:2], ['simd-audit-avx', 'planner-audit-extended'])
 
     def test_bluestein_variants_share_backend_and_sizes(self):
         for backend in ('avx', 'fma', 'sse2', 'neon'):

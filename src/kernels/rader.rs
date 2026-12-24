@@ -57,7 +57,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         let padded = interleaved::padded::length(N).is_some();
         #[cfg(not(feature = "planner-audit-linear-rader"))]
         let padded = false;
-        Self::ACTIVE || padded
+        Self::ACTIVE || padded || crate::planner::padded_rader(N)
     };
 
     const GENERATOR: usize = {
@@ -134,7 +134,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         spectrum
     }
 
-    #[cfg(feature = "planner-audit-linear-rader")]
+    #[cfg(any(target_arch = "x86_64", feature = "planner-audit-linear-rader"))]
     pub(crate) const fn padded_kernel<const M: usize>() -> [Complex<f64>; M] {
         Self::normalize(Self::kernel_fft::<M>(M, &Roots::<M>::VALUES), M)
     }
@@ -155,9 +155,28 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         spectrum
     }
 
+    // Round only after normalizing in f64.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn padded_f32<const M: usize>(
+        input: &[Complex<f32>; N],
+        output: &mut [Complex<f32>; N],
+    ) {
+        let kernel = const {
+            let table = Self::padded_kernel::<M>();
+            let mut out = [Complex::new(0.0f32, 0.0); M];
+            let mut i = 0;
+            while i < M {
+                out[i] = Complex::new(table[i].re as f32, table[i].im as f32);
+                i += 1;
+            }
+            &{ out }
+        };
+        Self::padded(input, output, kernel);
+    }
+
     // Zero-pad both operands to obtain a linear convolution, then fold
     // its last N-2 samples back into the first period of length N-1.
-    #[cfg(feature = "planner-audit-linear-rader")]
+    #[cfg(any(target_arch = "x86_64", feature = "planner-audit-linear-rader"))]
     pub(crate) fn padded<T: FftRoots<M>, const M: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],

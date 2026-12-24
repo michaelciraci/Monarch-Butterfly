@@ -68,14 +68,16 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             0
         };
 
+    const BLOCKED: bool = DEPTH == MAX_FACTORS
+        && N >= MIN_BATCHED_PRIME_RADIX
+        && (cfg!(feature = "planner-audit-blocked")
+            || crate::planner::block_prime_table(N, core::mem::size_of::<T>()));
+
     // Store one two-vector frequency block for all input pairs contiguously.
     // The final partial block retains pair-major order with a shorter stride.
     const fn offset(pair: usize, k: usize) -> usize {
         let half = Self::RADIX / 2;
-        if cfg!(feature = "planner-audit-blocked")
-            && DEPTH == MAX_FACTORS
-            && N >= MIN_BATCHED_PRIME_RADIX
-        {
+        if Self::BLOCKED {
             let block = 2 * T::Simd::LANES;
             let start = k / block * block;
             let remaining = half - start;

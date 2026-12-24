@@ -264,7 +264,7 @@ fn three<V: MixedValue, const INVERSE: bool>(a: V, b: V, c: V) -> [V; 3] {
     let sum = b.add(c);
     let even = sum.mul_add(-V::Scalar::HALF, a);
     let diff = b.sub(c).turn::<INVERSE>();
-    if cfg!(feature = "planner-audit-radix3") {
+    if crate::planner::FUSED_RADIX3 {
         // Two independent multiply-adds replace one scale and two dependent adds.
         let scale = V::Scalar::SQRT3_OVER_2;
         return [
