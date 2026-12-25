@@ -19,11 +19,7 @@ mod x86;
 /// `bytes` is the size of a sample. On AVX this was faster for f32, where a
 /// split pair of vectors needs eight columns. f64 lost to the extra shuffles.
 const fn interleaved(bytes: usize) -> bool {
-    cfg!(all(
-        target_arch = "x86_64",
-        target_feature = "avx",
-        not(feature = "simd-audit-sse2")
-    )) && bytes == 8
+    cfg!(all(target_arch = "x86_64", target_feature = "avx")) && bytes == 8
 }
 
 /// The value type that `interleaved` selects.
@@ -34,11 +30,7 @@ struct Select<const INTERLEAVED: bool>;
 impl<T: FftScalar> Layout<T> for Select<false> {
     type Value = Pack<T, T::Simd>;
 }
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx",
-    not(feature = "simd-audit-sse2")
-))]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
 impl<T: FftScalar> Layout<T> for Select<true> {
     type Value = x86::Interleaved<T>;
 }
@@ -167,11 +159,8 @@ const fn work(n: usize) -> usize {
 // Rank factors with complete tiles first. Allowing padding in this
 // search could replace a good pair with a short first pass.
 const fn unpadded_width(h: usize, c: usize, lanes: usize) -> Option<usize> {
-    let narrow = cfg!(all(
-        target_arch = "x86_64",
-        target_feature = "avx",
-        not(feature = "simd-audit-sse2")
-    )) && (h < lanes || c < lanes);
+    let narrow =
+        cfg!(all(target_arch = "x86_64", target_feature = "avx")) && (h < lanes || c < lanes);
     let w = if narrow { lanes / 2 } else { lanes };
     if h < w || c < w || !prefer_split(h, c, w, narrow) {
         return None;
@@ -502,11 +491,7 @@ mod tests {
                 }
             }
         }
-        #[cfg(all(
-            target_arch = "x86_64",
-            target_feature = "avx",
-            not(feature = "simd-audit-sse2")
-        ))]
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
         check::<f32, crate::simd::sse2::F32, 4>();
         check::<f32, <f32 as FftScalar>::Simd, { <f32 as FftScalar>::Simd::LANES }>();
         check::<f64, <f64 as FftScalar>::Simd, { <f64 as FftScalar>::Simd::LANES }>();

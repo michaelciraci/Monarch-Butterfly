@@ -11,11 +11,7 @@ pub trait SimdBackend<T: FftScalar> {
     type Vector: Copy;
     const LANES: usize;
 
-    #[cfg(all(
-        target_arch = "x86_64",
-        target_feature = "avx",
-        not(feature = "simd-audit-sse2")
-    ))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
     /// A narrower backend for a partial vector. The default leaves the
     /// remainder to the scalar loop. The marker carries only a type.
     #[inline(always)]
@@ -72,9 +68,33 @@ pub(crate) fn mul_add<T: FftScalar>(a: T, b: T, c: T) -> T {
     )) {
         a * b + c
     } else {
-        a.mul_add(b, c)
+        a.fused_mul_add(b, c)
     }
 }
+
+/// `a * b + c` with one rounding. `Float::mul_add` calls a software routine
+/// unless num-traits has its `std` feature, and `core` has no stable one.
+/// Other targets keep that default.
+macro_rules! fused_mul_add {
+    ($x86:ident, $set:ident, $get:ident, $neon:ident, $dup:ident) => {
+        #[cfg(all(target_arch = "x86_64", target_feature = "fma"))]
+        #[inline(always)]
+        fn fused_mul_add(self, b: Self, c: Self) -> Self {
+            use core::arch::x86_64::*;
+            // SAFETY: the target has FMA.
+            unsafe { $get($x86($set(self), $set(b), $set(c))) }
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        #[inline(always)]
+        fn fused_mul_add(self, b: Self, c: Self) -> Self {
+            use core::arch::aarch64::*;
+            // SAFETY: AArch64 builds have NEON, as the vector backend requires.
+            unsafe { $neon::<0>(c, self, $dup(b)) }
+        }
+    };
+}
+pub(crate) use fused_mul_add;
 
 /// Copies `input[order[i]]` to `out[i]`.
 ///
@@ -192,24 +212,13 @@ pub(crate) use neon::{F32, F64};
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod sse2;
-#[cfg(all(
-    target_arch = "x86_64",
-    any(feature = "simd-audit-sse2", not(target_feature = "avx"))
-))]
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
 pub(crate) use sse2::{F32, F64};
 
 // Select wide vectors only when the compilation target guarantees AVX.
-#[cfg(all(
-    target_arch = "x86_64",
-    not(feature = "simd-audit-sse2"),
-    target_feature = "avx"
-))]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
 mod avx;
-#[cfg(all(
-    target_arch = "x86_64",
-    not(feature = "simd-audit-sse2"),
-    target_feature = "avx"
-))]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
 pub(crate) use avx::{F32, F64};
 
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -217,26 +226,14 @@ pub(crate) type F32 = ScalarBackend<f32>;
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub(crate) type F64 = ScalarBackend<f64>;
 
-// The AVX-only benchmark separates vector width from fused arithmetic.
-// SSE2 overrides both features when all audit switches are enabled.
 // Always false outside x86.
-pub(crate) const USE_FMA: bool = cfg!(all(
-    target_feature = "avx",
-    target_feature = "fma",
-    not(feature = "simd-audit-sse2"),
-    any(not(feature = "simd-audit-avx"), feature = "simd-audit-fma")
-));
+pub(crate) const USE_FMA: bool = cfg!(all(target_feature = "avx", target_feature = "fma"));
 
-#[cfg(all(
-    test,
-    target_arch = "x86_64",
-    not(feature = "simd-audit-sse2"),
-    target_feature = "avx"
-))]
+#[cfg(all(test, target_arch = "x86_64", target_feature = "avx"))]
 mod avx_audit_tests {
     use super::SimdBackend;
     #[test]
-    fn multiply_add_respects_target_and_override() {
+    fn multiply_add_respects_target() {
         let a32 = 1.0_f32 + f32::EPSILON;
         let b32 = 1.0_f32 - f32::EPSILON;
         let a64 = 1.0_f64 + f64::EPSILON;
@@ -260,9 +257,7 @@ mod avx_audit_tests {
         }
         assert_ne!(a32.mul_add(b32, -1.0), 0.0);
         assert_ne!(a64.mul_add(b64, -1.0), 0.0);
-        if cfg!(target_feature = "fma")
-            && (!cfg!(feature = "simd-audit-avx") || cfg!(feature = "simd-audit-fma"))
-        {
+        if cfg!(target_feature = "fma") {
             assert_eq!(out32, [a32.mul_add(b32, -1.0); 8]);
             assert_eq!(out64, [a64.mul_add(b64, -1.0); 4]);
         } else {
@@ -289,11 +284,7 @@ mod avx_audit_tests {
     }
 }
 
-#[cfg(all(
-    test,
-    target_arch = "x86_64",
-    any(feature = "simd-audit-sse2", not(target_feature = "avx"))
-))]
+#[cfg(all(test, target_arch = "x86_64", not(target_feature = "avx")))]
 mod avx_audit_fallback_tests {
     use super::SimdBackend;
 

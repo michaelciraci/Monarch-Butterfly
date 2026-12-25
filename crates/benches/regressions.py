@@ -12,11 +12,27 @@ from statistics import geometric_mean, median
 from scorecard import CASES, PRIMARY, check_revision_build, reusable_trials, runner
 
 
-IMPLEMENTATIONS = {'candidate': 'simd-audit-sse2', 'avx_backend': 'simd-audit-avx', 'avx_fma': 'simd-audit-fma'}
+# Flags added after RUSTFLAGS to select each x86 backend. AVX+FMA keeps the
+# caller's target, normally native.
+IMPLEMENTATIONS = {'candidate': '-C target-cpu=x86-64',
+                   'avx_backend': '-C target-cpu=x86-64 -C target-feature=+avx',
+                   'avx_fma': ''}
 
 
 def command(args, **kwargs):
     return subprocess.check_output(args, text=True, **kwargs).strip()
+
+
+def backend_flags(backend, flags, target=None):
+    """Return the full compiler flags after checking that they select this backend."""
+    flags = f'{flags} {IMPLEMENTATIONS[backend]}'.strip()
+    args = ['--target', target] if target else []
+    cfg = command(['rustc', *args, *flags.split(), '--print', 'cfg']).splitlines()
+    actual = tuple(f'target_feature="{name}"' in cfg for name in ('avx', 'fma'))
+    expected = {'candidate': (False, False), 'avx_backend': (True, False), 'avx_fma': (True, True)}[backend]
+    if 'target_arch="x86_64"' not in cfg or actual != expected:
+        raise ValueError(f'compiler flags {flags!r} do not select {backend}')
+    return flags
 
 
 def sizes_from_spec(spec, *, limit=200):
@@ -77,14 +93,11 @@ def paired_cases(document, revision, baseline):
     backends = {name: label for name, label in PRIMARY[host].items() if name in meta['variants']}
     if not backends:
         raise ValueError('no production backends measured')
-    features = IMPLEMENTATIONS.copy()
-    # Older x86 artifacts predate automatic AVX and have no SSE2 override.
-    if host != 'x86' or not meta.get('automatic_x86'):
-        features['candidate'] = None
-    variants = {name: {'feature': features[name], 'sizes': meta['sizes']} for name in backends}
+    variants = {name: {'flags': IMPLEMENTATIONS[name] if host == 'x86' else '', 'sizes': meta['sizes']}
+                for name in backends}
     for name, expected in variants.items():
         if meta['variants'].get(name) != expected:
-            raise ValueError(f'unexpected feature or lengths for {name}')
+            raise ValueError(f'unexpected flags or lengths for {name}')
     current = reusable_trials(document['reusable'], meta['variants'], trials)
     previous = reusable_trials(document['previous_reusable'], variants, trials)
     for name, label in backends.items():

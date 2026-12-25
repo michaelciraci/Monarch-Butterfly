@@ -423,11 +423,7 @@ macro_rules! implement {
 // Split values fill two registers each, so radix 16 goes through memory.
 implement!(f32, Pack<f32, <f32 as FftScalar>::Simd>, false);
 implement!(f64, Pack<f64, <f64 as FftScalar>::Simd>, false);
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx",
-    not(feature = "simd-audit-sse2")
-))]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
 mod interleaved {
     use super::super::x86::Interleaved;
     use super::*;

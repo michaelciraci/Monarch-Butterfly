@@ -100,11 +100,7 @@ macro_rules! radix4_stage {
                     Self::stage4::<T, T::Simd, $len>(&mut $output, base, q);
                     q += lanes;
                 }
-                #[cfg(all(
-                    target_arch = "x86_64",
-                    target_feature = "avx",
-                    not(feature = "simd-audit-sse2")
-                ))]
+                #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
                 if q < $len / 4 {
                     q = Self::stage4_tail::<T, _, $len>(&mut $output, base, q, T::Simd::narrow());
                 }
@@ -174,11 +170,7 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
 
     // Use full vectors first, then a narrower vector if one fits. For
     // example, a 16-point radix-4 stage has just four independent lanes.
-    #[cfg(all(
-        target_arch = "x86_64",
-        target_feature = "avx",
-        not(feature = "simd-audit-sse2")
-    ))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
     #[inline(always)]
     fn stage4_tail<T: FftRoots<N>, B: SimdBackend<T>, const LEN: usize>(
         output: &mut Split<T, N>,
@@ -378,12 +370,7 @@ impl<const N: usize, const INVERSE: bool> Radix2Butterfly<N, INVERSE> {
     }
 }
 
-#[cfg(all(
-    test,
-    target_arch = "x86_64",
-    not(feature = "simd-audit-sse2"),
-    target_feature = "avx"
-))]
+#[cfg(all(test, target_arch = "x86_64", target_feature = "avx"))]
 mod avx_audit_tests {
     use super::{Radix2Butterfly, SimdBackend, Split};
 

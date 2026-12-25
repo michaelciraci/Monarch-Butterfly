@@ -50,7 +50,7 @@ class ReusableScorecard(unittest.TestCase):
                 shard.mkdir()
                 doc = dict(metadata=meta, reusable=samples)
                 if cpu == 'x86_64':
-                    meta['variants']['candidate']['feature'] = 'simd-audit-sse2'
+                    meta['variants']['candidate']['flags'] = '-C target-cpu=x86-64'
                     doc['rustfft_sse'] = [dict(r, monarch_ns=7) for r in samples if r['implementation'] == 'candidate']
                 (shard / 'results.json').write_text(json.dumps(doc))
             scores = collect(Path(directory), 'test')
@@ -91,14 +91,14 @@ class ReusableScorecard(unittest.TestCase):
                         if r['implementation'] == 'candidate' and r['trial'] == trial + 1]
             primary, control, extra = [], [], []
             with patch('sweep.build'), patch('sweep.measure', measure):
-                run_group(root, {'candidate': (None, []), 'previous_candidate': (None, [])},
+                run_group(root, {'candidate': (None, ''), 'previous_candidate': (None, '')},
                           [8], 3, primary, control, extra)
             self.assertEqual([i for i, c in enumerate(calls) if c[-1] == 'sse'], [2, 3, 8])
             self.assertEqual(len(primary), len(control))
             self.assertTrue(all(r['rustfft_ns'] == 5 for r in primary + control))
             meta = dict(trials=3, platform='Linux', machine='x86_64', revision='test',
                         dirty_checkout=False, reusable_reference='process_immutable_with_scratch',
-                        variants={'candidate': dict(sizes=[8], feature='simd-audit-sse2')})
+                        variants={'candidate': dict(sizes=[8], flags='-C target-cpu=x86-64')})
             shard = root / 'x86'
             shard.mkdir()
             doc = dict(metadata=meta, reusable=primary, rustfft_sse=extra)

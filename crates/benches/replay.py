@@ -7,29 +7,23 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from regressions import IMPLEMENTATIONS, command, sizes_from_spec
+from regressions import IMPLEMENTATIONS, backend_flags, command, sizes_from_spec
 from sweep import focused_comparison, prepare, run_group
 
 
 def replay(current, baseline, backend, sizes, trials, output):
-    flags = os.environ.get('RUSTFLAGS', '')
-    cfg = command(['rustc', *flags.split(), '--print', 'cfg']).splitlines()
-    required = {'target_arch="x86_64"', 'target_feature="avx"'}
-    if backend == 'avx_fma':
-        required.add('target_feature="fma"')
-    if not required.issubset(cfg):
-        raise ValueError(f'compiler target does not support {backend}')
-    features = [IMPLEMENTATIONS[backend]]
-    meta = dict(variants={backend: dict(feature=features[0], sizes=sizes)}, trials=trials,
+    base = os.environ.get('RUSTFLAGS', '')
+    flags = backend_flags(backend, base)
+    meta = dict(variants={backend: dict(flags=IMPLEMENTATIONS[backend], sizes=sizes)}, trials=trials,
                 revision=command(['git', 'rev-parse', 'HEAD'], cwd=current),
                 baseline=command(['git', 'rev-parse', 'HEAD'], cwd=baseline),
-                rustc=command(['rustc', '-vV']), rustflags=flags, cfg=cfg)
+                rustc=command(['rustc', '-vV']), rustflags=base)
     rows, previous = [], []
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
-        builds = {backend: (prepare(current, work / 'current'), features),
-                  'previous_' + backend: (prepare(baseline, work / 'baseline'), features)}
+        builds = {backend: (prepare(current, work / 'current'), flags),
+                  'previous_' + backend: (prepare(baseline, work / 'baseline'), flags)}
         run_group(work, builds, sizes, trials, rows, previous)
         for binary in builds:
             shutil.copy2(work / binary, output / binary)

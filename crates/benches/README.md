@@ -72,152 +72,29 @@ benchmark on hosted CPUs. Run it on other machines directly.
 
 ## Measuring whole plans
 
-The primary sweep compares forced Monarch SSE2 with RustFFT SSE4.1.
-Both planners use 128-bit backends. Native compiler flags still apply,
-so the comparison does not simulate an SSE2-only CPU. Other backends
-use automatic RustFFT planning. Each x86 shard times both references
+On x86 the sweep builds each backend with its own compiler flags, added after
+`RUSTFLAGS`, and checks that they select it.
+
+| Backend | Added flags |
+|---|---|
+| SSE2 | `-C target-cpu=x86-64` |
+| AVX | `-C target-cpu=x86-64 -C target-feature=+avx` |
+| AVX+FMA | none, so `RUSTFLAGS` must enable AVX and FMA |
+
+The primary score compares Monarch SSE2 with RustFFT SSE4.1, both 128-bit.
+Other backends use automatic RustFFT planning. Each x86 shard times both references
 on the same SSE2 binary, keeping each Monarch timing paired with the
 RustFFT timing from that launch. The paired revision comparison continues
 to use the automatic runs for both revisions.
 
 Use `scorecard.py --auto` for historical comparisons and shards without
-SSE samples. Use `--sse` for the isolated SSE row. Forced SSE2 runs in
-Plan Lab use SSE4.1.
-
-## FFT plan lab
-
-Use [plan_lab.py](plan_lab.py) to compare alternative implementations on
-one machine. The normal library has no lab dispatch. The benchmark enables
-`plan-lab` and bakes `FFT_LAB_HEIGHT` into each binary. A missing or zero
-height keeps production dispatch, one forces a direct row, and larger
-heights force the first radix of a standalone two-pass transform. The
-compiler rejects unsupported pairs. Internal convolution transforms keep
-their usual plans.
-
-```sh
-python3 -B crates/benches/plan_lab.py list --sizes 9,11,24,88,110 --backend sse2
-python3 -B crates/benches/plan_lab.py run target/lab --sizes 9,11,24 --backend native --trials 6
-python3 -B crates/benches/plan_lab.py report target/lab --sizes 9,11,24 > target/lab.csv
-```
-
-Use `native` on ARM. On x86 use `sse2`, `avx` and `fma` in separate
-runs on the same machine. These select Monarch's backend with
-`target-cpu=native`. Forced SSE2 uses RustFFT SSE4.1. Other backends use automatic planning. Avoid concurrent
-measurements or builds on that machine. Each invocation creates new files.
-Keep the raw JSON outside disposable build directories for long-term use.
-
-- `list` enumerates builds. The catalogue includes production for every
-  length, direct rows where supported and 329 ordered factor pairs at 124
-  lengths. For example, `mixed-8` at 88 means 8×11 and `mixed-11` means
-  11×8. Width must be at least four. A forced pair uses the shared mixed
-  kernel's tile and column choices. Production can use specialized paths.
-- Some candidates can execute the same code as production.
-  The lab does not yet enumerate all possible layouts or Rader inner plans.
-- `run` builds all variants of a batch before measuring, rotates their
-  starting order and reverses every other trial. Each binary checks both
-  precisions and directions against RustFFT. Each completed batch of up
-  to 20 lengths produces one atomic `lab-*.json` file with the source and
-  lockfile hashes, revision, toolchain, CPU model, compiler's native CPU
-  name, target features, variant manifest and per-launch measurements.
-  A restricted host can report an unknown CPU brand. Keep run IDs separate
-  when comparing machines.
-- `report` reads the directory recursively, validates every trial grid,
-  rejects duplicate run IDs and prints length coverage to stderr for each
-  observed build, CPU and backend. Omit `--sizes` to check 1–200. Replay
-  with the collecting revision when the catalogue or target rules change.
-  CSV ratios are medians of paired timings. `over_production` below one
-  favors the candidate. `over_rustfft` compares it with RustFFT, while
-  `reference_drift` compares RustFFT in the two binaries. Filter by run,
-  compiler target, length, precision and direction before ranking plans. Use repeated runs
-  to confirm close results.
-
-### Compare compiler targets
-
-The local default is `--targets native`. Use `--targets compare` to build
-the compatible targets below, then run them in alternating order on the
-same host. A batch shares a run ID and trial numbers across compiler
-targets. To narrow an experiment, pass a list containing `native`, for
-example `--targets native native-no-avx512`.
-
-| Target | Compiler options | Included by compare |
-| --- | --- | --- |
-| `native` | `-C target-cpu=native` | All hosts |
-| `native-no-avx512` | Native plus `-C target-feature=-avx512f` | x86 hosts with AVX-512F enabled |
-| `x86-64-v3` | `-C target-cpu=x86-64-v3` | x86 hosts supporting the features reported by rustc |
-| `x86-64` | `-C target-cpu=x86-64` | x86 with the SSE2 or automatic backend |
-
-```sh
-python3 -B crates/benches/plan_lab.py run target/lab --backend fma --targets compare --sizes 9,11,24
-python3 -B crates/benches/plan_lab.py report target/lab --sizes 9,11,24 > target/lab.csv
-```
-
-Keep the Monarch backend fixed when investigating compiler effects. For
-example, `--backend fma` keeps the explicit AVX+FMA path available across
-all three compatible targets. With `--backend native`, the backend itself
-can change. Target flags also affect RustFFT, dependencies and any
-feature-dependent planner choices. Inspect the host and per-target feature
-lists in the JSON before attributing a difference to one instruction.
-
-- `over_native` divides each candidate's time by its own native build in
-  the same trial. Values below one favor the selected compiler target.
-  `rustfft_over_native` shows the corresponding change in RustFFT.
-- `over_production` compares the candidate with production **within** the
-  same compiler target.
-- Each build saves `RUN-TARGET-CANDIDATE.s.gz` alongside its JSON. The
-  probes use the exact Cargo library artifacts, target flags and one
-  isolated wrapper per size, precision and direction. The CSV counts
-  static instructions, references through the stack pointer, calls,
-  instructions mentioning XMM/YMM/ZMM or NEON registers, and approximate
-  scalar/packed arithmetic and shuffle counts. Categories overlap.
-  A stack reference can be ordinary storage. Callee instructions and loop
-  trip counts are excluded. Inlining in the timed binary can differ.
-  Inspect the assembly and use paired timings to assess performance.
-
-Schema 2 stores flags, effective features, assembly statistics and samples
-under each entry in `targets`. The reporter also reads schema 1 as native
-with empty assembly columns.
-
-### Offline mixed-radix evaluation
-
-Collect a sample with competing factor pairs, then run [plan_eval.py](plan_eval.py)
-directly on the raw Plan Lab archives. Use a fresh directory for each study.
-
-```sh
-sizes=18,24,30,32,36,42,45,48,54,60,64,72,88,96,100,110,112,144,190,200
-python3 -B crates/benches/plan_lab.py run target/sample --backend native --sizes "$sizes" --trials 6
-python3 -B crates/benches/plan_eval.py target/sample > target/by-length.csv
-python3 -B crates/benches/plan_eval.py target/sample --holdout cpu > target/by-cpu.csv
-```
-
-Each case compares production with at least two forced mixed plans in one
-run, compiler target, length, precision and direction. Direct rows
-are excluded. Production measures the actual planner, including
-special cases. The four-column baseline ranks all measured pairs by the
-original four-column work formula, breaking ties by smaller height. It
-doesn't enforce production eligibility rules.
-
-The fitted selector adds two penalties to that formula. For an H×W pair,
-let R and C be H and W rounded up to groups of four. Charge `pad` per
-unused slot (16RC − HW) and `live` per first-pass row per column group
-(HC). Try 0, 2 and 8 independently for each weight. Select the lowest
-geometric mean time relative to production on the training cases.
-Hold out all observations of each length in turn, or each CPU brand string
-with `--holdout cpu`. A single group yields only the two baselines.
-Use comparable revisions and check CPU names before pooling archives.
-
-CSV rows show the selected plan, weights and paired median ratios.
-`over_best` divides the selected plan's ratio to production by the
-smallest such ratio including production. This optimistic comparison can
-reward timing noise. Inspect trial wins (`faster`) and RustFFT drift
-(`reference_drift`) before acting. The summary weights each case equally,
-so more heavily sampled machines contribute more. The evaluator makes
-no changes to dispatch.
+SSE samples. Use `--sse` for the isolated SSE row.
 
 ## Focused checks
 
 Run [quick.py](quick.py) on each machine. It measures the production planner against RustFFT.
 Older experiments are gone from the code. Check out `d4c1102` (power-of-two
-plans), `3b96639` or `ea7d039` to replay one. It needs Python 3.9 or later.
+plans), `3b96639` or `ea7d039` to replay one, or `8315776` for Plan Lab. It needs Python 3.9 or later.
 
 ```sh
 python3 -B crates/benches/quick.py
@@ -226,10 +103,13 @@ python3 -B crates/benches/quick.py --sizes 27,54,190,191
 
 Each build covers up to 20 lengths. The default is four trials.
 
-On x86-64, use `simd-audit-sse2`, `simd-audit-avx` or `simd-audit-fma`
-to benchmark a specific Monarch backend on a compatible host. RustFFT
-selects its own backend automatically. For a separate SSE4.1 reference
-use `FFT_REFERENCE=sse cargo bench --features simd-audit-sse2`.
+To time another x86 backend, set `RUSTFLAGS` to the flags [listed
+above](#measuring-whole-plans). RustFFT selects its own backend at run time.
+For SSE2 against SSE4.1 use
+`RUSTFLAGS="-C target-cpu=x86-64" FFT_REFERENCE=sse cargo bench`.
+
+RustFFT turns on `num-traits/std` in every benchmark and test, so these
+never time a `no_std` build.
 
 ### Replay a regression
 
@@ -293,6 +173,16 @@ python3 -B ../../crates/benches/regressions.py . --revision "$(git rev-parse HEA
 Reports need clean checkouts and all 200 lengths. To combine machines, put
 each `results.json` in its own directory under `target/sweep`. On x86, use
 `--backends` to measure a subset of `sse2,avx,fma`.
+
+To compile on one machine and time on another, name the target and the CPU
+of the machine that will run it. Copy the output directory there with
+`sweep.py`, `regressions.py` and `scorecard.py`. It needs only Python.
+
+```sh
+RUSTFLAGS='-C target-cpu=skylake' python3 -B crates/benches/sweep.py --baseline target/previous \
+  --sizes 1-200 --build x86_64-apple-darwin --output target/built
+python3 -B sweep.py --run built --output .
+```
 
 ### AVX-512
 

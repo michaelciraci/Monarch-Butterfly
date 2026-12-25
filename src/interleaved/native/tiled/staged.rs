@@ -236,7 +236,7 @@ const fn arrange<T: FftScalar, const W: usize>(
             } else {
                 out[0][i / 2].im = w.re;
             }
-            if (W + i) % 2 == 0 {
+            if (W + i).is_multiple_of(2) {
                 out[0][(W + i) / 2].re = w.im;
             } else {
                 out[0][(W + i) / 2].im = w.im;

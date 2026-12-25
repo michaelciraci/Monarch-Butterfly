@@ -184,11 +184,6 @@ fn small<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    #[cfg(feature = "plan-lab")]
-    if let Some(run) = const { interleaved::lab_kernel::<T, N, INVERSE>() } {
-        return run(input, output);
-    }
-
     if let Some(run) = const {
         if FftPlan::<N, INVERSE>::direct_row::<T>() {
             type Kernel<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
@@ -539,11 +534,7 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 #[test]
 fn rader_outline_scope() {
     let all = cfg!(target_arch = "aarch64");
-    let avx = cfg!(all(
-        target_arch = "x86_64",
-        target_feature = "avx",
-        not(feature = "simd-audit-sse2")
-    ));
+    let avx = cfg!(all(target_arch = "x86_64", target_feature = "avx"));
     assert_eq!(
         FftPlan::<88, false>::outline_rader_inner::<f32>(),
         all || avx

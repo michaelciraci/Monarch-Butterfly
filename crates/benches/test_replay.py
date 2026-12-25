@@ -6,19 +6,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import regressions
 import replay
 import sweep
 
 
 class ReplayTests(unittest.TestCase):
     def test_original_batches(self):
-        cfg = 'target_arch="x86_64"\ntarget_feature="avx"\ntarget_feature="fma"'
-        for name, feature, start in [('avx_backend', 'simd-audit-avx', 121), ('avx_fma', 'simd-audit-fma', 151)]:
+        for name, start in [('avx_backend', 121), ('avx_fma', 151)]:
             sizes = list(range(start, start + 20))
 
-            def build(source, target, binary, batch, features):
+            def build(source, target, binary, batch, flags, triple=None):
                 self.assertEqual(batch, sizes)
-                self.assertEqual(features, [feature])
+                self.assertEqual(flags, 'flags for ' + name)
                 binary.write_text(source.name)
 
             def measure(binary, implementation, trial, reference='auto'):
@@ -31,7 +31,8 @@ class ReplayTests(unittest.TestCase):
                                        trial=trial + 1, monarch_ns=ns, rustfft_ns=80)
 
             with self.subTest(name=name), TemporaryDirectory() as tmp, \
-                    patch.object(replay, 'command', return_value=cfg), \
+                    patch.object(replay, 'command', return_value=''), \
+                    patch.object(replay, 'backend_flags', lambda name, flags: 'flags for ' + name), \
                     patch.object(replay, 'prepare', side_effect=lambda src, dst: src), \
                     patch.multiple(sweep, build=build, measure=measure), redirect_stdout(io.StringIO()):
                 out = Path(tmp)
@@ -45,5 +46,5 @@ class ReplayTests(unittest.TestCase):
 
     def test_reject_missing_fma(self):
         cfg = 'target_arch="x86_64"\ntarget_feature="avx"'
-        with patch.object(replay, 'command', return_value=cfg), self.assertRaisesRegex(ValueError, 'avx_fma'):
+        with patch.object(regressions, 'command', return_value=cfg), self.assertRaisesRegex(ValueError, 'avx_fma'):
             replay.replay(None, None, 'avx_fma', [169], 8, None)

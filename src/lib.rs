@@ -1,4 +1,4 @@
-#![cfg_attr(not(feature = "std"), no_std)]
+#![no_std]
 
 //! Fixed-size FFTs. The planner selects a kernel at compile time.
 //!
@@ -99,6 +99,12 @@ pub trait FftScalar: Float + FloatConst {
         self * rhs
     }
 
+    /// Multiplies and adds with one rounding, in hardware where possible.
+    #[allow(clippy::disallowed_methods)] // The only fallback for other scalars.
+    fn fused_mul_add(self, b: Self, c: Self) -> Self {
+        self.mul_add(b, c)
+    }
+
     /// Multiplies and adds. f32 fuses when the target can, and f64 is relaxed.
     fn kernel_mul_add(self, rhs: Self, addend: Self) -> Self {
         simd::mul_add(self, rhs, addend)
@@ -115,6 +121,14 @@ impl FftScalar for f32 {
     fn from_f64(v: f64) -> Self {
         v as f32
     }
+
+    simd::fused_mul_add!(
+        _mm_fmadd_ss,
+        _mm_set_ss,
+        _mm_cvtss_f32,
+        vfmas_lane_f32,
+        vdup_n_f32
+    );
 }
 
 impl FftScalar for f64 {
@@ -128,6 +142,14 @@ impl FftScalar for f64 {
     fn from_f64(v: f64) -> Self {
         v
     }
+
+    simd::fused_mul_add!(
+        _mm_fmadd_sd,
+        _mm_set_sd,
+        _mm_cvtsd_f64,
+        vfmad_lane_f64,
+        vdup_n_f64
+    );
 
     #[inline(always)]
     fn algebraic_add(self, rhs: Self) -> Self {
@@ -276,11 +298,7 @@ macro_rules! impl_fft_roots {
                 else {
                     return false;
                 };
-                #[cfg(all(
-                    target_arch = "x86_64",
-                    target_feature = "avx",
-                    not(feature = "simd-audit-sse2")
-                ))]
+                #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
                 if width < <Self::Simd as SimdBackend<Self>>::LANES {
                     transform::<
                         Self,

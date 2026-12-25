@@ -13,16 +13,16 @@ import regressions
 
 
 def shard(system='macOS', cpu='arm64'):
-    features = {'candidate': None}
+    flags = {'candidate': ''}
     if cpu == 'x86_64':
-        features.update(candidate='simd-audit-sse2', avx_backend='simd-audit-avx', avx_fma='simd-audit-fma')
-    meta = dict(automatic_x86=True, platform=system, machine=cpu, revision='new', dirty_checkout=False,
+        flags = regressions.IMPLEMENTATIONS
+    meta = dict(platform=system, machine=cpu, revision='new', dirty_checkout=False,
                 regression=dict(revision='old', dirty_checkout=False, plan_changes=[8], declared_sizes=[]),
                 trials=3, rounds=3, budget_ms=5, harness_lock_sha256='lock', rustflags='native',
                 sizes=[8, 17], reusable_reference='process_immutable_with_scratch',
-                variants={k: dict(sizes=[8, 17], feature=v) for k, v in features.items()})
+                variants={k: dict(sizes=[8, 17], flags=v) for k, v in flags.items()})
     samples, previous = [], []
-    for build in features:
+    for build in flags:
         for n in meta['sizes']:
             for p in ('f32', 'f64'):
                 for d in ('forward', 'inverse'):
@@ -38,13 +38,13 @@ class RegressionReport(unittest.TestCase):
     def test_scorecard_batches_cover_all_requested_sizes(self):
         for system, machine, lengths in [('darwin', 'arm64', [20, 3]), ('linux', 'x86_64', [20, 3])]:
             with self.subTest(system=system), TemporaryDirectory() as tmp:
-                (Path(tmp) / 'Cargo.toml').write_text('[features]\nsimd-audit-sse2 = []\n')
                 args = ['sweep.py', '--sizes', '1-23', '--baseline', tmp, '--output', tmp]
                 with patch('sys.argv', args), patch('sys.platform', system), \
                         patch('platform.machine', return_value=machine), \
                         patch.object(sweep, 'run_group') as run, \
                         patch.multiple(sweep, prepare=lambda src, dst: src,
-                                       comparison_metadata=lambda *a: {}, command=lambda *a, **kw: '',
+                                       backend_flags=lambda name, flags, target: 'flags for ' + name,
+                                       comparison_metadata=lambda *a: {}, host=dict, command=lambda *a, **kw: '',
                                        focused_comparison=lambda *a: [], reusable_trials=lambda *a: {}), redirect_stdout(io.StringIO()):
                     sweep.main()
                 batches = [call.args[2] for call in run.call_args_list]
@@ -55,8 +55,8 @@ class RegressionReport(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             builds, order = {}, []
 
-            def build(harness, target, output, sizes, features):
-                builds[output.name] = harness, features
+            def build(harness, target, output, sizes, flags, triple=None):
+                builds[output.name] = harness, flags
 
             def measure(binary, name, trial, reference='auto'):
                 if reference == 'auto':
@@ -69,12 +69,12 @@ class RegressionReport(unittest.TestCase):
 
             path = Path(tmp)
             (path / 'old').mkdir()
-            (path / 'old/Cargo.toml').write_text('simd-audit-sse2 = []')
             args = ['sweep.py', '--sizes', '21,27', '--trials', '2', '--output', tmp,
                     '--baseline', str(path / 'old')]
             with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
-                    patch.multiple(sweep, prepare=lambda src, dst: src, build=build, measure=measure,
-                                   comparison_metadata=lambda *a: {}, command=lambda *a, **kw: ''), \
+                    patch.multiple(sweep, prepare=lambda src, dst: src,
+                                       backend_flags=lambda name, flags, target: 'flags for ' + name, build=build, measure=measure,
+                                   comparison_metadata=lambda *a: {}, host=dict, command=lambda *a, **kw: ''), \
                     redirect_stdout(io.StringIO()):
                 sweep.main()
             doc = json.loads((path / 'results.json').read_text())
@@ -82,13 +82,62 @@ class RegressionReport(unittest.TestCase):
             self.assertEqual(len(builds), 6)
             for name in ('candidate', 'avx_backend', 'avx_fma'):
                 control = 'previous_' + name
-                source, features = builds[name]
+                source, flags = builds[name]
                 self.assertEqual(source, sweep.ROOT)
-                self.assertEqual(features, [regressions.IMPLEMENTATIONS[name]])
-                self.assertEqual(builds[control], ((path / 'old').resolve(), features))
+                self.assertEqual(flags, 'flags for ' + name)
+                self.assertEqual(builds[control], ((path / 'old').resolve(), flags))
                 self.assertEqual(order.index((0, control)), order.index((0, name)) + 1)
                 self.assertEqual(order.index((1, name)), order.index((1, control)) + 1)
             self.assertEqual(len(list(sweep.focused_comparison(doc))), 24)
+
+    def test_flags_must_select_the_backend(self):
+        def command(args):
+            features = {'x86-64': [], '+avx': ['avx'], 'native': ['avx', 'fma']}
+            enabled = features[args[-3].rpartition('=')[2]]
+            return '\n'.join(['target_arch="x86_64"'] + [f'target_feature="{f}"' for f in enabled])
+
+        with patch.object(regressions, 'command', command):
+            for name, extra in regressions.IMPLEMENTATIONS.items():
+                flags = regressions.backend_flags(name, '-C target-cpu=native')
+                self.assertEqual(flags, ('-C target-cpu=native ' + extra).strip())
+            with self.assertRaisesRegex(ValueError, 'avx_fma'):
+                regressions.backend_flags('avx_fma', '-C target-cpu=x86-64')
+
+    def test_build_here_and_run_elsewhere(self):
+        def build(harness, target, output, sizes, flags, triple=None):
+            self.assertEqual(triple, 'x86_64-apple-darwin')
+            output.write_text(json.dumps(sizes))
+
+        def measure(binary, name, trial, reference='auto'):
+            for n in json.loads(binary.read_text()):
+                for p in ('f32', 'f64'):
+                    for d in ('forward', 'inverse'):
+                        yield dict(size=n, precision=p, direction=d, trial=trial + 1,
+                                   implementation=name, monarch_ns=15, rustfft_ns=10)
+
+        with TemporaryDirectory() as tmp:
+            built, out = Path(tmp) / 'built', Path(tmp) / 'out'
+            args = ['sweep.py', '--sizes', '1-23', '--baseline', tmp, '--output', str(built),
+                    '--build', 'x86_64-apple-darwin']
+            with patch('sys.argv', args), patch.dict('os.environ', RUSTFLAGS='-C target-cpu=skylake'), \
+                    patch.multiple(sweep, prepare=lambda src, dst: src, build=build,
+                                   backend_flags=lambda name, flags, target: name,
+                                   comparison_metadata=lambda *a: {}, command=lambda *a, **kw: ''), \
+                    redirect_stderr(io.StringIO()):
+                sweep.main()
+            for machine in ('arm64', 'x86_64'):
+                with patch('sys.argv', ['sweep.py', '--run', str(built), '--output', str(out)]), \
+                        patch.multiple(sweep, measure=measure, host=lambda: dict(machine=machine)), \
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    if machine == 'arm64':
+                        with self.assertRaisesRegex(ValueError, 'cannot run'):
+                            sweep.main()
+                        continue
+                    sweep.main()
+            doc = json.loads((out / 'results.json').read_text())
+            self.assertEqual(doc['metadata']['machine'], 'x86_64')
+            self.assertEqual(len(doc['reusable']), 23 * 4 * 3 * 3)
+            self.assertEqual(len(doc['rustfft_sse']), 23 * 4 * 3)
 
     def test_single_backend_sweep(self):
         for backends, code in [('fma', None), ('avx512', 2)]:
@@ -97,7 +146,8 @@ class RegressionReport(unittest.TestCase):
                 with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
                         patch.object(sweep, 'run_group') as run, \
                         patch.multiple(sweep, prepare=lambda src, dst: src,
-                                       comparison_metadata=lambda *a: {}, command=lambda *a, **kw: '',
+                                       backend_flags=lambda name, flags, target: 'flags for ' + name,
+                                       comparison_metadata=lambda *a: {}, host=dict, command=lambda *a, **kw: '',
                                        focused_comparison=lambda *a: []), \
                         redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     if code:
@@ -229,13 +279,11 @@ class RegressionReport(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, error):
                 list(regressions.paired_cases(doc, 'new', 'old'))
 
-    def test_sse_override_is_required_for_new_x86_artifacts(self):
+    def test_x86_artifacts_need_the_sse2_flags(self):
         doc = shard('Linux', 'x86_64')
-        doc['metadata']['variants']['candidate']['feature'] = None
-        with self.assertRaisesRegex(ValueError, 'unexpected feature'):
+        doc['metadata']['variants']['candidate']['flags'] = ''
+        with self.assertRaisesRegex(ValueError, 'unexpected flags'):
             list(regressions.paired_cases(doc, 'new', 'old'))
-        del doc['metadata']['automatic_x86']
-        self.assertEqual(len(list(regressions.paired_cases(doc, 'new', 'old'))), 24)
 
     def test_reject_same_revision_or_planner_overrides(self):
         with TemporaryDirectory() as tmp:

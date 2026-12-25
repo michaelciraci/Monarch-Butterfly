@@ -92,7 +92,7 @@ def collect(directory, revision, *, sse=False, auto=False):
             continue
         if platform == 'x86' and not auto and 'candidate' in meta['variants']:
             variant = meta['variants']['candidate']
-            if variant.get('feature') != 'simd-audit-sse2' or 'rustfft_sse' not in document:
+            if variant.get('flags') != '-C target-cpu=x86-64' or 'rustfft_sse' not in document:
                 raise ValueError(f'{path}: expected forced SSE2 and RustFFT SSE4.1')
             # Replace complete trial pairs, never just the denominator.
             if sse:
@@ -141,7 +141,7 @@ def report(scores, revision, output, *, auto=False):
     print('\nEach row covers 200 lengths × two precisions × two directions. '
           'The median within-trial time ratio determines the winner.')
     if not auto:
-        print('Monarch SSE2 and RustFFT SSE4.1 use 128-bit backends with native compiler flags.')
+        print('Monarch SSE2 and RustFFT SSE4.1 use 128-bit backends. That build targets plain x86-64.')
     print('All other comparisons use automatic planning. ' if not auto else 'RustFFT uses automatic planning. ',
           'Both libraries reuse aligned buffers with RustFFT `process_immutable_with_scratch`.\n', sep='')
 

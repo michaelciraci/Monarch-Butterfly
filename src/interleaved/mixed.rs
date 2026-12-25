@@ -110,7 +110,7 @@ const fn scheduled_radix(n: usize, lanes: usize) -> Option<usize> {
     }
 }
 
-// Plan Lab measured these short first passes in standalone transforms.
+// These short first passes measured faster in standalone transforms.
 // Rader's two inner calls have different register lifetimes. Keep their
 // existing schedule, as well as the separate AVX short-first kernel.
 const fn plan_radix(n: usize, lanes: usize, rader_inner: bool) -> Option<usize> {
@@ -121,12 +121,7 @@ const fn plan_radix(n: usize, lanes: usize, rader_inner: bool) -> Option<usize> 
             _ => {}
         }
     }
-    if !rader_inner
-        && cfg!(all(
-            target_arch = "x86_64",
-            any(feature = "simd-audit-sse2", not(target_feature = "avx"))
-        ))
-    {
+    if !rader_inner && cfg!(all(target_arch = "x86_64", not(target_feature = "avx"))) {
         match (n, lanes) {
             (24 | 42 | 48, 2 | 4) | (30 | 36, 4) => return Some(2),
             (36, 2) | (54, 4) => return Some(3),
@@ -188,47 +183,6 @@ const fn select(n: usize, lanes: usize, original: Option<usize>) -> Option<usize
         }
     }
     best
-}
-
-#[cfg(feature = "plan-lab")]
-const LAB_HEIGHT: usize = match option_env!("FFT_LAB_HEIGHT") {
-    None => 0,
-    Some(s) => {
-        let mut height = 0;
-        let mut i = 0;
-        assert!(!s.is_empty());
-        while i < s.len() {
-            let b = s.as_bytes()[i];
-            assert!(b.is_ascii_digit());
-            height = 10 * height + (b - b'0') as usize;
-            i += 1;
-        }
-        height
-    }
-};
-
-#[cfg(feature = "plan-lab")]
-type LabKernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
-
-// Benchmark-only selection for standalone transforms. Leave the normal
-// planner in charge when the override is absent, including all-feature builds.
-#[cfg(feature = "plan-lab")]
-pub(crate) const fn lab_kernel<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
-) -> Option<LabKernel<T, N>> {
-    macro_rules! forced {
-        ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
-            match LAB_HEIGHT {
-                // The harness fills unused const-generic slots with N=1.
-                0 => None,
-                _ if N == 1 => None,
-                1 if has_butterfly(N) => Some(super::direct::<T, N, INVERSE>),
-                $($h if N.is_multiple_of($h) && N / $h >= 4 && has_butterfly(N / $h)
-                    => Some(plan::<T, N, INVERSE, false, $h, { ($h as usize).div_ceil(4) }>),)+
-                _ => panic!("unsupported benchmark plan"),
-            }
-        };
-    }
-    butterflies!(forced, at)
 }
 
 pub(super) const fn supports(n: usize) -> bool {
@@ -648,10 +602,7 @@ const fn use_coprime(height: usize, width: usize, lanes: usize) -> bool {
     // With the AVX backend and AVX-512 enabled, LLVM turns the strided
     // input permutation into expensive masked loads. Keep contiguous
     // columns on that target.
-    let masked_loads = cfg!(all(
-        not(feature = "simd-audit-sse2"),
-        target_feature = "avx512f"
-    ));
+    let masked_loads = cfg!(target_feature = "avx512f");
     // For two rows, the permutation won on NEON only when a vector
     // holds one complex sample. Wider vectors favor contiguous loads.
     let prefer_permutation = match height {
@@ -785,10 +736,7 @@ fn measured_plans_only_change_standalone_factors() {
     // (length, f32 height, f64 height), with zero keeping the tile estimate.
     let preferences: &[(usize, usize, usize)] = if cfg!(target_arch = "aarch64") {
         &[(18, 0, 2), (24, 0, 3), (42, 2, 3)]
-    } else if cfg!(all(
-        target_arch = "x86_64",
-        any(feature = "simd-audit-sse2", not(target_feature = "avx"))
-    )) {
+    } else if cfg!(all(target_arch = "x86_64", not(target_feature = "avx"))) {
         &[
             (24, 2, 2),
             (30, 2, 0),

@@ -81,8 +81,8 @@ class FocusedBenchmarks(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             args = ['quick.py', '--sizes', '8,17', '--output', str(Path(tmp) / 'quick.json')]
             with patch('sys.argv', args), patch('platform.machine', return_value='x86_64'), \
-                    patch.object(quick, 'build') as build, patch.object(quick, 'measure', return_value=[]), \
+                    patch.object(quick, 'build') as build, patch.dict('os.environ', RUSTFLAGS='flags'), patch.object(quick, 'measure', return_value=[]), \
                     patch.object(quick, 'report'), redirect_stdout(io.StringIO()):
                 quick.main()
             self.assertEqual(build.call_count, 1)
-            self.assertEqual(build.call_args.args[-2:], ([8, 17], []))
+            self.assertEqual(build.call_args.args[-2:], ([8, 17], 'flags'))

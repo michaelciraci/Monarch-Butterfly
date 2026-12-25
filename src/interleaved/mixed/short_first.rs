@@ -49,11 +49,7 @@ const fn height(n: usize) -> Option<usize> {
     None
 }
 
-const AVX: bool = cfg!(all(
-    target_arch = "x86_64",
-    target_feature = "avx",
-    not(feature = "simd-audit-sse2")
-));
+const AVX: bool = cfg!(all(target_arch = "x86_64", target_feature = "avx"));
 
 // Measured AVX heights override the closest supported pair.
 const fn selected_height(n: usize, lanes: usize) -> Option<usize> {

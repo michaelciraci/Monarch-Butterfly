@@ -36,9 +36,8 @@ jobs:
       - name: Check AVX and FMA operations
         run: |
           FFT_SIZES=9,11,24,30,36,42,48,54 RUSTFLAGS="-C target-cpu=x86-64" cargo test --lib --test accuracy
-          cargo test --features simd-audit-sse2 --lib
-          cargo test --features simd-audit-avx --lib
-          cargo test --features simd-audit-fma --lib --test miri_safety
+          RUSTFLAGS="-C target-cpu=x86-64 -C target-feature=+avx" cargo test --lib
+          RUSTFLAGS="-C target-cpu=x86-64-v3" cargo test --lib --test miri_safety
 
   # Checks for the benchmark code. Timing runs elsewhere.
   benchmarks:

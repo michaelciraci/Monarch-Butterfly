@@ -57,7 +57,7 @@ impl Tile<f64, 2> for crate::simd::sse2::F64 {
     }
 }
 
-#[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
+#[cfg(target_feature = "avx")]
 impl Tile<f32, 8> for crate::simd::F32 {
     const ORDER: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
 
@@ -163,7 +163,7 @@ impl Tile<f32, 8> for crate::simd::F32 {
     }
 }
 
-#[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
+#[cfg(target_feature = "avx")]
 impl Tile<f64, 4> for crate::simd::F64 {
     const ORDER: [usize; 4] = [0, 2, 1, 3];
 
@@ -248,7 +248,7 @@ impl Tile<f64, 4> for crate::simd::F64 {
 
 /// Complex samples next to their imaginary parts, as they are in memory. One
 /// AVX register holds four f32 samples or two f64 samples.
-#[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
+#[cfg(target_feature = "avx")]
 mod interleaved {
     use super::super::super::super::{mixed::MixedValue, ButterflyValue};
     use super::super::staged::Lanes;
@@ -458,5 +458,5 @@ mod interleaved {
         );
     }
 }
-#[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
+#[cfg(target_feature = "avx")]
 pub(crate) use interleaved::Interleaved;

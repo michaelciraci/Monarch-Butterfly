@@ -39,11 +39,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
     #[inline(always)]
     fn narrow_tail(half: usize, lanes: usize) -> bool {
         crate::planner::narrow_prime_tail(N, lanes)
-            && cfg!(all(
-                target_arch = "x86_64",
-                target_feature = "avx",
-                not(feature = "simd-audit-sse2")
-            ))
+            && cfg!(all(target_arch = "x86_64", target_feature = "avx"))
             && core::mem::size_of::<T>() == 4
             && lanes == 8
             && matches!(half % lanes, 1..=4)
@@ -262,11 +258,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             Self::vector::<B, 1>(core::marker::PhantomData, roots, pairs, x0, k, dest);
             k += lanes;
         }
-        #[cfg(all(
-            target_arch = "x86_64",
-            target_feature = "avx",
-            not(feature = "simd-audit-sse2")
-        ))]
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
         if Self::narrow_tail(half, lanes) {
             Self::vector::<_, 1>(
                 B::narrow(),

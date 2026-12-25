@@ -12,13 +12,6 @@ categories = ["algorithms", "science"]
 exclude = ["assets/", ".*"]
 
 [features]
-std = ["num-traits/std"]
-# Benchmark overrides. Normal builds follow the target CPU.
-simd-audit-sse2 = []
-simd-audit-avx = []
-simd-audit-fma = ["simd-audit-avx"]
-# Paired planner comparisons. Production uses the measured defaults.
-plan-lab = []
 # Exposes the staged engine at every length.
 planner-audit-composite = []
 

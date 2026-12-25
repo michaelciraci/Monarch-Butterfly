@@ -65,7 +65,7 @@ def main():
                        env=dict(os.environ, FFT_SIZES=','.join(map(str, sizes))), check=True)
     with TemporaryDirectory() as tmp:
         binary = Path(tmp) / 'default'
-        build(HARNESS, ROOT / 'target/quick', binary, sizes, [])
+        build(HARNESS, ROOT / 'target/quick', binary, sizes, os.environ.get('RUSTFLAGS', ''))
         rows = []
         for trial in range(args.trials):
             rows.extend(measure(binary, 'default', trial))
