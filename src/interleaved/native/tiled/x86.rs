@@ -245,3 +245,218 @@ impl Tile<f64, 4> for crate::simd::F64 {
         }
     }
 }
+
+/// Complex samples next to their imaginary parts, as they are in memory. One
+/// AVX register holds four f32 samples or two f64 samples.
+#[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
+mod interleaved {
+    use super::super::super::super::{mixed::MixedValue, ButterflyValue};
+    use super::super::staged::Lanes;
+    use super::super::SimdBackend;
+    use super::*;
+    use crate::FftScalar;
+
+    pub(crate) struct Interleaved<T: FftScalar>(<T::Simd as SimdBackend<T>>::Vector);
+    impl<T: FftScalar> Copy for Interleaved<T> {}
+    impl<T: FftScalar> Clone for Interleaved<T> {
+        fn clone(&self) -> Self {
+            *self
+        }
+    }
+
+    macro_rules! implement {
+        ($t:ty, $w:literal, $swap:expr, $alternate:expr, $transpose:expr) => {
+            type B = <$t as FftScalar>::Simd;
+            type V = <B as SimdBackend<$t>>::Vector;
+
+            impl Interleaved<$t> {
+                // Alternating signs, starting with `even`.
+                #[inline(always)]
+                fn signs(even: $t, odd: $t) -> V {
+                    let signs: [[$t; 2]; $w] = [[even, odd]; $w];
+                    // SAFETY: The array fills one vector.
+                    unsafe { B::load(signs.as_ptr().cast()) }
+                }
+                /// Multiply by roots whose parts are repeated across each pair.
+                #[inline(always)]
+                fn product<const CONJUGATE: bool>(self, re: V, im: V) -> Self {
+                    let crossed = B::mul($swap(self.0), im);
+                    Self($alternate(self.0, re, crossed, CONJUGATE))
+                }
+            }
+
+            impl ButterflyValue for Interleaved<$t> {
+                #[inline(always)]
+                fn add(self, rhs: Self) -> Self {
+                    Self(B::add(self.0, rhs.0))
+                }
+                #[inline(always)]
+                fn sub(self, rhs: Self) -> Self {
+                    Self(B::sub(self.0, rhs.0))
+                }
+                #[inline(always)]
+                fn turn<const INVERSE: bool>(self) -> Self {
+                    let signs = if INVERSE {
+                        Self::signs(-0.0, 0.0)
+                    } else {
+                        Self::signs(0.0, -0.0)
+                    };
+                    Self(flip($swap(self.0), signs))
+                }
+                #[inline(always)]
+                fn scale(self) -> Self {
+                    self.scaled(<$t as num_traits::FloatConst>::FRAC_1_SQRT_2())
+                }
+            }
+
+            impl MixedValue for Interleaved<$t> {
+                type Scalar = $t;
+                #[inline(always)]
+                fn scaled(self, factor: $t) -> Self {
+                    Self(B::mul(self.0, B::splat(factor)))
+                }
+                #[inline(always)]
+                fn mul_add(self, factor: $t, acc: Self) -> Self {
+                    Self(B::mul_add(self.0, B::splat(factor), acc.0))
+                }
+                #[inline(always)]
+                fn mul_root(self, root: Complex<$t>) -> Self {
+                    self.product::<false>(B::splat(root.re), B::splat(root.im))
+                }
+            }
+
+            impl Lanes<$t, $w> for Interleaved<$t> {
+                const SPLIT: bool = false;
+                const ORDER: [usize; $w] = {
+                    let mut order = [0; $w];
+                    let mut i = 0;
+                    while i < $w {
+                        order[i] = i;
+                        i += 1;
+                    }
+                    order
+                };
+                #[inline(always)]
+                fn zero() -> Self {
+                    Self(B::splat(0.0))
+                }
+                #[inline(always)]
+                fn load(x: &[Complex<$t>; $w]) -> Self {
+                    // SAFETY: The array of repr(C) pairs fills one vector.
+                    Self(unsafe { B::load(x.as_ptr().cast()) })
+                }
+                #[inline(always)]
+                fn store(self, out: &mut [Complex<$t>; $w]) {
+                    // SAFETY: One vector fills the array of repr(C) pairs.
+                    unsafe { B::store(out.as_mut_ptr().cast(), self.0) }
+                }
+                #[inline(always)]
+                fn transpose(rows: [&Self; $w]) -> [Self; $w] {
+                    $transpose(rows)
+                }
+                #[inline(always)]
+                unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<$t>; $w]) -> Self {
+                    // SAFETY: The caller provides two rows.
+                    let [re, im] = unsafe { &*roots.cast::<[[Complex<$t>; $w]; 2]>() };
+                    let (re, im) = (Self::load(re).0, Self::load(im).0);
+                    if INV {
+                        self.product::<false>(re, im)
+                    } else {
+                        self.product::<true>(re, im)
+                    }
+                }
+            }
+        };
+    }
+
+    // SAFETY throughout: AVX is enabled for this module, and USE_FMA requires
+    // FMA. Loads read one half of a vector that is in memory.
+    mod single {
+        use super::*;
+        #[inline(always)]
+        fn flip(a: __m256, signs: __m256) -> __m256 {
+            unsafe { _mm256_xor_ps(a, signs) }
+        }
+        #[inline(always)]
+        fn alternate(a: __m256, b: __m256, c: __m256, plus_first: bool) -> __m256 {
+            unsafe {
+                match (crate::simd::USE_FMA, plus_first) {
+                    (true, false) => _mm256_fmaddsub_ps(a, b, c),
+                    (true, true) => _mm256_fmsubadd_ps(a, b, c),
+                    (false, false) => _mm256_addsub_ps(_mm256_mul_ps(a, b), c),
+                    (false, true) => {
+                        let c = _mm256_xor_ps(c, _mm256_set1_ps(-0.0));
+                        _mm256_addsub_ps(_mm256_mul_ps(a, b), c)
+                    }
+                }
+            }
+        }
+        #[inline(always)]
+        fn transpose(rows: [&Interleaved<f32>; 4]) -> [Interleaved<f32>; 4] {
+            unsafe {
+                let half = |i: usize, h: usize| {
+                    let load = |v: &Interleaved<f32>| {
+                        _mm_loadu_pd(core::ptr::from_ref(v).cast::<f64>().add(h))
+                    };
+                    let low = _mm256_castpd128_pd256(load(rows[i]));
+                    _mm256_insertf128_pd::<1>(low, load(rows[i + 2]))
+                };
+                let (a, b, c, d) = (half(0, 0), half(1, 0), half(0, 2), half(1, 2));
+                [
+                    _mm256_unpacklo_pd(a, b),
+                    _mm256_unpackhi_pd(a, b),
+                    _mm256_unpacklo_pd(c, d),
+                    _mm256_unpackhi_pd(c, d),
+                ]
+                .map(|v| Interleaved(_mm256_castpd_ps(v)))
+            }
+        }
+        implement!(
+            f32,
+            4,
+            |v| unsafe { _mm256_permute_ps::<0xb1>(v) },
+            alternate,
+            transpose
+        );
+    }
+
+    mod double {
+        use super::*;
+        #[inline(always)]
+        fn flip(a: __m256d, signs: __m256d) -> __m256d {
+            unsafe { _mm256_xor_pd(a, signs) }
+        }
+        #[inline(always)]
+        fn alternate(a: __m256d, b: __m256d, c: __m256d, plus_first: bool) -> __m256d {
+            unsafe {
+                match (crate::simd::USE_FMA, plus_first) {
+                    (true, false) => _mm256_fmaddsub_pd(a, b, c),
+                    (true, true) => _mm256_fmsubadd_pd(a, b, c),
+                    (false, false) => _mm256_addsub_pd(_mm256_mul_pd(a, b), c),
+                    (false, true) => {
+                        let c = _mm256_xor_pd(c, _mm256_set1_pd(-0.0));
+                        _mm256_addsub_pd(_mm256_mul_pd(a, b), c)
+                    }
+                }
+            }
+        }
+        #[inline(always)]
+        fn transpose([a, b]: [&Interleaved<f64>; 2]) -> [Interleaved<f64>; 2] {
+            unsafe {
+                [
+                    Interleaved(_mm256_permute2f128_pd::<0x20>(a.0, b.0)),
+                    Interleaved(_mm256_permute2f128_pd::<0x31>(a.0, b.0)),
+                ]
+            }
+        }
+        implement!(
+            f64,
+            2,
+            |v| unsafe { _mm256_permute_pd::<0b0101>(v) },
+            alternate,
+            transpose
+        );
+    }
+}
+#[cfg(all(target_feature = "avx", not(feature = "simd-audit-sse2")))]
+pub(crate) use interleaved::Interleaved;

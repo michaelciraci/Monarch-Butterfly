@@ -32,7 +32,8 @@ macro_rules! butterflies {
             15 => coprime::finish::<_, N, INVERSE, 15>($at),
             16 => {
                 let bins = sixteen::<_, N, INVERSE>(from_fn(|i| from_fn(|j| $at(4 * i + j))));
-                from_fn::<_, 16, _>(|k| bins[k % 2][k / 2])
+                let ordered: [_; 16] = from_fn(|k| bins[k % 2][k / 2]);
+                ordered
             },
             17 => odd::<_, N, INVERSE, 17, 8>($at),
             18 => coprime::finish::<_, N, INVERSE, 18>($at),
@@ -447,6 +448,50 @@ pub(super) fn butterfly<
                         let bins: [V; $size] = $bins;
                         *bins.first_chunk::<LEN>().unwrap()
                     },)+
+                    _ => unreachable!(),
+                };
+                kernel
+            }
+        };
+    }
+    let kernel = butterflies!(select, at);
+    kernel(read)
+}
+
+/// `butterfly` that is always inlined. LLVM outlines a selected closure once
+/// several lengths share it, and then returns every column through memory.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[inline(always)]
+pub(super) fn inlined_butterfly<
+    V: MixedValue<Scalar: FftRoots<N>>,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    F: Fn(usize) -> V,
+>(
+    read: F,
+) -> [V; LEN] {
+    macro_rules! select {
+        ($at:ident, $($size:literal => $bins:expr),+ $(,)?) => {
+            const {
+                let kernel: fn(F) -> [V; LEN] = match LEN {
+                    $($size => {
+                        #[inline(always)]
+                        fn named<
+                            V: MixedValue<Scalar: FftRoots<N>>,
+                            const N: usize,
+                            const INVERSE: bool,
+                            const LEN: usize,
+                            F: Fn(usize) -> V,
+                        >($at: F) -> [V; LEN] {
+                            // The library version can be outlined as well.
+                            #[allow(unused_imports)]
+                            use unrolled as from_fn;
+                            let bins: [V; $size] = $bins;
+                            *bins.first_chunk::<LEN>().unwrap()
+                        }
+                        named::<V, N, INVERSE, LEN, F>
+                    })+
                     _ => unreachable!(),
                 };
                 kernel

@@ -2,11 +2,12 @@
 //!
 //! Most radices are a single butterfly. Radix 16 runs as 2 x 8 to limit live
 //! registers. Primes beyond the butterfly catalogue use Rader's algorithm.
-use super::super::super::mixed::has_butterfly;
+use super::super::super::mixed::{has_butterfly, inlined_butterfly as butterfly};
 use super::super::MixedValue;
-use super::{butterfly, Complex, FftRoots, FftScalar, Pack};
+use super::{Complex, FftRoots, FftScalar, Pack};
 use crate::kernels::Rader;
 use crate::planner::RADER_PLANS;
+use core::mem::MaybeUninit;
 
 // The most even split into two butterflies, for Rader's inner transform.
 // With 16 registers, the larger one runs first, without twiddles.
@@ -40,10 +41,50 @@ const fn factor(slot: usize, second: bool) -> usize {
     }
 }
 
+const fn has_rader(r: usize) -> bool {
+    r < RADER_PLANS.slot.len() && RADER_PLANS.slot[r] != usize::MAX && split(r - 1).is_some()
+}
+
 /// Whether a pass can use this radix.
 pub(super) const fn has_radix(r: usize) -> bool {
-    has_butterfly(r)
-        || r < RADER_PLANS.slot.len() && RADER_PLANS.slot[r] != usize::MAX && split(r - 1).is_some()
+    has_butterfly(r) || has_rader(r) || direct_slot(r).is_some()
+}
+
+/// Primes whose length N - 1 has no split. They use the direct kernel.
+pub(super) const DIRECT: [usize; 8] = {
+    let mut primes = [1; 8];
+    let (mut n, mut count) = (37, 0);
+    while n <= crate::MAX_LEN {
+        if crate::factors::is_prime(n) && !has_rader(n) {
+            primes[count] = n;
+            count += 1;
+        }
+        n += 2;
+    }
+    primes
+};
+
+pub(super) const fn direct_slot(r: usize) -> Option<usize> {
+    let mut slot = 0;
+    while slot < DIRECT.len() {
+        if r > 1 && DIRECT[slot] == r {
+            return Some(slot);
+        }
+        slot += 1;
+    }
+    None
+}
+
+/// Storage that is written before it is read. Clearing it would cost a call to
+/// `memset` in every pass, which short transforms notice.
+pub(super) type Work<V, const D: usize> = [MaybeUninit<V>; D];
+
+/// # Safety
+/// Every element must have been written.
+#[inline(always)]
+pub(super) unsafe fn written<V, const D: usize>(work: &Work<V, D>) -> &[V; D] {
+    // SAFETY: MaybeUninit<V> has the layout of V, and the caller wrote it all.
+    unsafe { &*core::ptr::from_ref(work).cast() }
 }
 
 /// Where a kernel reads its inputs and writes its bins. Kernels finish reading
@@ -66,8 +107,11 @@ impl<V: Copy, const D: usize> Port<V> for [V; D] {
 }
 
 /// One D-point transform per SIMD lane. `work` holds values between stages.
-pub(super) trait Kernel: MixedValue {
-    fn run<const D: usize, const INV: bool, IO: Port<Self>>(io: &mut IO, work: &mut [Self; D]);
+///
+/// # Safety
+/// `run` must write every bin from 0 to D - 1.
+pub(super) unsafe trait Kernel: MixedValue {
+    fn run<const D: usize, const INV: bool, IO: Port<Self>>(io: &mut IO, work: &mut Work<Self, D>);
 }
 
 // Twiddles inside a kernel. Borrow tables only where the scalar is concrete.
@@ -143,6 +187,16 @@ fn one<V: MixedValue<Scalar: Stages<D>>, const D: usize, const INV: bool>(io: &m
     }
 }
 
+// A named function, because LLVM outlines a closure that several lengths share.
+// Every column would then pass through memory.
+#[inline(always)]
+fn whole<V: MixedValue<Scalar: Stages<D>>, const D: usize, const INV: bool, IO: Port<V>>(
+    io: &mut IO,
+    _: &mut Work<V, D>,
+) {
+    one::<_, D, INV>(io);
+}
+
 /// Decimation in time with D = P * Q.
 #[inline(always)]
 fn two<
@@ -153,15 +207,15 @@ fn two<
     const Q: usize,
 >(
     io: &mut impl Port<V>,
-    work: &mut [V; D],
+    work: &mut Work<V, D>,
 ) {
     const { assert!(P * Q == D) }
     let rows = work.as_chunks_mut::<P>().0;
     for (j, row) in rows.iter_mut().enumerate() {
-        *row = butterfly::<_, D, INV, P, _>(
+        row.write_copy_of_slice(&butterfly::<_, D, INV, P, _>(
             #[inline(always)]
             |i| io.read(i * Q + j),
-        );
+        ));
     }
     // Each bin u takes one value from every row.
     #[allow(clippy::needless_range_loop)]
@@ -169,7 +223,8 @@ fn two<
         let bins = join::<_, D, INV, P, Q>(
             u,
             #[inline(always)]
-            |j| rows[j][u],
+            // SAFETY: The loop above wrote all Q rows, since P * Q == D.
+            |j| unsafe { rows[j][u].assume_init() },
         );
         for (v, &x) in bins.iter().enumerate() {
             io.write(v * P + u, x);
@@ -181,7 +236,7 @@ fn two<
 struct Permuted<'a, IO, V, const M: usize> {
     outer: &'a IO,
     powers: &'a [usize; M],
-    inner: [V; M],
+    inner: Work<V, M>,
 }
 impl<V: Copy, IO: Port<V>, const M: usize> Port<V> for Permuted<'_, IO, V, M> {
     #[inline(always)]
@@ -190,7 +245,7 @@ impl<V: Copy, IO: Port<V>, const M: usize> Port<V> for Permuted<'_, IO, V, M> {
     }
     #[inline(always)]
     fn write(&mut self, k: usize, v: V) {
-        self.inner[k] = v;
+        self.inner[k].write(v);
     }
 }
 
@@ -205,7 +260,7 @@ fn prime<
     const Q: usize,
 >(
     io: &mut impl Port<V>,
-    work: &mut [V; D],
+    work: &mut Work<V, D>,
 ) {
     const {
         assert!(D == M + 1 && Rader::<D, INV>::POWERS[1] != 0);
@@ -216,10 +271,11 @@ fn prime<
     let mut port = Permuted {
         outer: &*io,
         powers,
-        inner: *work,
+        inner: [MaybeUninit::uninit(); M],
     };
     two::<_, M, false, P, Q>(&mut port, work);
-    let mut inner = port.inner;
+    // SAFETY: `two` writes all M bins.
+    let mut inner = *unsafe { written(&port.inner) };
     let sum = dc.add(inner[0]);
     for (v, w) in inner.iter_mut().zip(&Rader::<D, INV>::NORMALIZED) {
         *v = v.mul_root(Complex::new(
@@ -234,25 +290,103 @@ fn prime<
     }
 }
 
+// Cosines and sines at g^i for i in 0..D - 1.
+struct Powers<T, const D: usize>(core::marker::PhantomData<T>);
+impl<T: FftRoots<D>, const D: usize> Powers<T, D> {
+    const TABLE: [[T; 2]; D] = {
+        let mut table = [[T::ROOT_IM[0]; 2]; D];
+        let mut i = 0;
+        while i + 1 < D {
+            let k = Rader::<D, false>::POWERS[i];
+            table[i] = [T::ROOT_RE[k], T::ROOT_IM[k]];
+            i += 1;
+        }
+        table
+    };
+}
+
+/// Symmetric sums over pairs taken in the order of a primitive root, as in
+/// `kernels::cyclic`, but with one transform per lane.
+#[inline(always)]
+fn direct<V: MixedValue, const D: usize, const INV: bool>(
+    io: &mut impl Port<V>,
+    work: &mut Work<V, D>,
+    powers: &[usize],
+    roots: &[[V::Scalar; 2]],
+) {
+    // Bins that share a pass over the samples. Each needs four accumulators.
+    const BINS: usize = if cfg!(target_arch = "aarch64") { 4 } else { 3 };
+    let half = D / 2;
+    // One check here removes those in the loops.
+    assert!(powers.len() == D && roots.len() == D);
+    let first = io.read(0);
+    let mut dc = first;
+    let (sums, diffs) = work[..2 * half].split_at_mut(half);
+    for (i, (sum, diff)) in sums.iter_mut().zip(&mut *diffs).enumerate() {
+        let (a, b) = (io.read(powers[i]), io.read(powers[i + half]));
+        dc = dc.add(*sum.write(a.add(b)));
+        diff.write(a.sub(b));
+    }
+    // SAFETY: The loop above wrote both halves.
+    let (sums, diffs) = unsafe { (sums.assume_init_ref(), diffs.assume_init_ref()) };
+    io.write(0, dc);
+    let mut k = 0;
+    while k < half {
+        // The last group can repeat bins.
+        let base = k.min(half - BINS);
+        let mut even = [first; BINS];
+        let mut odd = [first.sub(first); BINS];
+        for (i, (&sum, &diff)) in sums.iter().zip(diffs).enumerate() {
+            for b in 0..BINS {
+                let at = i + base + b;
+                let [cos, sin] = roots[at];
+                even[b] = sum.mul_add(cos, even[b]);
+                odd[b] = diff.mul_add(sin, odd[b]);
+            }
+        }
+        for b in 0..BINS {
+            let odd = odd[b].turn::<INV>();
+            io.write(powers[base + b], even[b].add(odd));
+            io.write(powers[base + b + half], even[b].sub(odd));
+        }
+        k += BINS;
+    }
+}
+
 // Every slot of RADER_PLANS. Stable Rust needs literals to index it in a
 // const argument.
 macro_rules! with_rader_slots {
     ($visit:ident $($args:tt)*) => {
         $visit!([0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23
                  24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44
-                 45 46 47] $($args)*)
+                 45 46 47] [0 1 2 3 4 5 6 7] $($args)*)
     };
 }
 pub(super) use with_rader_slots;
 
 // Select before monomorphization, so only the chosen kernel is instantiated.
 macro_rules! select {
-    ([$($slot:literal)*]) => {
+    ([$($slot:literal)*] [$($direct:literal)*] $whole:literal) => {
         const {
-            let f: fn(&mut IO, &mut [Self; D]) = if D == 16 {
-                two::<_, D, INV, 2, 8>
+            let f: fn(&mut IO, &mut Work<Self, D>) = if D == 16 {
+                if $whole {
+                    two::<_, D, INV, 4, 4>
+                } else {
+                    two::<_, D, INV, 2, 8>
+                }
             } else if has_butterfly(D) {
-                |io, _| one::<_, D, INV>(io)
+                whole::<_, D, INV, IO>
+            } else if let Some(slot) = direct_slot(D) {
+                match slot {
+                    $($direct => |io, work| {
+                        // The same length as D, but known to be prime.
+                        const P: usize = DIRECT[$direct];
+                        let powers = const { &Rader::<P, false>::POWERS };
+                        let roots = const { &Powers::<Self::Scalar, P>::TABLE };
+                        direct::<_, D, INV>(io, work, powers, roots)
+                    },)*
+                    _ => unreachable!(),
+                }
             } else {
                 match RADER_PLANS.slot[D] {
                     $($slot => prime::<
@@ -272,18 +406,37 @@ macro_rules! select {
 }
 
 macro_rules! implement {
-    ($t:ty) => {
+    ($t:ty, $value:ty, $whole:literal) => {
         // The scalar is concrete, since Rader needs roots of other lengths.
-        impl Kernel for Pack<$t, <$t as FftScalar>::Simd> {
+        // SAFETY: `one`, `two`, `prime` and `direct` write each bin once or more.
+        unsafe impl Kernel for $value {
             #[inline(always)]
             fn run<const D: usize, const INV: bool, IO: Port<Self>>(
                 io: &mut IO,
-                work: &mut [Self; D],
+                work: &mut Work<Self, D>,
             ) {
-                with_rader_slots!(select)(io, work)
+                with_rader_slots!(select $whole)(io, work)
             }
         }
+    };
+}
+// Split values fill two registers each, so radix 16 goes through memory.
+implement!(f32, Pack<f32, <f32 as FftScalar>::Simd>, false);
+implement!(f64, Pack<f64, <f64 as FftScalar>::Simd>, false);
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx",
+    not(feature = "simd-audit-sse2")
+))]
+mod interleaved {
+    use super::super::x86::Interleaved;
+    use super::*;
+    implement!(f32, Interleaved<f32>, true);
+    implement!(f64, Interleaved<f64>, true);
+}
 
+macro_rules! stages {
+    ($t:ty) => {
         impl<const D: usize> Stages<D> for $t {
             #[inline(always)]
             fn stage<const S: usize, const R: usize, const INV: bool>(
@@ -293,5 +446,5 @@ macro_rules! implement {
         }
     };
 }
-implement!(f32);
-implement!(f64);
+stages!(f32);
+stages!(f64);

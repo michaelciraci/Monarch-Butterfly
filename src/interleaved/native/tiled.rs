@@ -7,12 +7,41 @@ use crate::factors::factorize;
 use core::array::from_fn;
 use core::mem::MaybeUninit;
 
+mod large;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 mod radix;
 pub(crate) mod staged;
 #[cfg(target_arch = "x86_64")]
 mod x86;
+
+/// Whether the staged engine keeps both parts of a sample in one register.
+/// `bytes` is the size of a sample. On AVX this was faster for f32, where a
+/// split pair of vectors needs eight columns. f64 lost to the extra shuffles.
+const fn interleaved(bytes: usize) -> bool {
+    cfg!(all(
+        target_arch = "x86_64",
+        target_feature = "avx",
+        not(feature = "simd-audit-sse2")
+    )) && bytes == 8
+}
+
+/// The value type that `interleaved` selects.
+trait Layout<T> {
+    type Value;
+}
+struct Select<const INTERLEAVED: bool>;
+impl<T: FftScalar> Layout<T> for Select<false> {
+    type Value = Pack<T, T::Simd>;
+}
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx",
+    not(feature = "simd-audit-sse2")
+))]
+impl<T: FftScalar> Layout<T> for Select<true> {
+    type Value = x86::Interleaved<T>;
+}
 
 pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
     fn split(x: &[Complex<T>; W]) -> (Self::Vector, Self::Vector);

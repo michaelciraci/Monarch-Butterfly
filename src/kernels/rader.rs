@@ -159,15 +159,15 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         output: &mut [Complex<T>; N],
         kernel: &[Complex<T>; M],
     ) {
-        const { assert!(Self::GENERATOR != 0 && M >= 2 * Self::LEN - 1 && interleaved::supports(M)) }
+        const { assert!(Self::GENERATOR != 0 && M >= 2 * Self::LEN - 1 && T::STAGED) }
         let zero = Complex::new(T::zero(), T::zero());
         let mut values = [zero; M];
         let mut spectrum = [zero; M];
         gather(input, &Self::POWERS[..Self::LEN], &mut values[..Self::LEN]);
-        interleaved::apply::<T, M, false, false>(&values, &mut spectrum);
+        T::try_staged::<false>(&values, &mut spectrum);
         output[0] = input[0] + spectrum[0];
         interleaved::multiply_spectrum(&mut spectrum, kernel, core::convert::identity);
-        interleaved::apply::<T, M, true, false>(&spectrum, &mut values);
+        T::try_staged::<true>(&spectrum, &mut values);
         for i in 0..Self::LEN {
             let tail = if i + 1 < Self::LEN {
                 values[i + Self::LEN]

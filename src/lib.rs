@@ -3,9 +3,8 @@
 //! Fixed-size FFTs. The planner selects a kernel at compile time.
 //!
 //! Lengths from 1 to 200 are always supported. Above 200, `f32` and `f64`
-//! transforms on AArch64 and x86-64 support every length whose prime factors
-//! are at most 199 and not 83, 107, 149, 167, 173 or 179. Any other length is
-//! a compile error.
+//! transforms on AArch64 and x86-64 support every length up to 1,000 and nearly
+//! all longer ones. Any other length is a compile error.
 //!
 //! Interleaved kernels operate directly on complex samples. Split kernels
 //! work with separate real and imaginary arrays.
@@ -43,10 +42,10 @@ const MAX_SIMD_LANES: usize = 16;
 ///
 /// ```compile_fail
 /// # use num_complex::Complex;
-/// // 211 is a prime above 199.
-/// let input = [Complex::new(0.0_f32, 0.0); 211];
+/// // The first length without a plan.
+/// let input = [Complex::new(0.0_f32, 0.0); 2879];
 /// let mut output = input;
-/// monarch_butterfly::fft::<211, _>(&input, &mut output);
+/// monarch_butterfly::fft::<2879, _>(&input, &mut output);
 /// ```
 ///
 /// # Panics
@@ -156,7 +155,7 @@ impl FftScalar for f64 {
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 
-    /// Whether `try_staged` supports this length. Only set above `MAX_LEN`.
+    /// Whether the staged engine runs this length.
     const STAGED: bool = false;
 
     /// One pass per radix, for lengths beyond the tuned planner.
@@ -243,13 +242,16 @@ macro_rules! impl_fft_roots {
     ($scalar:ty, $narrow:ident) => {
         impl<const N: usize> FftRoots<N> for $scalar {
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-            const STAGED: bool = N > MAX_LEN
-                && interleaved::native::tiled::staged::plan(
-                    N,
-                    <Self::Simd as SimdBackend<Self>>::LANES,
-                    size_of::<Complex<Self>>(),
-                )
-                .is_some();
+            const STAGED: bool = planner::prefer_staged(
+                N,
+                <Self::Simd as SimdBackend<Self>>::LANES,
+                size_of::<Self>(),
+            ) && interleaved::native::tiled::staged::plan(
+                N,
+                <Self as interleaved::native::tiled::staged::Staged>::LANES,
+                size_of::<Complex<Self>>(),
+            )
+            .is_some();
 
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             #[inline(always)]

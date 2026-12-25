@@ -84,9 +84,59 @@ pub(crate) const fn padded_rader(n: usize) -> bool {
 }
 
 /// Primes that can use the compact direct kernel. Smaller ones have their own
-/// butterflies.
+/// butterflies, which were faster below these measured limits.
 pub(crate) const fn supports_cyclic(n: usize) -> bool {
-    n >= 37 && n <= MAX_LEN && is_prime(n)
+    let smallest = if !cfg!(target_arch = "x86_64") {
+        37
+    } else if crate::simd::USE_FMA {
+        31
+    } else {
+        29
+    };
+    n >= smallest && n <= MAX_LEN && is_prime(n)
+}
+
+/// Whether the staged engine runs this length. Above `MAX_LEN` nothing else
+/// can. Below it, the engine runs a large prime factor P one column at a time
+/// in its own kernel. That beats vectors of columns once P is large enough.
+/// `lanes` is the number of scalars in a vector.
+pub(crate) const fn prefer_staged(n: usize, lanes: usize, scalar: usize) -> bool {
+    if n > MAX_LEN {
+        return true;
+    }
+    if cfg!(target_arch = "x86_64") && crate::simd::USE_FMA && n == 128 {
+        return true;
+    }
+    let plan = factorize(n);
+    if plan.len < 2 {
+        return false;
+    }
+    let p = plan.factors[plan.len - 1];
+    let columns = n / p;
+    if p >= 37 && (cfg!(target_arch = "aarch64") || lanes * scalar >= 32) {
+        return true;
+    }
+    if cfg!(target_arch = "aarch64") {
+        // Here the older plans have to split the columns into two vectors.
+        return p >= 29 && scalar == 4 && columns > lanes;
+    }
+    if !cfg!(target_arch = "x86_64") || lanes * scalar != 16 || p < 29 {
+        return false;
+    }
+    // SSE2. Rader works in rows of four samples, so partial rows cost it more.
+    let whole_rows = p >= 37 && (p - 1).is_multiple_of(4);
+    if scalar == 4 {
+        return whole_rows;
+    }
+    match columns {
+        // Rader needs a fast transform of length P - 1.
+        2 => {
+            let inner = factorize(p - 1);
+            inner.factors[inner.len - 1] <= 13
+        }
+        3 => p < 37,
+        _ => whole_rows && !columns.is_multiple_of(3),
+    }
 }
 
 #[inline(always)]
@@ -99,7 +149,7 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
         assert!(
             N <= MAX_LEN || T::STAGED,
             "unsupported FFT length: above 200, only f32 and f64 on AArch64 and x86-64, \
-             with prime factors up to 199 other than 83, 107, 149, 167, 173 and 179"
+             and a few lengths with large prime factors are missing"
         );
     }
     let input: &[_; N] = input.try_into().expect("input length must match FFT size");
@@ -111,10 +161,10 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     // end at MAX_LEN.
     type Run<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
     let run = const {
-        if N <= MAX_LEN {
-            small::<N, INVERSE, T> as Run<T, N>
-        } else {
+        if T::STAGED {
             large::<N, INVERSE, T> as Run<T, N>
+        } else {
+            small::<N, INVERSE, T> as Run<T, N>
         }
     };
     run(input, output)
@@ -257,13 +307,12 @@ const fn prefer_interleaved_rader<T: FftScalar>(n: usize, lanes: usize) -> bool 
 }
 
 /// Whether to use Rader with a zero-padded convolution. FMA makes the direct
-/// kernel as fast, and two f64 lanes gain too little from the longer transform.
+/// kernel as fast. With two f64 lanes it also beats the packed inner transform.
 #[cfg(target_arch = "x86_64")]
 const fn prefer_padded_rader<T: FftScalar>(n: usize, lanes: usize) -> bool {
     padded_rader(n)
         && !crate::simd::USE_FMA
-        && matches!(lanes, 4 | 8)
-        && !prefer_interleaved_rader::<T>(n, lanes)
+        && (lanes == 2 || matches!(lanes, 4 | 8) && !prefer_interleaved_rader::<T>(n, lanes))
 }
 
 /// Whether a prime should use the compact direct kernel. It beats the plain
@@ -572,10 +621,10 @@ fn cyclic_scope() {
                     prefer_interleaved_rader::<f64>(n, lanes),
                 ),
             ] {
-                if lanes == 1 || n < 37 || !is_prime(n) {
+                if lanes == 1 || !supports_cyclic(n) {
                     assert!(!cyclic);
                 } else {
-                    assert!(cyclic || rader);
+                    assert!(cyclic || rader, "{n} with {lanes} lanes");
                 }
             }
         }
@@ -592,8 +641,36 @@ fn cyclic_scope() {
         assert_eq!(prefer_padded_rader::<f32>(n, 8), padded);
         // Packed Rader handles 173.
         assert_eq!(prefer_padded_rader::<f64>(n, 4), padded && n != 173);
-        assert!(!prefer_padded_rader::<f64>(n, 2));
+        assert_eq!(prefer_padded_rader::<f64>(n, 2), padded);
     }
+}
+
+#[test]
+fn staged_scope() {
+    for n in 1..=MAX_LEN {
+        for (lanes, scalar) in [(4, 4), (2, 8), (8, 4), (4, 8)] {
+            if is_prime(n) || factorize(n).len < 2 {
+                assert!(!prefer_staged(n, lanes, scalar));
+            }
+        }
+    }
+    let x86 = cfg!(target_arch = "x86_64");
+    let arm = cfg!(target_arch = "aarch64");
+    assert!(prefer_staged(201, 1, 4));
+    assert_eq!(prefer_staged(128, 4, 8), x86 && crate::simd::USE_FMA);
+    for n in [74, 148, 185] {
+        assert_eq!(prefer_staged(n, 2, 8), x86 || arm);
+        assert_eq!(prefer_staged(n, 8, 4), x86 || arm);
+    }
+    // 47 - 1 and 59 - 1 have no fast transform.
+    assert_eq!(prefer_staged(94, 2, 8), arm);
+    assert_eq!(prefer_staged(118, 2, 8), arm);
+    for n in [58, 62, 87, 93] {
+        assert_eq!(prefer_staged(n, 2, 8), x86);
+        assert!(!prefer_staged(n, 4, 4));
+    }
+    assert_eq!(prefer_staged(145, 4, 4), arm);
+    assert!(!prefer_staged(145, 2, 8));
 }
 
 #[cfg(test)]

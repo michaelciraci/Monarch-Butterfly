@@ -10,7 +10,10 @@ use crate::simd::{gather, scatter};
 use crate::{Complex, FftRoots, SimdBackend, MAX_LEN, MAX_SIMD_LANES};
 
 /// Cosines and sines at g^i, repeated far enough to fill the last vector.
-pub(crate) type CyclicRoots<T> = [[T; MAX_LEN + MAX_SIMD_LANES]; 2];
+/// Aligned to stay within one page. Every bin slides over the table, and a
+/// page boundary inside it made some builds up to 40% slower.
+#[repr(align(4096))]
+pub(crate) struct CyclicRoots<T>([[T; MAX_LEN + MAX_SIMD_LANES]; 2]);
 
 pub(crate) const fn roots<T: FftRoots<N>, const N: usize>() -> CyclicRoots<T> {
     let mut table = [[T::ROOT_RE[0]; MAX_LEN + MAX_SIMD_LANES]; 2];
@@ -21,7 +24,7 @@ pub(crate) const fn roots<T: FftRoots<N>, const N: usize>() -> CyclicRoots<T> {
         table[1][i] = T::ROOT_IM[k];
         i += 1;
     }
-    table
+    CyclicRoots(table)
 }
 
 // Four accumulators per vector of bins. Leave registers for the samples and
@@ -62,8 +65,8 @@ fn block<T: FftRoots<N>, const N: usize, const B: usize>(
             // covers.
             let (cos, sin) = unsafe {
                 (
-                    T::Simd::load(roots[0].as_ptr().add(at)),
-                    T::Simd::load(roots[1].as_ptr().add(at)),
+                    T::Simd::load(roots.0[0].as_ptr().add(at)),
+                    T::Simd::load(roots.0[1].as_ptr().add(at)),
                 )
             };
             even_re[b] = T::Simd::mul_add(sr, cos, even_re[b]);
