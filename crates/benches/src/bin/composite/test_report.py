@@ -22,15 +22,13 @@ class ReportTests(unittest.TestCase):
         text = self.render([sample('cooley-tukey', 16, 200),
                             sample('cooley-tukey', 32, 100),
                             sample('blocked-cooley-tukey', 32, 110),
-                            sample('staged', 16, 90),
-                            sample('thin8', 8, 80)])
+                            sample('staged', 16, 90)])
         self.assertIn('blocked | 1 | 0 | 1.100 | 1.100', text)
         self.assertIn('staged | 1 | 1 | 0.900 | 0.900', text)
-        self.assertIn('thin8 | 1 | 1 | 0.800 | 0.800', text)
 
     def test_invalid_trials(self):
         one = sample('cooley-tukey', 32, 100)
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             self.render([one, one])
         with self.assertRaisesRegex(ValueError, 'incomplete'):
-            self.render([one, sample('thin8', 8, 80, trial=2)])
+            self.render([one, sample('staged', 16, 90, trial=2)])

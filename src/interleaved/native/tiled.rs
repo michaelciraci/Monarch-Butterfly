@@ -9,8 +9,6 @@ use core::mem::MaybeUninit;
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
-#[cfg(feature = "planner-audit-power-eight")]
-pub(crate) mod power;
 mod radix;
 pub(crate) mod staged;
 #[cfg(target_arch = "x86_64")]
@@ -241,9 +239,9 @@ pub(crate) fn transform<
     output: &mut [Complex<T>; N],
 ) {
     if const { H < W } {
-        passes::<T, B, N, INVERSE, H, C, W, W, false>(input, output);
+        passes::<T, B, N, INVERSE, H, C, W, W>(input, output);
     } else {
-        passes::<T, B, N, INVERSE, H, C, W, H, false>(input, output);
+        passes::<T, B, N, INVERSE, H, C, W, H>(input, output);
     }
 }
 
@@ -254,22 +252,16 @@ fn column_fft<
     const N: usize,
     const INVERSE: bool,
     const D: usize,
-    const POWER: bool,
     F: Fn(usize) -> Pack<T, B>,
 >(
     bins: &mut [MaybeUninit<Pack<T, B>>; D],
     read: F,
 ) -> &[Pack<T, B>] {
-    // Select before monomorphization. The small butterfly catalogue is bounded.
+    // Calling through a pointer keeps LLVM's inlining choices at prime lengths.
     let run = const {
         type Kernel<V, Reader, const LEN: usize> = fn(&mut [MaybeUninit<V>; LEN], Reader) -> &[V];
-        let kernel: Kernel<Pack<T, B>, F, D> = match POWER {
-            #[cfg(feature = "planner-audit-power-eight")]
-            true => |out, read| power::columns::<T, _, N, INVERSE, D>(out, read),
-            _ => |out, read| {
-                out.write_copy_of_slice(&butterfly::<Pack<T, B>, N, INVERSE, D, F>(read))
-            },
-        };
+        let kernel: Kernel<Pack<T, B>, F, D> =
+            |out, read| out.write_copy_of_slice(&butterfly::<Pack<T, B>, N, INVERSE, D, F>(read));
         kernel
     };
     run(bins, read)
@@ -285,23 +277,14 @@ fn passes<
     const C: usize,
     const W: usize,
     const STRIDE: usize,
-    const POWER: bool,
 >(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
     assert_eq!(B::LANES, W);
     assert_eq!(H * C, N);
-    let initial = if POWER {
-        const {
-            assert!(!POWER || (H == STRIDE && H.is_multiple_of(W) && C.is_multiple_of(W)));
-        }
-        MaybeUninit::uninit()
-    } else {
-        MaybeUninit::new(T::zero())
-    };
-    let mut re = [[initial; STRIDE]; C];
-    let mut im = [[initial; STRIDE]; C];
+    let mut re = [[T::zero(); STRIDE]; C];
+    let mut im = [[T::zero(); STRIDE]; C];
     let (wr, wi) = T::split_roots::<H, C>();
     let load = |row: &[T], c: usize| {
         let lanes = row[c..].first_chunk::<W>().unwrap();
@@ -314,16 +297,11 @@ fn passes<
         re: B::splat(T::zero()),
         im: B::splat(T::zero()),
     };
-    let slot = if POWER && cfg!(feature = "planner-audit-power-nozero") {
-        MaybeUninit::uninit()
-    } else {
-        MaybeUninit::new(zero)
-    };
-    let mut storage = [slot; H];
+    let mut storage = [MaybeUninit::new(zero); H];
     first_tiles::<H, C, W>(
         #[inline(always)]
         |c, columns| {
-            let bins = column_fft::<T, B, N, INVERSE, H, POWER, _>(&mut storage, |r| {
+            let bins = column_fft::<T, B, N, INVERSE, H, _>(&mut storage, |r| {
                 let (re, im) = B::split(input[r * C + c..].first_chunk().unwrap());
                 Pack { re, im }
             });
@@ -360,28 +338,17 @@ fn passes<
                     let dst_im = im[c + j][r..].first_chunk_mut::<W>().unwrap();
                     // SAFETY: Each destination is a complete writable vector.
                     unsafe {
-                        B::store(dst_re.as_mut_ptr().cast(), real[j]);
-                        B::store(dst_im.as_mut_ptr().cast(), imag[j]);
+                        B::store(dst_re.as_mut_ptr(), real[j]);
+                        B::store(dst_im.as_mut_ptr(), imag[j]);
                     }
                 }
             }
         },
     );
-    // SAFETY: Small plans initialize both matrices before the first pass.
-    // Power plans have exact W-by-W tiles. first_tiles visits every column
-    // group with lanes 0..W, and start visits every row group without
-    // overlap or padding. The two stores above fill every element of both
-    // matrices before this point. MaybeUninit<T> has the layout of T.
-    let (re, im) = unsafe {
-        (
-            &*re.as_ptr().cast::<[[T; STRIDE]; C]>(),
-            &*im.as_ptr().cast::<[[T; STRIDE]; C]>(),
-        )
-    };
-    let mut storage = [slot; C];
+    let mut storage = [MaybeUninit::new(zero); C];
     for g in 0..H.div_ceil(W) {
         let c = start::<H, W>(g);
-        let bins = column_fft::<T, B, N, INVERSE, C, POWER, _>(&mut storage, |r| Pack {
+        let bins = column_fft::<T, B, N, INVERSE, C, _>(&mut storage, |r| Pack {
             re: load(&re[r], c),
             im: load(&im[r], c),
         });

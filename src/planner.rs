@@ -9,15 +9,6 @@ use crate::kernels::{
 };
 use crate::{interleaved, Complex, FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_LEN};
 
-pub(crate) const fn audit_power(n: usize) -> bool {
-    cfg!(all(
-        feature = "planner-audit-power-eight",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    )) && n >= 256
-        && n <= 16384
-        && n.is_power_of_two()
-}
-
 // Standalone schedules only. On SSE2, the unrolled passes improved both
 // directions in every paired f32 trial at these lengths. Keep f64 tiled.
 #[cfg(any(target_arch = "x86_64", test))]
@@ -66,46 +57,36 @@ pub(crate) const fn precompute_rader_f32(lanes: usize) -> bool {
 }
 
 // Four-lane tails won in both directions on all four AVX and AVX+FMA
-// runners for these standalone primes and their 2p and 3p stages.
+// runners for the primes 37 and 41 as 2p and 3p stages.
 pub(crate) const fn narrow_prime_tail(n: usize, lanes: usize) -> bool {
-    cfg!(target_arch = "x86_64") && lanes == 8 && matches!(n, 37 | 41 | 74 | 82 | 123)
+    cfg!(target_arch = "x86_64") && lanes == 8 && matches!(n, 74 | 82 | 123)
 }
 
-// f32 only. Match the outer length, including the measured 2p and 3p cases.
+// f32 only. Match the outer length of the measured 2p and 3p stages.
 // SSE2 always overlaps. That was measured when its scalar tail still called
 // fmaf, and has not been timed against the cheaper tail. The AVX lengths
-// improved by >5% in every trial on EPYC AVX and Xeon AVX+FMA. The NEON
-// lengths won on Neoverse N2 and Apple.
+// improved by >5% in every trial on EPYC AVX and Xeon AVX+FMA.
 pub(crate) const fn overlap_prime_tail(n: usize, lanes: usize) -> bool {
-    if cfg!(target_arch = "aarch64") {
-        return lanes == 4 && matches!(n, 149 | 167 | 173);
-    }
-    cfg!(target_arch = "x86_64")
-        && (lanes == 4
-            || lanes == 8 && matches!(n, 43 | 107 | 122 | 146 | 149 | 167 | 173 | 178 | 183))
-}
-
-// Group a prime's coefficients by frequency once both tables outgrow a 32 KiB
-// L1 cache, from 92 points in f64. In f32, grouping would rule out overlapping
-// tails, which matter more.
-pub(crate) const fn block_prime_table(n: usize, scalar_bytes: usize) -> bool {
-    let half = n / 2;
-    scalar_bytes == 8 && 2 * half * half * scalar_bytes > 32 * 1024
+    cfg!(target_arch = "x86_64") && (lanes == 4 || lanes == 8 && matches!(n, 122 | 146 | 178 | 183))
 }
 
 // With hardware FMA, two independent multiply-adds beat a scale and two adds.
 // NEON varied by CPU and keeps the latter.
-#[cfg(target_arch = "x86_64")]
 pub(crate) const FUSED_RADIX3: bool = crate::simd::USE_FMA;
-#[cfg(not(target_arch = "x86_64"))]
-pub(crate) const FUSED_RADIX3: bool = false;
 
-/// Inner length of the zero-padded Rader transform for SSE2 f32. These primes
-/// have no fast transform of length N - 1.
+/// Inner length of the zero-padded Rader transform for x86 without FMA. These
+/// primes have no fast transform of length N - 1.
 #[cfg(target_arch = "x86_64")]
 pub(crate) const PADDED_RADER: usize = 360;
+#[cfg(target_arch = "x86_64")]
 pub(crate) const fn padded_rader(n: usize) -> bool {
-    cfg!(target_arch = "x86_64") && matches!(n, 167 | 173 | 179)
+    matches!(n, 167 | 173 | 179)
+}
+
+/// Primes that can use the compact direct kernel. Smaller ones have their own
+/// butterflies.
+pub(crate) const fn supports_cyclic(n: usize) -> bool {
+    n >= 37 && n <= MAX_LEN && is_prime(n)
 }
 
 #[inline(always)]
@@ -116,7 +97,7 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     const {
         assert!(N >= 1, "FFT length must be at least 1");
         assert!(
-            N <= MAX_LEN || audit_power(N) || T::STAGED,
+            N <= MAX_LEN || T::STAGED,
             "unsupported FFT length: above 200, only f32 and f64 on AArch64 and x86-64, \
              with prime factors up to 199 other than 83, 107, 149, 167, 173 and 179"
         );
@@ -130,21 +111,11 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     // end at MAX_LEN.
     type Run<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
     let run = const {
-        let plan = if N <= MAX_LEN {
+        if N <= MAX_LEN {
             small::<N, INVERSE, T> as Run<T, N>
         } else {
             large::<N, INVERSE, T> as Run<T, N>
-        };
-        #[cfg(all(
-            feature = "planner-audit-power-eight",
-            any(target_arch = "aarch64", target_arch = "x86_64")
-        ))]
-        let plan = if audit_power(N) {
-            large_power::<N, INVERSE, T> as Run<T, N>
-        } else {
-            plan
-        };
-        plan
+        }
     };
     run(input, output)
 }
@@ -156,21 +127,6 @@ fn large<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
 ) {
     let done = T::try_staged::<INVERSE>(input, output);
     debug_assert!(done, "transform checks for a staged plan");
-}
-
-#[cfg(all(
-    feature = "planner-audit-power-eight",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-#[inline(always)]
-fn large_power<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-) {
-    assert!(
-        T::try_power::<INVERSE>(input, output),
-        "the power audit supports f32 and f64"
-    );
 }
 
 #[inline(always)]
@@ -195,9 +151,12 @@ fn small<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     }
 
     #[cfg(target_arch = "x86_64")]
-    if const { padded_rader(N) && T::Simd::LANES == 4 && size_of::<T>() == 4 }
+    if const { prefer_padded_rader::<T>(N, T::Simd::LANES) }
         && T::try_padded_rader::<INVERSE>(input, output)
     {
+        return;
+    }
+    if const { prefer_cyclic::<T>(N, T::Simd::LANES) } && T::try_cyclic::<INVERSE>(input, output) {
         return;
     }
 
@@ -295,6 +254,49 @@ const fn prefer_interleaved_rader<T: FftScalar>(n: usize, lanes: usize) -> bool 
     // samples. Rader pays for two FFTs and a pointwise product.
     let m = n - 1;
     m / 2 > 2 * factorize(m).radix_sum() + 1
+}
+
+/// Whether to use Rader with a zero-padded convolution. FMA makes the direct
+/// kernel as fast, and two f64 lanes gain too little from the longer transform.
+#[cfg(target_arch = "x86_64")]
+const fn prefer_padded_rader<T: FftScalar>(n: usize, lanes: usize) -> bool {
+    padded_rader(n)
+        && !crate::simd::USE_FMA
+        && matches!(lanes, 4 | 8)
+        && !prefer_interleaved_rader::<T>(n, lanes)
+}
+
+/// Whether a prime should use the compact direct kernel. It beats the plain
+/// symmetric kernel at every length it supports, so only Rader competes.
+const fn prefer_cyclic<T: FftScalar>(n: usize, lanes: usize) -> bool {
+    if !supports_cyclic(n) || !matches!(lanes, 2 | 4 | 8) {
+        return false;
+    }
+    if !prefer_interleaved_rader::<T>(n, lanes) {
+        return true;
+    }
+    // Packed inner transforms suit AVX without FMA. The rule below overprices
+    // their large prime factor.
+    #[cfg(target_arch = "x86_64")]
+    if matches!(rader_inner(n - 1), Some(RaderInner::Packed)) {
+        return crate::simd::USE_FMA;
+    }
+    // With 128-bit vectors Rader was faster almost everywhere it is offered.
+    // AVX halves the direct sums but not Rader's shuffles, and FMA halves
+    // them again.
+    if lanes * size_of::<T>() < 32 {
+        return false;
+    }
+    let half = n / 2;
+    let direct: usize = half * half.next_multiple_of(lanes);
+    let rader: usize = (n - 1) * factorize(n - 1).radix_sum();
+    // Fitted over all primes. Rader works in rows of four samples. A whole row
+    // fills an f32 vector, so partial rows cost it half as much again.
+    let mut factor: usize = if crate::simd::USE_FMA { 24 } else { 14 };
+    if lanes == 8 && !(n - 1).is_multiple_of(4) {
+        factor += factor / 2;
+    }
+    10 * direct < factor * rader
 }
 
 // The generic inner FFT handles small-radix factors up to 11.
@@ -540,34 +542,57 @@ fn precomputed_rader_scope() {
 }
 
 #[test]
-fn prime_table_scope() {
+fn prime_tail_scope() {
+    let x86 = cfg!(target_arch = "x86_64");
     for n in 1..=MAX_LEN {
-        assert!(!block_prime_table(n, 4));
-        assert_eq!(block_prime_table(n, 8), n >= 92);
+        assert_eq!(overlap_prime_tail(n, 4), x86);
+        assert!(!overlap_prime_tail(n, 2));
+        assert!(!narrow_prime_tail(n, 4));
+        assert!(!(narrow_prime_tail(n, 8) && overlap_prime_tail(n, 8)));
+    }
+    for n in [74, 82, 123] {
+        assert_eq!(narrow_prime_tail(n, 8), x86);
+    }
+    for n in [122, 146, 178, 183] {
+        assert_eq!(overlap_prime_tail(n, 8), x86);
     }
 }
 
 #[test]
-fn prime_tail_scope() {
+fn cyclic_scope() {
     for n in 1..=MAX_LEN {
-        assert_eq!(
-            overlap_prime_tail(n, 4),
-            cfg!(target_arch = "x86_64")
-                || cfg!(target_arch = "aarch64") && matches!(n, 149 | 167 | 173)
-        );
-        assert!(!overlap_prime_tail(n, 2));
+        for lanes in [1, 2, 4, 8] {
+            for (cyclic, rader) in [
+                (
+                    prefer_cyclic::<f32>(n, lanes),
+                    prefer_interleaved_rader::<f32>(n, lanes),
+                ),
+                (
+                    prefer_cyclic::<f64>(n, lanes),
+                    prefer_interleaved_rader::<f64>(n, lanes),
+                ),
+            ] {
+                if lanes == 1 || n < 37 || !is_prime(n) {
+                    assert!(!cyclic);
+                } else {
+                    assert!(cyclic || rader);
+                }
+            }
+        }
     }
-    for n in [37, 41, 74, 82, 123] {
-        assert_eq!(narrow_prime_tail(n, 8), cfg!(target_arch = "x86_64"));
-        assert!(!narrow_prime_tail(n, 4));
-        assert!(!overlap_prime_tail(n, 8));
+    // No fast transform of length N - 1, or a cheap one.
+    for n in [83, 107, 167, 179] {
+        assert!(prefer_cyclic::<f32>(n, 8) && prefer_cyclic::<f64>(n, 2));
     }
-    for n in [43, 107, 122, 146, 149, 167, 173, 178, 183] {
-        assert!(!narrow_prime_tail(n, 8));
-        assert_eq!(overlap_prime_tail(n, 8), cfg!(target_arch = "x86_64"));
-    }
-    for n in [17, 37, 61, 97, 179, 194] {
-        assert!(!overlap_prime_tail(n, 8));
+    assert!(!prefer_cyclic::<f32>(193, 8) && !prefer_cyclic::<f64>(193, 4));
+    #[cfg(target_arch = "x86_64")]
+    for n in 1..=MAX_LEN {
+        let padded = !crate::simd::USE_FMA && matches!(n, 167 | 173 | 179);
+        assert_eq!(prefer_padded_rader::<f32>(n, 4), padded);
+        assert_eq!(prefer_padded_rader::<f32>(n, 8), padded);
+        // Packed Rader handles 173.
+        assert_eq!(prefer_padded_rader::<f64>(n, 4), padded && n != 173);
+        assert!(!prefer_padded_rader::<f64>(n, 2));
     }
 }
 

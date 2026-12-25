@@ -20,6 +20,25 @@ RADICES = (*range(2, 22), 23, 24, 25, 28, 29, 31)
 INTERLEAVED_SIZES = {h * w for h in RADICES for w in RADICES if w >= 4 and h * w <= 256}
 
 
+def compact_prime(n, precision, backend, rader):
+    """Mirrors planner::prefer_cyclic for the SIMD backends."""
+    if n < 37 or factors(n) != [n]:
+        return False
+    if not rader:
+        return True
+    if backend not in ('AVX', 'AVX+FMA'):
+        return False
+    if rader == 'packed-rader':
+        return backend == 'AVX+FMA'
+    lanes = 8 if precision == 'f32' else 4
+    half = n // 2
+    direct = half * -(-half // lanes) * lanes
+    factor = 24 if backend == 'AVX+FMA' else 14
+    if lanes == 8 and (n - 1) % 4:
+        factor += factor // 2
+    return 10 * direct < factor * (n - 1) * sum(factors(n - 1))
+
+
 def planner(n, precision, interleaved, backend=None, direction=None):
     # Mirrors standalone production dispatch with no audit features.
     if backend in ('SSE2', 'AVX', 'AVX+FMA'):
@@ -50,13 +69,21 @@ def planner(n, precision, interleaved, backend=None, direction=None):
         if h == 4 or (h == 3 and backend == 'SSE2' and precision == 'f64'):
             return 'interleaved-composite'
     prime = len(fs) == 1
+    rader = None
     if interleaved and prime and precision == 'f64' and (n - 1) % 4 == 0:
         width = (n - 1) // 4
         if width > 31 and factors(width) == [width]:
-            return 'packed-rader'
+            rader = 'packed-rader'
     if interleaved and prime and n >= 17 and n - 1 in INTERLEAVED_SIZES:
         if (n - 1) // 2 > 2 * sum(factors(n - 1)) + 1:
-            return 'interleaved-rader'
+            rader = 'interleaved-rader'
+    if interleaved and not rader and n in (167, 173, 179) and (
+            backend == 'AVX' or backend == 'SSE2' and precision == 'f32'):
+        return 'padded-rader'
+    if interleaved and compact_prime(n, precision, backend, rader):
+        return 'compact-prime'
+    if rader:
+        return rader
     if n == 1:
         return 'identity'
     if n & (n - 1) == 0:

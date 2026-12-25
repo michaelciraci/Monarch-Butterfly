@@ -34,16 +34,13 @@ Public dispatch uses the staged engine at these lengths.
 | cooley-tukey, good-thomas | Original single-column loop using the public butterflies |
 | blocked-… | Same first pass and butterflies, gathering and writing four neighboring columns per block |
 | staged | [One pass per radix](../../src/interleaved/native/tiled/staged.rs) with factors computed from the length, reusing the output |
-| block8, thin8 | Existing balanced and eight-row radix-8 power controls with a full split intermediate on the stack |
 
-Use the feature above by itself so other power experiments do not change
-the control implementations. The experiment targets x86-64 and AArch64.
+The experiment targets x86-64 and AArch64.
 
 The catalogue samples 24 lengths including every power of two from 256
 through 16,384. Each precision and direction tests 75 original shapes,
-75 blocked shapes, 14 power controls and 24 staged lengths. The release
-test requests a 256 KiB thread stack for the output-reusing methods.
-Power controls run in a separate test with the ordinary test thread stack.
+75 blocked shapes and 24 staged lengths. The release test requests a
+256 KiB thread stack.
 Each candidate checks a last-index impulse and seeded complex data against
 RustFFT, with NaN-filled destinations and an immutable input check. These
 tests do not measure peak stack use.
@@ -55,7 +52,7 @@ iteration count until a batch takes at least 3 ms. The report selects
 the lowest median Monarch time per length, precision and direction and
 reports the median paired time ratio against RustFFT. The second table
 compares each blocked method against the original algorithm with the same
-factor order. Staged and the power controls use the fastest original shape.
+factor order. Staged uses the fastest original shape.
 Ratios use matching trial numbers and then geometric means across cases.
 These results estimate the best observed choices without training a planner.
 
@@ -86,50 +83,6 @@ to use the automatic runs for both revisions.
 Use `scorecard.py --auto` for historical comparisons and shards without
 SSE samples. Use `--sse` for the isolated SSE row. Forced SSE2 runs in
 Plan Lab use SSE4.1.
-
-### Power-of-two decomposition study
-
-Run the seven powers from 256 through 16384 on native ARM64 or x86-64.
-Use `--sizes 4096,8192` to time a subset. These audit builds
-replace the staged engine at these lengths only.
-
-```sh
-python3 -B crates/benches/quick.py --powers --accuracy --trials 12 \
-  --output target/scale-powers.json
-python3 -B crates/benches/power_asm.py --output target/scale-assembly
-```
-
-| Build | Plan | Shape at 8192 |
-|---|---|---|
-| default | Split the address bits evenly, radix-8 stages (`block8` in the composite benchmark) | 128 × 64 |
-| thin8 | Radix-8 first pass followed by long SIMD columns | 8 × 1024 |
-| nozero | default with column scratch left uninitialized | 128 × 64 |
-| thin8-nozero | thin8 with column scratch left uninitialized | 8 × 1024 |
-
-Each plan loads the first butterfly in digit order, multiplies by cross
-twiddles while transposing full SIMD tiles, and joins the second pass
-directly into the output. Each pass reuses a column buffer. The two passes
-share a split intermediate matrix. Residual stages use radix-2 or radix-4.
-
-The first command records paired trials in `scale-powers.json`. Use each
-`/ref` column to judge wins against RustFFT and `/default` for the paired
-effect. The last ratio isolates zero initialization in thin8. Four trials
-balance launch positions once. Accuracy uses broadband input per component
-and the high-dynamic-range ramp by relative L2 error.
-
-Optional `--perf` starts a separate process per case after timing and
-stores raw Linux perf CSV for user-mode cycles, instructions and cache
-events over 2048 transforms. Startup is included in the counters. On hosts
-without perf, check `perf.unavailable`.
-
-`scale-assembly/` contains compressed assembly and JSON per build for
-isolated Monarch wrappers. Linux native probes include symbol bytes from
-`nm`. LLVM reports stack frame bytes, excluding callees. Memory sites,
-stack references, shuffles and references to memory routines are static
-counts. Loop trips, indirect calls and cache behavior require separate
-measurement. To inspect x86 code on an ARM host with the target installed,
-pass `--target x86_64-unknown-linux-gnu --flags '-C target-cpu=x86-64-v3'`
-to `power_asm.py`.
 
 ## FFT plan lab
 
@@ -262,9 +215,9 @@ no changes to dispatch.
 
 ## Focused checks
 
-Run [quick.py](quick.py) on each machine. It measures the production planner against RustFFT, or with `--powers` the
-[power-of-two plans](#power-of-two-decomposition-study). Older experiments
-are gone from the code. Check out `3b96639` or `ea7d039` to replay one. It needs Python 3.9 or later.
+Run [quick.py](quick.py) on each machine. It measures the production planner against RustFFT.
+Older experiments are gone from the code. Check out `d4c1102` (power-of-two
+plans), `3b96639` or `ea7d039` to replay one. It needs Python 3.9 or later.
 
 ```sh
 python3 -B crates/benches/quick.py
@@ -432,10 +385,25 @@ pass an expression involving generic `N` as a const array size, so a
 compile-time table maps eligible primes to concrete inner sizes.
 The scalar fallback and generic split Rader retain their original rules.
 
+Primes from 37 up that skip Rader use the [compact direct
+kernel](../../src/kernels/cyclic.rs). It does the same arithmetic as the
+symmetric butterfly but orders pairs and bins by powers of a primitive
+root. Each coefficient then depends only on the sum of the two indices, so
+`N - 1` cosines and sines replace two square tables that outgrow L1. With
+AVX it also replaces Rader when `H * ceil(H / W) * W < c * m * S(m)`, where
+`H = m / 2` and `W` counts lanes. `c` is 2.4 with FMA and 1.4 without, and
+half as much again in f32 when `m` is not a multiple of four. It was fitted
+to all primes from 37 to 199 on an Intel i7-9750H.
+
+Primes 167, 173 and 179 have no fast transform of length `m`. On x86-64
+without FMA they use Rader with the convolution zero-padded to 360 points,
+in f32 and in f64 with AVX. The packed kernel below keeps 173 in f64.
+
 On x86-64 and AArch64 SIMD backends, the f64 planner also selects Rader
 when `N` is prime and `N - 1 = 4p` for a prime `p > 31`. Both inner FFTs
 use the packed four-row kernel. Within the supported range this changes
-149 and 173 in both directions (20 cases across five backends). Compare
+149 and 173 in both directions, except with AVX+FMA, where the compact
+direct kernel is faster (16 cases across four backends). Compare
 these separately from the unchanged f32 controls in the production sweep.
 The shared convolution never selects Rader recursively. Standalone
 Good-Thomas selection is unchanged.

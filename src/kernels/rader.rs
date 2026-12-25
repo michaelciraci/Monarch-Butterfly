@@ -2,7 +2,7 @@
 use super::Split;
 use crate::factors::{factorize, smallest_factor};
 use crate::planner::{supports_rader, FftPlan, RADER_PLANS};
-use crate::simd::mul_add;
+use crate::simd::{gather, mul_add};
 use crate::{interleaved, Complex, FftRoots, FftScalar, Roots, SimdBackend, MAX_SIMD_LANES};
 
 // Rader reduces a prime-length transform to a cyclic convolution of length N-1.
@@ -53,7 +53,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     const ACTIVE: bool = RADER_PLANS.slot[N] != usize::MAX || (N >= 160 && supports_rader(N));
     const LEN: usize = if N > 1 { N - 1 } else { 1 };
 
-    const NEED_POWERS: bool = Self::ACTIVE || crate::planner::padded_rader(N);
+    const NEED_POWERS: bool = Self::ACTIVE || crate::planner::supports_cyclic(N);
 
     const GENERATOR: usize = {
         let mut generator = 2;
@@ -129,8 +129,9 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         spectrum
     }
 
+    /// Normalized spectrum of the kernel at the zero-padded length M.
     #[cfg(target_arch = "x86_64")]
-    const fn padded_kernel<const M: usize>() -> [Complex<f64>; M] {
+    pub(crate) const fn padded_kernel<const M: usize>() -> [Complex<f64>; M] {
         Self::normalize(Self::kernel_fft::<M>(M, &Roots::<M>::VALUES), M)
     }
 
@@ -150,29 +151,10 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         spectrum
     }
 
-    // Round only after normalizing in f64.
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) fn padded_f32<const M: usize>(
-        input: &[Complex<f32>; N],
-        output: &mut [Complex<f32>; N],
-    ) {
-        let kernel = const {
-            let table = Self::padded_kernel::<M>();
-            let mut out = [Complex::new(0.0f32, 0.0); M];
-            let mut i = 0;
-            while i < M {
-                out[i] = Complex::new(table[i].re as f32, table[i].im as f32);
-                i += 1;
-            }
-            &{ out }
-        };
-        Self::padded(input, output, kernel);
-    }
-
     // Zero-pad both operands to obtain a linear convolution, then fold
     // its last N-2 samples back into the first period of length N-1.
     #[cfg(target_arch = "x86_64")]
-    fn padded<T: FftRoots<M>, const M: usize>(
+    pub(crate) fn padded<T: FftRoots<M>, const M: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
         kernel: &[Complex<T>; M],
@@ -181,9 +163,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         let zero = Complex::new(T::zero(), T::zero());
         let mut values = [zero; M];
         let mut spectrum = [zero; M];
-        for (i, x) in values[..Self::LEN].iter_mut().enumerate() {
-            *x = input[Self::POWERS[i]];
-        }
+        gather(input, &Self::POWERS[..Self::LEN], &mut values[..Self::LEN]);
         interleaved::apply::<T, M, false, false>(&values, &mut spectrum);
         output[0] = input[0] + spectrum[0];
         interleaved::multiply_spectrum(&mut spectrum, kernel, core::convert::identity);
@@ -203,7 +183,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         output: &mut [Complex<T>; N],
     ) {
         assert_eq!(M + 1, N);
-        let mut values = core::array::from_fn(|i| input[Self::POWERS[i]]);
+        let mut values = [Complex::new(T::zero(), T::zero()); M];
+        gather(input, &Self::POWERS[..M], &mut values);
         let mut spectrum = [Complex::new(T::zero(), T::zero()); M];
         FftPlan::<M, false>::apply_rader_inner::<T>(&values, &mut spectrum);
         // The inner DC bin already sums every sample except input[0].

@@ -49,10 +49,4 @@ round_trip!(mixed_large_prime, 106);
 round_trip!(large_prime, 103);
 round_trip!(large_rader_or_prime, 163);
 round_trip!(rader_eligible, 73);
-
-#[cfg(feature = "planner-audit-power-eight")]
-round_trip!(power_matrix, 256);
-
-// A 64-point column is the first to use a twiddled radix-8 stage.
-#[cfg(feature = "planner-audit-power-eight")]
-round_trip!(power_matrix_merge, 2048);
+round_trip!(padded_rader_or_prime, 167);

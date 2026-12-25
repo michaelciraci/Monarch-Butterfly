@@ -76,6 +76,63 @@ pub(crate) fn mul_add<T: FftScalar>(a: T, b: T, c: T) -> T {
     }
 }
 
+/// Copies `input[order[i]]` to `out[i]`.
+///
+/// With AVX2, LLVM turns the plain loop into gather instructions, which are
+/// several times slower than separate loads on some CPUs. It leaves whole
+/// 128-bit vectors alone.
+#[inline(always)]
+pub(crate) fn gather<T: FftScalar>(input: &[Complex<T>], order: &[usize], out: &mut [Complex<T>]) {
+    assert_eq!(order.len(), out.len());
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        use core::arch::x86_64::*;
+        assert!(order.len().is_multiple_of(2));
+        for (at, out) in order
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(out.as_chunks_mut::<2>().0)
+        {
+            let [a, b] = [&raw const input[at[0]], &raw const input[at[1]]];
+            // SAFETY: The size selects the scalar type. Each pointer reads or
+            // writes whole samples inside checked references.
+            unsafe {
+                if size_of::<Complex<T>>() == 8 {
+                    // Complex<f32> is only 4-byte aligned.
+                    let [a, b] = [a, b].map(|x| x.cast::<f64>().read_unaligned());
+                    let pair = _mm_setr_pd(a, b);
+                    _mm_storeu_pd(out.as_mut_ptr().cast(), pair);
+                } else if size_of::<Complex<T>>() == 16 {
+                    let [x, y]: [*mut __m128d; 2] =
+                        [out.as_mut_ptr().cast(), (&raw mut out[1]).cast()];
+                    _mm_storeu_pd(x.cast(), _mm_loadu_pd(a.cast()));
+                    _mm_storeu_pd(y.cast(), _mm_loadu_pd(b.cast()));
+                } else {
+                    *out = [*a, *b];
+                }
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    for (&at, out) in order.iter().zip(out) {
+        *out = input[at];
+    }
+}
+
+/// Writes sample i, given as separate parts, to `out[order[i]]`.
+#[inline(always)]
+pub(crate) fn scatter<T: FftScalar, const N: usize>(
+    parts: &[[T; N]; 2],
+    order: &[usize],
+    out: &mut [Complex<T>],
+) {
+    let [re, im] = parts;
+    for (&at, (&re, &im)) in order.iter().zip(re.iter().zip(im)) {
+        out[at] = Complex::new(re, im);
+    }
+}
+
 /// One-lane backend used on unsupported architectures and by downstream
 /// `FftScalar` implementations that do not provide a vector backend.
 #[doc(hidden)]
@@ -162,7 +219,7 @@ pub(crate) type F64 = ScalarBackend<f64>;
 
 // The AVX-only benchmark separates vector width from fused arithmetic.
 // SSE2 overrides both features when all audit switches are enabled.
-#[cfg(target_arch = "x86_64")]
+// Always false outside x86.
 pub(crate) const USE_FMA: bool = cfg!(all(
     target_feature = "avx",
     target_feature = "fma",

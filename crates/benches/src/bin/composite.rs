@@ -112,30 +112,6 @@ macro_rules! catalogue {
             pair!(125, 128);
             shape!(cases, $t, INV, 128, 128);
             {
-                use monarch_butterfly::PowerControl;
-                macro_rules! controls {
-                    ($h:literal,$c:literal) => {{
-                        cases.push(Case {
-                            size: $h * $c,
-                            rows: $c,
-                            algorithm: "block8",
-                            run: <$t>::power::<{ $h * $c }, $h, $c, INV>,
-                        });
-                        cases.push(Case {
-                            size: $h * $c,
-                            rows: $h * $c / 8,
-                            algorithm: "thin8",
-                            run: <$t>::power::<{ $h * $c }, 8, { $h * $c / 8 }, INV>,
-                        });
-                    }};
-                }
-                controls!(16, 16);
-                controls!(32, 16);
-                controls!(32, 32);
-                controls!(64, 32);
-                controls!(64, 64);
-                controls!(128, 64);
-                controls!(128, 128);
                 // One entry per length. The engine picks its own factors.
                 macro_rules! staged {
                     ($n:literal) => {
@@ -204,15 +180,12 @@ fn study<T: FftNum + rustfft::num_traits::ToPrimitive>(
     cases: Vec<Case<T>>,
     direction: FftDirection,
     trials: usize,
-    filter: fn(&str) -> bool,
 ) {
     let precision = std::any::type_name::<T>();
     let mut planner = FftPlanner::<T>::new();
     let cast = |v: f64| T::from_f64(v).unwrap();
     let zero = Complex::new(T::zero(), T::zero());
     let poison = Complex::new(cast(f64::NAN), cast(f64::NAN));
-    let mut cases = cases;
-    cases.retain(|case| filter(case.algorithm));
     for group in cases.chunk_by(|a, b| a.size == b.size) {
         let n = group[0].size;
         let plan = planner.plan_fft(n, direction);
@@ -277,11 +250,11 @@ fn study<T: FftNum + rustfft::num_traits::ToPrimitive>(
     }
 }
 
-fn suite(trials: usize, filter: fn(&str) -> bool) {
-    study(single::<false>(), FftDirection::Forward, trials, filter);
-    study(single::<true>(), FftDirection::Inverse, trials, filter);
-    study(double::<false>(), FftDirection::Forward, trials, filter);
-    study(double::<true>(), FftDirection::Inverse, trials, filter);
+fn suite(trials: usize) {
+    study(single::<false>(), FftDirection::Forward, trials);
+    study(single::<true>(), FftDirection::Inverse, trials);
+    study(double::<false>(), FftDirection::Forward, trials);
+    study(double::<true>(), FftDirection::Inverse, trials);
 }
 
 fn main() {
@@ -291,20 +264,15 @@ fn main() {
     };
     assert!(trials.is_multiple_of(2), "use an even number of trials");
     println!("size,precision,direction,algorithm,first,second,trial,monarch_ns,rustfft_ns");
-    suite(trials, |_| true);
+    suite(trials);
 }
 
 #[test]
 fn output_reuse_on_small_stack() {
     std::thread::Builder::new()
         .stack_size(256 * 1024)
-        .spawn(|| suite(0, |a| !matches!(a, "thin8" | "block8")))
+        .spawn(|| suite(0))
         .unwrap()
         .join()
         .unwrap();
-}
-
-#[test]
-fn power_controls() {
-    suite(0, |a| matches!(a, "thin8" | "block8"));
 }

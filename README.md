@@ -31,6 +31,8 @@ For a prime length `N`, the planner can use Rader's algorithm when an
 interleaved FFT of length `N - 1` is available. It compares the estimated
 cost of two such transforms and a spectral product with a direct odd
 butterfly. The convolution kernel is precomputed at compile time.
+The direct butterfly orders the samples by powers of a primitive root, so
+its coefficients fit in two short tables instead of a square matrix.
 
 On AArch64 and x86-64, the planner chooses between interleaved and
 tiled SIMD kernels at compile time. The tiled kernels keep real and imaginary
@@ -68,7 +70,7 @@ to projects that depend on Monarch.
 
 Start with [`fft` and `ifft`](src/lib.rs), then follow
 [`planner::transform`](src/planner.rs). It checks for direct rows,
-interleaved kernels and interleaved Rader before calling
+interleaved kernels, compact direct primes and interleaved Rader before calling
 `FftPlan::apply_complex`. The latter handles specialized x86 composites,
 small odd transforms and the split-complex fallback.
 
@@ -77,7 +79,8 @@ small odd transforms and the split-complex fallback.
   shares row butterflies with the [native tiles](src/interleaved/native/tiled.rs).
 - [Split-complex storage](src/kernels.rs) keeps real and imaginary samples
   in separate arrays. Its submodules implement [Cooley–Tukey](src/kernels/cooley_tukey.rs),
-  [prime butterflies](src/kernels/prime.rs), [Rader](src/kernels/rader.rs)
+  [prime butterflies](src/kernels/prime.rs), [compact direct primes](src/kernels/cyclic.rs),
+  [Rader](src/kernels/rader.rs)
   and the specialized kernels. Rader also has an interleaved entry point.
 - [The staged engine](src/interleaved/native/tiled/staged.rs) runs every
   length above 200, with one pass per [radix](src/interleaved/native/tiled/radix.rs).

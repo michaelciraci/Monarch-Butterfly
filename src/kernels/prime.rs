@@ -26,8 +26,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
     };
 
     // Recompute the final full vector from saved pairs, overwriting any
-    // repeated bins with the same SIMD computation. A blocked table may
-    // split this vector across two blocks, so keep its original tail.
+    // repeated bins with the same SIMD computation.
     #[inline(always)]
     fn overlap_tail(half: usize, lanes: usize) -> bool {
         crate::planner::overlap_prime_tail(N, lanes)
@@ -50,41 +49,6 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             && matches!(half % lanes, 1..=4)
     }
 
-    // Hold the number of frequency vectors at one when comparing chains.
-    // More than one chain lost to production. Removing this still changes
-    // LLVM's output at prime lengths, so do it together with a timing sweep.
-    const CHAINS: usize =
-        if DEPTH != MAX_FACTORS || N < MIN_BATCHED_PRIME_RADIX || core::mem::size_of::<T>() != 4 {
-            0
-        } else if cfg!(feature = "planner-audit-acc4") {
-            4
-        } else if cfg!(feature = "planner-audit-acc2") {
-            2
-        } else if cfg!(feature = "planner-audit-acc1") {
-            1
-        } else {
-            0
-        };
-
-    const BLOCKED: bool = DEPTH == MAX_FACTORS
-        && N >= MIN_BATCHED_PRIME_RADIX
-        && crate::planner::block_prime_table(N, core::mem::size_of::<T>());
-
-    // Store one two-vector frequency block for all input pairs contiguously.
-    // The final partial block retains pair-major order with a shorter stride.
-    const fn offset(pair: usize, k: usize) -> usize {
-        let half = Self::RADIX / 2;
-        if Self::BLOCKED {
-            let block = 2 * T::Simd::LANES;
-            let start = k / block * block;
-            let remaining = half - start;
-            let stride = if remaining < block { remaining } else { block };
-            start * half + pair * stride + (k - start)
-        } else {
-            pair * half + k
-        }
-    }
-
     const TWIDDLE_RE: [T; MAX_ODD_HALF * MAX_ODD_HALF] = Self::twiddles(&T::ROOT_RE);
     const TWIDDLE_IM: [T; MAX_ODD_HALF * MAX_ODD_HALF] = Self::twiddles(&T::ROOT_IM);
 
@@ -98,7 +62,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
                 let mut frequency = 0;
                 while frequency < half {
                     let exponent = ((frequency + 1) * (pair + 1) * root_scale) % N;
-                    table[Self::offset(pair, frequency)] = roots[exponent];
+                    table[pair * half + frequency] = roots[exponent];
                     frequency += 1;
                 }
                 pair += 1;
@@ -107,8 +71,9 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         table
     }
 
-    // One contiguous frequency vector. Each chain accumulates a disjoint
-    // subset of pairs. Only the first includes the unpaired DC input.
+    // One contiguous frequency vector. Each of the C chains accumulates a
+    // disjoint subset of pairs. More than one chain lost, but the plain loop
+    // compiles to slower code at 17 and 19 on x86, so keep this form.
     #[inline(always)]
     fn vector<B: SimdBackend<T>, const C: usize>(
         _: core::marker::PhantomData<B>,
@@ -131,9 +96,8 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
                 if pair == half {
                     break;
                 }
-                let offset = Self::offset(pair, k);
-                // SAFETY: the vector fits in the row. Blocked tables only
-                // use aligned full-width chunks, never overlapping tails.
+                let offset = pair * half + k;
+                // SAFETY: the vector fits in the row.
                 let (wr, wi) = unsafe {
                     (
                         B::load(roots_re.as_ptr().add(offset)),
@@ -233,7 +197,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         let roots_im = &Self::TWIDDLE_IM;
         let roots = [roots_re, roots_im];
         let mut k = 0;
-        while Self::CHAINS == 0 && radix >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
+        while radix >= MIN_BATCHED_PRIME_RADIX && k + 2 * lanes <= half {
             let mut er0 = B::splat(x0_re);
             let mut ei0 = B::splat(x0_im);
             let mut or0 = zero;
@@ -247,7 +211,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
                 // SAFETY: k advances by two vectors, so both loads stay
                 // within one initialized coefficient block for this pair.
                 let (wr0, wi0, wr1, wi1) = unsafe {
-                    let offset = Self::offset(pair, k);
+                    let offset = pair * half + k;
                     (
                         B::load(roots_re.as_ptr().add(offset)),
                         B::load(roots_im.as_ptr().add(offset)),
@@ -295,11 +259,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             let pairs = [&pair_sums_re, &pair_sums_im, &pair_diffs_re, &pair_diffs_im];
             let x0 = [x0_re, x0_im];
             let dest = (&mut *output, output_start);
-            match Self::CHAINS {
-                4 => Self::vector::<B, 4>(core::marker::PhantomData, roots, pairs, x0, k, dest),
-                2 => Self::vector::<B, 2>(core::marker::PhantomData, roots, pairs, x0, k, dest),
-                _ => Self::vector::<B, 1>(core::marker::PhantomData, roots, pairs, x0, k, dest),
-            }
+            Self::vector::<B, 1>(core::marker::PhantomData, roots, pairs, x0, k, dest);
             k += lanes;
         }
         #[cfg(all(
@@ -326,7 +286,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             let mut odd_im = T::zero();
             let mut pair = 0;
             while pair < half {
-                let twiddle = Self::offset(pair, k);
+                let twiddle = pair * half + k;
                 even_re = mul_add(pair_sums_re[pair], roots_re[twiddle], even_re);
                 even_im = mul_add(pair_sums_im[pair], roots_re[twiddle], even_im);
                 odd_re = mul_add(pair_diffs_re[pair], roots_im[twiddle], odd_re);
@@ -354,28 +314,4 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         Self::combine::<T::Simd>(Some(&scratch), &mut output, 0, N);
         output.into_split()
     }
-}
-
-#[test]
-fn prime_coefficients_cover_each_pair_and_keep_vector_loads_contiguous() {
-    fn check<T: FftRoots<N>, const N: usize>() {
-        let half = N / 2;
-        let lanes = T::Simd::LANES;
-        let mut seen = [false; MAX_ODD_HALF * MAX_ODD_HALF];
-        for pair in 0..half {
-            let offset = |k| PrimeButterfly::<T, N, false, MAX_FACTORS>::offset(pair, k);
-            for k in 0..half {
-                let i = offset(k);
-                assert!(i < half * half && !seen[i]);
-                seen[i] = true;
-                let start = k / (2 * lanes) * (2 * lanes);
-                assert_eq!(i, offset(start) + (k - start));
-            }
-        }
-    }
-    // Include a short tail and a complete final vector group.
-    check::<f32, 167>();
-    check::<f64, 167>();
-    check::<f32, 97>();
-    check::<f64, 97>();
 }

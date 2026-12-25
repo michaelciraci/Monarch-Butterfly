@@ -19,18 +19,8 @@ simd-audit-avx = []
 simd-audit-fma = ["simd-audit-avx"]
 # Paired planner comparisons. Production uses the measured defaults.
 plan-lab = []
-# Powers of two from 256 through 16384 as balanced radix-8 passes, in place of
-# the staged engine.
-planner-audit-power-eight = []
-# Exposes the staged engine at every length, and the power controls.
-planner-audit-composite = ["planner-audit-power-eight"]
-planner-audit-power-thin = ["planner-audit-power-eight"]
-planner-audit-power-nozero = ["planner-audit-power-eight"]
-# Single frequency vector with independent partial sums over input pairs.
-# Settled. See CHAINS in src/kernels/prime.rs before removing.
-planner-audit-acc1 = []
-planner-audit-acc2 = []
-planner-audit-acc4 = []
+# Exposes the staged engine at every length.
+planner-audit-composite = []
 
 [dependencies]
 num-complex = { version = "0.4", default-features = false, features = ["libm"] }

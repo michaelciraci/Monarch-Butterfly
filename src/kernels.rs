@@ -4,6 +4,7 @@ use num_complex::Complex;
 use num_traits::Float;
 
 mod cooley_tukey;
+pub(crate) mod cyclic;
 #[cfg(any(test, target_arch = "x86_64"))]
 pub(crate) mod good_thomas;
 mod odd;

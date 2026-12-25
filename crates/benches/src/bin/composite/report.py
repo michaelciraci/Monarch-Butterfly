@@ -6,7 +6,7 @@ from statistics import geometric_mean, median
 
 
 def compare(cases):
-    """Compare like-for-like dimensions and track the power controls separately."""
+    """Compare like-for-like dimensions and the staged engine."""
     pairs = defaultdict(list)
     for (n, precision, _), choices in cases.items():
         family = 'power' if n & (n - 1) == 0 else 'other'
@@ -15,7 +15,7 @@ def compare(cases):
             raise ValueError(f'missing baseline for {n}')
         fastest = min(original, key=lambda k: median(x for x, _ in choices[k].values()))
         for (name, a, b), samples in choices.items():
-            if name in ('staged', 'thin8', 'block8'):
+            if name == 'staged':
                 reference = fastest
                 method = name
             elif name.startswith('blocked-'):
@@ -36,7 +36,7 @@ def compare(cases):
         print(f'| {family} | {precision} | {method} | {len(rel)} | {sum(x < 1 for x in rel)} '
               f'| {geometric_mean(rel):.3f} | {geometric_mean(rust):.3f} |')
     print('\nBlocked uses the same algorithm and factor order as the baseline. '
-          'Staged and the power controls use the fastest original shape for each case. Ratios are geometric means.')
+          'Staged uses the fastest original shape for each case. Ratios are geometric means.')
 
 
 def report(rows):

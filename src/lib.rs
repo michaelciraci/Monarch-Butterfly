@@ -15,10 +15,7 @@
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[doc(hidden)]
-pub use interleaved::native::tiled::{
-    power::PowerControl,
-    staged::{plan, Staged},
-};
+pub use interleaved::native::tiled::staged::{plan, Staged};
 
 mod factors;
 mod interleaved;
@@ -26,7 +23,7 @@ mod kernels;
 mod planner;
 mod simd;
 
-use kernels::Rader;
+use kernels::{cyclic, Rader};
 use num_complex::Complex;
 use num_traits::{Float, FloatConst};
 use planner::{transform, RADER_PLANS};
@@ -170,17 +167,6 @@ pub trait FftRoots<const N: usize>: FftScalar {
         false
     }
 
-    #[cfg(all(
-        feature = "planner-audit-power-eight",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    fn try_power<const INVERSE: bool>(
-        _input: &[Complex<Self>; N],
-        _output: &mut [Complex<Self>; N],
-    ) -> bool {
-        false
-    }
-
     /// Optional native tiled kernel. Other scalar types retain their usual plan.
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     fn try_tiles<const INVERSE: bool, const H: usize, const C: usize>(
@@ -190,9 +176,17 @@ pub trait FftRoots<const N: usize>: FftScalar {
         false
     }
 
-    /// Rader with a zero-padded convolution. Only f32 on SSE2 uses it.
+    /// Rader with a zero-padded convolution, for x86 without FMA.
     #[cfg(target_arch = "x86_64")]
     fn try_padded_rader<const INVERSE: bool>(
+        _input: &[Complex<Self>; N],
+        _output: &mut [Complex<Self>; N],
+    ) -> bool {
+        false
+    }
+
+    /// Direct prime transform with compact coefficient tables.
+    fn try_cyclic<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
     ) -> bool {
@@ -246,7 +240,7 @@ macro_rules! rader_kernel {
 }
 
 macro_rules! impl_fft_roots {
-    ($scalar:ty, $narrow:ident $(, $padded:item)?) => {
+    ($scalar:ty, $narrow:ident) => {
         impl<const N: usize> FftRoots<N> for $scalar {
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             const STAGED: bool = N > MAX_LEN
@@ -268,24 +262,6 @@ macro_rules! impl_fft_roots {
                 true
             }
 
-            #[cfg(all(
-                feature = "planner-audit-power-eight",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ))]
-            #[inline(always)]
-            fn try_power<const INVERSE: bool>(
-                input: &[Complex<Self>; N],
-                output: &mut [Complex<Self>; N],
-            ) -> bool {
-                interleaved::native::tiled::power::transform::<
-                    Self,
-                    Self::Simd,
-                    N,
-                    INVERSE,
-                    { <Self::Simd as SimdBackend<Self>>::LANES },
-                >(input, output);
-                true
-            }
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             #[inline(always)]
             fn try_tiles<const INVERSE: bool, const H: usize, const C: usize>(
@@ -328,7 +304,73 @@ macro_rules! impl_fft_roots {
                 true
             }
 
-            $($padded)?
+            #[cfg(target_arch = "x86_64")]
+            fn try_padded_rader<const INVERSE: bool>(
+                input: &[Complex<Self>; N],
+                output: &mut [Complex<Self>; N],
+            ) -> bool {
+                // Select before instantiation, since other lengths have no kernel.
+                const M: usize = planner::PADDED_RADER;
+                type Kernel<const P: usize> =
+                    fn(&[Complex<$scalar>; P], &mut [Complex<$scalar>; P]);
+                let run = const {
+                    if planner::padded_rader(N) {
+                        Some(
+                            (|input, output| {
+                                // Round only after normalizing in f64.
+                                let kernel = const {
+                                    let table = Rader::<N, INVERSE>::padded_kernel::<M>();
+                                    let mut out = [Complex::new(0.0 as $scalar, 0.0 as $scalar); M];
+                                    let mut i = 0;
+                                    while i < M {
+                                        out[i] = Complex::new(
+                                            table[i].re as $scalar,
+                                            table[i].im as $scalar,
+                                        );
+                                        i += 1;
+                                    }
+                                    &{ out }
+                                };
+                                Rader::<N, INVERSE>::padded::<$scalar, M>(input, output, kernel);
+                            }) as Kernel<N>,
+                        )
+                    } else {
+                        None
+                    }
+                };
+                let Some(run) = run else {
+                    return false;
+                };
+                run(input, output);
+                true
+            }
+
+            #[inline(always)]
+            fn try_cyclic<const INVERSE: bool>(
+                input: &[Complex<Self>; N],
+                output: &mut [Complex<Self>; N],
+            ) -> bool {
+                // Select before instantiation, since the tables need a prime.
+                type Kernel<const P: usize> =
+                    fn(&[Complex<$scalar>; P], &mut [Complex<$scalar>; P]);
+                let run = const {
+                    if planner::supports_cyclic(N) {
+                        Some(
+                            (|input, output| {
+                                let roots = const { &cyclic::roots::<$scalar, N>() };
+                                cyclic::transform::<$scalar, N, INVERSE>(input, output, roots);
+                            }) as Kernel<N>,
+                        )
+                    } else {
+                        None
+                    }
+                };
+                let Some(run) = run else {
+                    return false;
+                };
+                run(input, output);
+                true
+            }
 
             #[inline(always)]
             fn try_interleaved_rader<const INVERSE: bool>(
@@ -360,30 +402,7 @@ macro_rules! impl_fft_roots {
     };
 }
 
-impl_fft_roots!(
-    f32,
-    F32,
-    #[cfg(target_arch = "x86_64")]
-    fn try_padded_rader<const INVERSE: bool>(
-        input: &[Complex<f32>; N],
-        output: &mut [Complex<f32>; N],
-    ) -> bool {
-        // Select before instantiation, since other lengths have no kernel.
-        type Kernel<const P: usize> = fn(&[Complex<f32>; P], &mut [Complex<f32>; P]);
-        let run = const {
-            if planner::padded_rader(N) {
-                Some(Rader::<N, INVERSE>::padded_f32::<{ planner::PADDED_RADER }> as Kernel<N>)
-            } else {
-                None
-            }
-        };
-        let Some(run) = run else {
-            return false;
-        };
-        run(input, output);
-        true
-    }
-);
+impl_fft_roots!(f32, F32);
 impl_fft_roots!(f64, F64);
 
 #[inline(always)]
