@@ -6,9 +6,10 @@
 //! in place, with W adjacent columns per butterfly, and end in natural order.
 use super::large::{schedule, Convolution, Schedule};
 use super::radix::{direct_slot, has_radix, with_rader_slots, written, Kernel, Port, Work, DIRECT};
-use super::{interleaved, Complex, FftRoots, FftScalar, Layout, Pack, Select, SimdBackend, Tile};
+use super::{interleaved, Complex, FftRoots, FftScalar, Layout, Pack, Select, SimdBackend};
 use crate::factors::{factorize, is_prime};
 use crate::planner::RADER_PLANS;
+use crate::simd::lane_order;
 use core::mem::MaybeUninit;
 
 const MAX_PASSES: usize = 16;
@@ -250,68 +251,60 @@ const fn arrange<T: FftScalar, const W: usize>(
     out
 }
 
-impl<T: FftScalar, S: Tile<T, W>, const W: usize> Lanes<T, W> for Pack<T, S>
+impl<T: FftScalar, S: SimdBackend<T>, const W: usize> Lanes<T, W> for Pack<T, S>
 where
     Self: Kernel<Scalar = T>,
 {
     const SPLIT: bool = true;
-    const ORDER: [usize; W] = S::ORDER;
+    const ORDER: [usize; W] = {
+        let mut order = [0; W];
+        let mut i = 0;
+        while i < W {
+            order[i] = lane_order(i, W, S::HALF);
+            i += 1;
+        }
+        order
+    };
 
     #[inline(always)]
     fn zero() -> Self {
         let zero = S::splat(T::zero());
-        Pack { re: zero, im: zero }
+        Pack::new(zero, zero)
     }
     #[inline(always)]
     fn load(x: &[Complex<T>; W]) -> Self {
-        let (re, im) = S::split_lanes(x);
-        Pack { re, im }
+        let [re, im] = S::split_lanes(super::load(x));
+        Pack::new(re, im)
     }
     #[inline(always)]
     fn store(self, out: &mut [Complex<T>; W]) {
-        S::join_lanes(self.re, self.im, out);
+        super::store(S::join_lanes([self.re, self.im]), out);
     }
     #[inline(always)]
     fn load_split(x: &[Complex<T>; W]) -> Self {
-        const { assert!(S::LANES == W) }
-        let ptr = x.as_ptr().cast::<T>();
-        // SAFETY: Complex<T> is a repr(C) pair, so the array holds 2W scalars.
-        unsafe {
-            Pack {
-                re: S::load(ptr),
-                im: S::load(ptr.add(W)),
-            }
-        }
+        let [re, im] = super::load(x);
+        Pack::new(re, im)
     }
     #[inline(always)]
     fn store_split(self, out: &mut [Complex<T>; W]) {
-        const { assert!(S::LANES == W) }
-        let ptr = out.as_mut_ptr().cast::<T>();
-        // SAFETY: Complex<T> is a repr(C) pair, so the array holds 2W scalars.
-        unsafe {
-            S::store(ptr, self.re);
-            S::store(ptr.add(W), self.im);
-        }
+        super::store([self.re, self.im], out);
     }
     #[inline(always)]
     fn transpose(rows: [&Self; W]) -> [Self; W] {
-        let re = S::transpose_from(rows.map(|v| &v.re));
-        let im = S::transpose_from(rows.map(|v| &v.im));
-        core::array::from_fn(|i| Pack {
-            re: re[i],
-            im: im[i],
-        })
+        let re = S::transpose(rows.map(|v| v.re));
+        let im = S::transpose(rows.map(|v| v.im));
+        core::array::from_fn(|i| Pack::new(re[i], im[i]))
     }
     #[inline(always)]
     unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<T>; W]) -> Self {
         // SAFETY: The caller provides one row.
-        let Pack { re: c, im: s } = Self::load_split(unsafe { &*roots });
-        let neg = S::sub(S::splat(-T::zero()), s);
+        let Pack { re: c, im: s, .. } = Self::load_split(unsafe { &*roots });
+        let neg = S::splat(-T::zero()) - s;
         let (minus, plus) = if INV { (neg, s) } else { (s, neg) };
-        Pack {
-            re: S::mul_add(self.re, c, S::mul(self.im, minus)),
-            im: S::mul_add(self.im, c, S::mul(self.re, plus)),
-        }
+        Pack::new(
+            S::mul_add(self.re, c, self.im * minus),
+            S::mul_add(self.im, c, self.re * plus),
+        )
     }
 }
 

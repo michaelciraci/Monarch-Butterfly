@@ -10,15 +10,11 @@ pub(crate) mod good_thomas;
 mod odd;
 mod prime;
 mod rader;
-mod radix2;
-mod radix3;
 
 pub(crate) use cooley_tukey::CooleyTukey;
 pub(crate) use odd::OddButterfly;
 pub(crate) use prime::PrimeButterfly;
 pub(crate) use rader::Rader;
-pub(crate) use radix2::Radix2Butterfly;
-pub(crate) use radix3::{Radix3PowerOfTwo, Radix9Square};
 
 #[derive(Copy, Clone)]
 pub(crate) struct Split<T: Copy, const N: usize> {
@@ -26,9 +22,8 @@ pub(crate) struct Split<T: Copy, const N: usize> {
     im: [T; N],
 }
 
-/// Work storage for Cooley-Tukey stages. A stage writes every element in its
-/// output range before a later stage reads that range, so scratch arrays do
-/// not need to be initialized up front.
+/// Work storage for large prime butterflies. They write every element of their
+/// output before anything reads it, so it need not be initialized up front.
 struct CooleyBuffer<T: Copy, const N: usize> {
     re: [MaybeUninit<T>; N],
     im: [MaybeUninit<T>; N],
@@ -58,15 +53,15 @@ impl<T: Copy, const N: usize> CooleyBuffer<T, N> {
 
     #[inline(always)]
     fn read_re(&self, index: usize) -> T {
-        // SAFETY: Cooley stages only read indices inside ranges previously
-        // written by a base stage or by a completed child stage.
+        // SAFETY: Butterflies only read ranges that were initialized or
+        // completely written earlier.
         unsafe { self.re[index].assume_init_read() }
     }
 
     #[inline(always)]
     fn read_im(&self, index: usize) -> T {
-        // SAFETY: Cooley stages only read indices inside ranges previously
-        // written by a base stage or by a completed child stage.
+        // SAFETY: Butterflies only read ranges that were initialized or
+        // completely written earlier.
         unsafe { self.im[index].assume_init_read() }
     }
 
@@ -84,8 +79,7 @@ impl<T: Copy, const N: usize> CooleyBuffer<T, N> {
     fn into_split(self) -> Split<T, N> {
         let CooleyBuffer { re, im } = self;
         Split {
-            // SAFETY: The top-level Cooley stage fills every output element
-            // before returning, and MaybeUninit<T> has the same layout as T.
+            // SAFETY: Callers fill every output element first, and MaybeUninit<T> has the same layout as T.
             re: unsafe { core::ptr::read((&re as *const [MaybeUninit<T>; N]).cast::<[T; N]>()) },
             // SAFETY: Same initialization and layout guarantees as above.
             im: unsafe { core::ptr::read((&im as *const [MaybeUninit<T>; N]).cast::<[T; N]>()) },

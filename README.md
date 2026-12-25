@@ -83,16 +83,17 @@ small odd transforms and the split-complex fallback.
 - [Split-complex storage](src/kernels.rs) keeps real and imaginary samples
   in separate arrays. Its submodules implement [Cooley–Tukey](src/kernels/cooley_tukey.rs),
   [prime butterflies](src/kernels/prime.rs), [compact direct primes](src/kernels/cyclic.rs),
-  [Rader](src/kernels/rader.rs)
-  and the specialized kernels. Rader also has an interleaved entry point.
+  and [Rader](src/kernels/rader.rs), which also has an interleaved entry point.
 - [The staged engine](src/interleaved/native/tiled/staged.rs) runs every
   length above 200 and shorter ones with a large prime factor, with one pass
   per [radix](src/interleaved/native/tiled/radix.rs). [Large primes](src/interleaved/native/tiled/large.rs)
   are convolved in place.
   It computes the factors, strides and twiddles from the length.
 - [Factorization](src/factors.rs) supplies the planner and the kernels with
-  the same ascending prime factors. [SIMD selection](src/simd.rs) chooses
-  the backend and defines the vector load and store contracts.
+  the same ascending prime factors. [The vector trait](src/simd.rs) holds
+  the shuffles that every instruction set shares. [The registers](src/simd/vector.rs)
+  supply their arithmetic. [Complex vectors](src/simd/complex.rs) add the
+  operators that all butterflies are written with.
 
 ## Tests and benchmarks
 

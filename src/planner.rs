@@ -3,11 +3,8 @@
 use crate::factors::{factorize, is_prime, smallest_factor};
 #[cfg(target_arch = "x86_64")]
 use crate::kernels::good_thomas::{good_thomas_pair, twice_prime};
-use crate::kernels::{
-    CooleyTukey, OddButterfly, PrimeButterfly, Rader, Radix2Butterfly, Radix3PowerOfTwo,
-    Radix9Square, Split,
-};
-use crate::{interleaved, Complex, FftRoots, FftScalar, SimdBackend, MAX_FACTORS, MAX_LEN};
+use crate::kernels::{CooleyTukey, OddButterfly, PrimeButterfly, Rader, Split};
+use crate::{interleaved, Complex, FftRoots, FftScalar, SimdBackend, MAX_LEN};
 
 // Standalone schedules only. On SSE2, the unrolled passes improved both
 // directions in every paired f32 trial at these lengths. Keep f64 tiled.
@@ -223,17 +220,6 @@ fn small<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     FftPlan::<N, INVERSE>::apply_complex(input, output)
 }
 
-const fn has_radix3_power_of_two(n: usize) -> bool {
-    if n < 6 || !n.is_multiple_of(3) {
-        return false;
-    }
-    (n / 3).is_power_of_two()
-}
-
-// Across the measured backends, the generic mixed-radix path wins for the
-// larger members of this family; the specialized path remains useful below it.
-const MIN_GENERIC_RADIX3_POWER_OF_TWO: usize = 96;
-
 const fn prefer_direct_odd<const N: usize>() -> bool {
     let plan = factorize(N);
     // Account for the fixed recursive and scratch-buffer overhead in the
@@ -362,10 +348,7 @@ pub(crate) const fn supports_rader(n: usize) -> bool {
 #[derive(Copy, Clone)]
 pub(crate) enum Algorithm {
     Identity,
-    Radix2,
     Rader,
-    Radix9Square,
-    Radix3PowerOfTwo,
     Interleaved,
     OddButterfly,
     Composite,
@@ -413,12 +396,6 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
 
     const ALGORITHM: Algorithm = if N == 1 {
         Algorithm::Identity
-    } else if N.is_power_of_two() {
-        Algorithm::Radix2
-    } else if N == 9 * 9 {
-        Algorithm::Radix9Square
-    } else if has_radix3_power_of_two(N) && N < MIN_GENERIC_RADIX3_POWER_OF_TWO {
-        Algorithm::Radix3PowerOfTwo
     } else if N % 2 == 1 && (is_prime(N) || prefer_direct_odd::<N>()) {
         Algorithm::OddButterfly
     } else {
@@ -520,11 +497,8 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
         match algorithm {
             Algorithm::Interleaved => unreachable!("interleaved input handled by transform"),
             Algorithm::Identity => input,
-            Algorithm::Radix2 => Radix2Butterfly::<N, INVERSE>::split(input),
             Algorithm::Rader => Rader::<N, INVERSE>::split(input),
-            Algorithm::Radix9Square => Radix9Square::<T, N, INVERSE>::split(input),
-            Algorithm::Radix3PowerOfTwo => Radix3PowerOfTwo::<N, INVERSE>::split(input),
-            Algorithm::OddButterfly => PrimeButterfly::<T, N, INVERSE, MAX_FACTORS>::split(input),
+            Algorithm::OddButterfly => PrimeButterfly::<T, N, INVERSE>::split(input),
             Algorithm::Composite => CooleyTukey::<N, INVERSE>::split(input),
         }
         .write_complex(output)

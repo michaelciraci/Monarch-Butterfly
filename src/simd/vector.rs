@@ -1,0 +1,263 @@
+//! The native registers. Each type is one register with `+`, `-` and `*`.
+//!
+//! Only arithmetic needs intrinsics. LLVM cannot rebuild vectors from plain
+//! arrays once a butterfly gets deep, and code using them takes about twice as
+//! long. For a single shuffle, `pick` states which lane goes where and LLVM
+//! chooses the instruction. A transpose takes several steps, which LLVM would
+//! merge into slower shuffles of four registers, so its steps are intrinsics.
+//! So is `splat`. LLVM can turn an array of equal values into a call to
+//! `memset_pattern16`, which made some transforms ten times slower.
+use super::SimdBackend;
+use crate::FftScalar;
+use core::array::from_fn;
+use core::ops::{Add, Mul, Sub};
+
+macro_rules! operator {
+    ($name:ident, $trait:ident, $method:ident, $intrinsic:ident) => {
+        impl $trait for $name {
+            type Output = Self;
+            #[inline(always)]
+            fn $method(self, rhs: Self) -> Self {
+                // SAFETY: The type only exists on targets with its registers.
+                Self(unsafe { $intrinsic(self.0, rhs.0) })
+            }
+        }
+    };
+}
+
+macro_rules! vector {
+    (
+        $name:ident: $scalar:ty, $lanes:tt, $register:ty, narrow $narrow:ty,
+        $add:ident, $sub:ident, $mul:ident, $splat:ident,
+        xor $xor:expr,
+        interleave $low:ident $high:ident,
+        mul_add $mul_add:expr,
+        transpose $transpose:expr
+        $(, pair_halves $low_half:expr, $high_half:expr, transpose_samples $samples:expr)?
+    ) => {
+        #[derive(Copy, Clone)]
+        #[repr(transparent)]
+        pub struct $name($register);
+
+        operator!($name, Add, add, $add);
+        operator!($name, Sub, sub, $sub);
+        operator!($name, Mul, mul, $mul);
+
+        impl $name {
+            #[inline(always)]
+            fn new(lanes: [$scalar; $lanes]) -> Self {
+                // SAFETY: The register holds exactly these scalars.
+                Self(unsafe { core::mem::transmute::<[$scalar; $lanes], $register>(lanes) })
+            }
+            #[inline(always)]
+            fn lanes(self) -> [$scalar; $lanes] {
+                // SAFETY: As above.
+                unsafe { core::mem::transmute::<$register, [$scalar; $lanes]>(self.0) }
+            }
+        }
+
+        impl SimdBackend<$scalar> for $name {
+            const LANES: usize = $lanes;
+            type Narrow = $narrow;
+
+            #[inline(always)]
+            unsafe fn load(ptr: *const $scalar) -> Self {
+                // SAFETY: The caller provides a full register of scalars.
+                Self(unsafe { ptr.cast::<$register>().read_unaligned() })
+            }
+            #[inline(always)]
+            unsafe fn store(ptr: *mut $scalar, value: Self) {
+                // SAFETY: The caller provides room for a full register.
+                unsafe { ptr.cast::<$register>().write_unaligned(value.0) }
+            }
+            #[inline(always)]
+            fn splat(value: $scalar) -> Self {
+                // SAFETY: As for `mul_add`.
+                Self(unsafe { $splat(value) })
+            }
+            #[inline(always)]
+            fn mul_add(self, b: Self, c: Self) -> Self {
+                // SAFETY: The type only exists on targets with its registers,
+                // and USE_FMA requires FMA.
+                Self(unsafe { $mul_add(self.0, b.0, c.0) })
+            }
+            #[inline(always)]
+            fn negate_alternate<const EVEN: bool>(self) -> Self {
+                let sign = |i: usize| if i.is_multiple_of(2) == EVEN { -0.0 } else { 0.0 };
+                let signs = Self::new(from_fn(sign));
+                // SAFETY: As for `mul_add`.
+                Self(unsafe { $xor(self.0, signs.0) })
+            }
+            #[inline(always)]
+            fn pick(self, other: Self, from: impl Fn(usize) -> usize) -> Self {
+                let (a, b) = (self.lanes(), other.lanes());
+                let lane = |from: usize| {
+                    if from < $lanes {
+                        a[from]
+                    } else {
+                        b[from - $lanes]
+                    }
+                };
+                Self::new(from_fn(#[inline(always)] |i| lane(from(i))))
+            }
+            #[inline(always)]
+            fn interleave(self, other: Self) -> (Self, Self) {
+                // SAFETY: As for `mul_add`.
+                unsafe { (Self($low(self.0, other.0)), Self($high(self.0, other.0))) }
+            }
+            #[inline(always)]
+            fn transpose<const R: usize>(rows: [Self; R]) -> [Self; R] {
+                let rows = rows.first_chunk().expect("one row per lane");
+                *$transpose(*rows).first_chunk().unwrap()
+            }
+            $(#[inline(always)]
+            fn pair_halves(self, other: Self) -> (Self, Self) {
+                // SAFETY: As for `mul_add`.
+                unsafe { (Self($low_half(self.0, other.0)), Self($high_half(self.0, other.0))) }
+            }
+            #[inline(always)]
+            fn transpose_samples<const R: usize>(rows: [Self; R]) -> [Self; R] {
+                let rows = rows.first_chunk().expect("one row per sample");
+                *$samples(*rows).first_chunk().unwrap()
+            })?
+        }
+    };
+}
+
+// Transposes. `interleave` works within 128-bit halves, so AVX first pairs the
+// halves, which leaves one smaller square in each.
+#[inline(always)]
+fn square2<T: FftScalar, V: SimdBackend<T>>([a, b]: [V; 2]) -> [V; 2] {
+    let (a, b) = a.interleave(b);
+    [a, b]
+}
+#[inline(always)]
+fn square4<T: FftScalar, V: SimdBackend<T>>([a, b, c, d]: [V; 4]) -> [V; 4] {
+    let (ac_low, ac_high) = a.interleave(c);
+    let (bd_low, bd_high) = b.interleave(d);
+    let (a, b) = ac_low.interleave(bd_low);
+    let (c, d) = ac_high.interleave(bd_high);
+    [a, b, c, d]
+}
+
+#[cfg(target_arch = "aarch64")]
+mod native {
+    use super::*;
+    use core::arch::aarch64::*;
+
+    vector!(F32: f32, 4, float32x4_t, narrow Self,
+        vaddq_f32, vsubq_f32, vmulq_f32, vdupq_n_f32,
+        xor |a, b| vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(a), vreinterpretq_u32_f32(b))),
+        interleave vzip1q_f32 vzip2q_f32,
+        mul_add |a, b, c| vfmaq_f32(c, a, b),
+        transpose square4);
+    vector!(F64: f64, 2, float64x2_t, narrow Self,
+        vaddq_f64, vsubq_f64, vmulq_f64, vdupq_n_f64,
+        xor |a, b| vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(a), vreinterpretq_u64_f64(b))),
+        interleave vzip1q_f64 vzip2q_f64,
+        mul_add |a, b, c| vfmaq_f64(c, a, b),
+        transpose square2);
+}
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! x86_mul_add {
+    ($add:ident, $mul:ident, $fused:ident) => {
+        |a, b, c| {
+            if crate::simd::USE_FMA {
+                $fused(a, b, c)
+            } else {
+                $add($mul(a, b), c)
+            }
+        }
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+mod sse2 {
+    use super::*;
+    use core::arch::x86_64::*;
+
+    vector!(F32: f32, 4, __m128, narrow Self,
+        _mm_add_ps, _mm_sub_ps, _mm_mul_ps, _mm_set1_ps,
+        xor _mm_xor_ps,
+        interleave _mm_unpacklo_ps _mm_unpackhi_ps,
+        mul_add x86_mul_add!(_mm_add_ps, _mm_mul_ps, _mm_fmadd_ps),
+        transpose square4);
+    vector!(F64: f64, 2, __m128d, narrow Self,
+        _mm_add_pd, _mm_sub_pd, _mm_mul_pd, _mm_set1_pd,
+        xor _mm_xor_pd,
+        interleave _mm_unpacklo_pd _mm_unpackhi_pd,
+        mul_add x86_mul_add!(_mm_add_pd, _mm_mul_pd, _mm_fmadd_pd),
+        transpose square2);
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+mod avx {
+    use super::{sse2, *};
+    use core::arch::x86_64::*;
+
+    vector!(F32: f32, 8, __m256, narrow sse2::F32,
+        _mm256_add_ps, _mm256_sub_ps, _mm256_mul_ps, _mm256_set1_ps,
+        xor _mm256_xor_ps,
+        interleave _mm256_unpacklo_ps _mm256_unpackhi_ps,
+        mul_add x86_mul_add!(_mm256_add_ps, _mm256_mul_ps, _mm256_fmadd_ps),
+        transpose transpose8,
+        pair_halves _mm256_permute2f128_ps::<0x20>, _mm256_permute2f128_ps::<0x31>,
+        transpose_samples transpose_samples4);
+    vector!(F64: f64, 4, __m256d, narrow sse2::F64,
+        _mm256_add_pd, _mm256_sub_pd, _mm256_mul_pd, _mm256_set1_pd,
+        xor _mm256_xor_pd,
+        interleave _mm256_unpacklo_pd _mm256_unpackhi_pd,
+        mul_add x86_mul_add!(_mm256_add_pd, _mm256_mul_pd, _mm256_fmadd_pd),
+        transpose transpose4,
+        pair_halves _mm256_permute2f128_pd::<0x20>, _mm256_permute2f128_pd::<0x31>,
+        transpose_samples square_of_halves);
+
+    #[inline(always)]
+    fn transpose8([a, b, c, d, e, f, g, h]: [F32; 8]) -> [F32; 8] {
+        let (a, e) = a.pair_halves(e);
+        let (b, f) = b.pair_halves(f);
+        let (c, g) = c.pair_halves(g);
+        let (d, h) = d.pair_halves(h);
+        let [a, b, c, d] = square4([a, b, c, d]);
+        let [e, f, g, h] = square4([e, f, g, h]);
+        [a, b, c, d, e, f, g, h]
+    }
+
+    #[inline(always)]
+    fn transpose4([a, b, c, d]: [F64; 4]) -> [F64; 4] {
+        let (a, c) = a.pair_halves(c);
+        let (b, d) = b.pair_halves(d);
+        let [a, b] = square2([a, b]);
+        let [c, d] = square2([c, d]);
+        [a, b, c, d]
+    }
+
+    #[inline(always)]
+    fn transpose_samples4([a, b, c, d]: [F32; 4]) -> [F32; 4] {
+        // SAFETY: The types only exist with AVX.
+        let pair = |a: F32, b: F32| unsafe {
+            [
+                F32(_mm256_shuffle_ps::<0x44>(a.0, b.0)),
+                F32(_mm256_shuffle_ps::<0xee>(a.0, b.0)),
+            ]
+        };
+        let (a, c) = a.pair_halves(c);
+        let (b, d) = b.pair_halves(d);
+        let ([a, b], [c, d]) = (pair(a, b), pair(c, d));
+        [a, b, c, d]
+    }
+
+    #[inline(always)]
+    fn square_of_halves([a, b]: [F64; 2]) -> [F64; 2] {
+        let (a, b) = a.pair_halves(b);
+        [a, b]
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+pub(crate) use avx::{F32, F64};
+#[cfg(target_arch = "aarch64")]
+pub(crate) use native::{F32, F64};
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
+pub(crate) use sse2::{F32, F64};

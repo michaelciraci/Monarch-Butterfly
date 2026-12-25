@@ -414,54 +414,46 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                     unsafe {
                         let wr = B::load(w1_re.as_ptr().add(q));
                         let raw_wi = B::load(w1_im.as_ptr().add(q));
-                        let wi = if BACKWARD {
-                            raw_wi
-                        } else {
-                            B::sub(zero, raw_wi)
-                        };
+                        let wi = if BACKWARD { raw_wi } else { zero - raw_wi };
                         let ar = B::load(output.re.as_ptr().add(a));
                         let ai = B::load(output.im.as_ptr().add(a));
                         let br = B::load(output.re.as_ptr().add(b));
                         let bi = B::load(output.im.as_ptr().add(b));
-                        let b_re = B::mul_add(br, wr, B::mul(bi, B::sub(zero, wi)));
-                        let b_im = B::mul_add(bi, wr, B::mul(br, wi));
+                        let b_re = B::mul_add(br, wr, bi * (zero - wi));
+                        let b_im = B::mul_add(bi, wr, br * wi);
                         if radix == 2 {
-                            B::store(output.re.as_mut_ptr().add(a), B::add(ar, b_re));
-                            B::store(output.im.as_mut_ptr().add(a), B::add(ai, b_im));
-                            B::store(output.re.as_mut_ptr().add(b), B::sub(ar, b_re));
-                            B::store(output.im.as_mut_ptr().add(b), B::sub(ai, b_im));
+                            B::store(output.re.as_mut_ptr().add(a), ar + b_re);
+                            B::store(output.im.as_mut_ptr().add(a), ai + b_im);
+                            B::store(output.re.as_mut_ptr().add(b), ar - b_re);
+                            B::store(output.im.as_mut_ptr().add(b), ai - b_im);
                         } else {
                             let c = b + sub;
                             let wr2 = B::load(w2_re.as_ptr().add(q));
                             let raw_wi2 = B::load(w2_im.as_ptr().add(q));
-                            let wi2 = if BACKWARD {
-                                raw_wi2
-                            } else {
-                                B::sub(zero, raw_wi2)
-                            };
+                            let wi2 = if BACKWARD { raw_wi2 } else { zero - raw_wi2 };
                             let cr = B::load(output.re.as_ptr().add(c));
                             let ci = B::load(output.im.as_ptr().add(c));
-                            let c_re = B::mul_add(cr, wr2, B::mul(ci, B::sub(zero, wi2)));
-                            let c_im = B::mul_add(ci, wr2, B::mul(cr, wi2));
-                            let sum_re = B::add(b_re, c_re);
-                            let sum_im = B::add(b_im, c_im);
+                            let c_re = B::mul_add(cr, wr2, ci * (zero - wi2));
+                            let c_im = B::mul_add(ci, wr2, cr * wi2);
+                            let sum_re = b_re + c_re;
+                            let sum_im = b_im + c_im;
                             let half = B::splat(T::HALF);
                             let scale = B::splat(T::SQRT3_OVER_2);
-                            let base_re = B::sub(ar, B::mul(half, sum_re));
-                            let base_im = B::sub(ai, B::mul(half, sum_im));
-                            let diff_re = B::mul(scale, B::sub(b_re, c_re));
-                            let diff_im = B::mul(scale, B::sub(b_im, c_im));
+                            let base_re = ar - half * sum_re;
+                            let base_im = ai - half * sum_im;
+                            let diff_re = scale * (b_re - c_re);
+                            let diff_im = scale * (b_im - c_im);
                             let (rot_re, rot_im) = if BACKWARD {
-                                (B::sub(zero, diff_im), diff_re)
+                                (zero - diff_im, diff_re)
                             } else {
-                                (diff_im, B::sub(zero, diff_re))
+                                (diff_im, zero - diff_re)
                             };
-                            B::store(output.re.as_mut_ptr().add(a), B::add(ar, sum_re));
-                            B::store(output.im.as_mut_ptr().add(a), B::add(ai, sum_im));
-                            B::store(output.re.as_mut_ptr().add(b), B::add(base_re, rot_re));
-                            B::store(output.im.as_mut_ptr().add(b), B::add(base_im, rot_im));
-                            B::store(output.re.as_mut_ptr().add(c), B::sub(base_re, rot_re));
-                            B::store(output.im.as_mut_ptr().add(c), B::sub(base_im, rot_im));
+                            B::store(output.re.as_mut_ptr().add(a), ar + sum_re);
+                            B::store(output.im.as_mut_ptr().add(a), ai + sum_im);
+                            B::store(output.re.as_mut_ptr().add(b), base_re + rot_re);
+                            B::store(output.im.as_mut_ptr().add(b), base_im + rot_im);
+                            B::store(output.re.as_mut_ptr().add(c), base_re - rot_re);
+                            B::store(output.im.as_mut_ptr().add(c), base_im - rot_im);
                         }
                     }
                     q += B::LANES;

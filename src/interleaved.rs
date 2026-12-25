@@ -2,12 +2,15 @@
 //! Each row holds four interleaved complex numbers, one AVX register for
 //! f32 or two for f64. The same layout works with smaller vector widths.
 use super::{scalar_twiddle, Complex, FftRoots, FftScalar, SimdBackend};
+use crate::simd::ComplexVector;
 use core::array::from_fn;
+use core::ops::{Add, Sub};
+use num_traits::FloatConst;
 
 mod mixed;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use mixed::composite;
-pub(crate) use mixed::fused;
+pub(crate) use mixed::{butterfly, fused, unrolled};
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) mod native;
 
@@ -53,17 +56,10 @@ pub(super) fn apply<
     };
 }
 
-type Vector<T> = <<T as FftScalar>::Simd as SimdBackend<T>>::Vector;
-
 #[derive(Clone, Copy)]
 struct Row<T>([Complex<T>; 4]);
 
 impl<T: FftScalar> Row<T> {
-    #[inline(always)]
-    fn scale(self) -> Self {
-        self.scaled(T::FRAC_1_SQRT_2())
-    }
-
     #[inline(always)]
     fn twiddle<const N: usize, const INVERSE: bool>(self, row: usize, start: usize) -> Self
     where
@@ -76,7 +72,7 @@ impl<T: FftScalar> Row<T> {
         self.mul_roots(roots)
     }
     #[inline(always)]
-    fn combine<const K: usize>(rows: [Self; K], op: impl Fn([Vector<T>; K]) -> Vector<T>) -> Self {
+    fn combine<const K: usize>(rows: [Self; K], op: impl Fn([T::Simd; K]) -> T::Simd) -> Self {
         let mut out = rows[0];
         let lanes = T::Simd::LANES;
         assert!(lanes > 0 && 8 % lanes == 0);
@@ -94,34 +90,17 @@ impl<T: FftScalar> Row<T> {
     }
 
     #[inline(always)]
-    fn add(self, rhs: Self) -> Self {
-        Self::combine([self, rhs], |[a, b]| T::Simd::add(a, b))
-    }
-
-    #[inline(always)]
-    fn sub(self, rhs: Self) -> Self {
-        Self::combine([self, rhs], |[a, b]| T::Simd::sub(a, b))
-    }
-
-    #[inline(always)]
-    fn turn<const INVERSE: bool>(self) -> Self {
-        Self(T::Simd::rotate4::<INVERSE>(self.0))
-    }
-
-    #[inline(always)]
     fn transpose(rows: [[Complex<T>; 4]; 4]) -> [Self; 4] {
-        T::Simd::transpose4(rows).map(Row)
-    }
-
-    #[inline(always)]
-    fn scaled(self, factor: T) -> Self {
-        Self::combine([self], |[a]| T::Simd::mul(a, T::Simd::splat(factor)))
-    }
-
-    #[inline(always)]
-    fn mul_add(self, factor: T, acc: Self) -> Self {
-        Self::combine([self, acc], |[x, y]| {
-            T::Simd::mul_add(x, T::Simd::splat(factor), y)
+        if T::Simd::LANES != 8 {
+            return from_fn(|i| Row(from_fn(|j| rows[j][i])));
+        }
+        // SAFETY: Each row of four repr(C) pairs fills one vector.
+        let rows = rows.map(|row| unsafe { T::Simd::load(row.as_ptr().cast()) });
+        T::Simd::transpose_samples(rows).map(|v| {
+            let mut row = [Complex::new(T::zero(), T::zero()); 4];
+            // SAFETY: As above.
+            unsafe { T::Simd::store(row.as_mut_ptr().cast(), v) };
+            Row(row)
         })
     }
 
@@ -131,8 +110,54 @@ impl<T: FftScalar> Row<T> {
         let im = Self(roots.map(|w| Complex::new(-w.im, w.im)));
         let swapped = Self(self.0.map(|x| Complex::new(x.im, x.re)));
         Self::combine([self, re, swapped, im], |[a, r, b, i]| {
-            T::Simd::mul_add(a, r, T::Simd::mul(b, i))
+            T::Simd::mul_add(a, r, b * i)
         })
+    }
+}
+
+impl<T: FftScalar> Add for Row<T> {
+    type Output = Self;
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        Self::combine([self, rhs], |[a, b]| a + b)
+    }
+}
+impl<T: FftScalar> Sub for Row<T> {
+    type Output = Self;
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        Self::combine([self, rhs], |[a, b]| a - b)
+    }
+}
+
+impl<T: FftScalar> ComplexVector for Row<T> {
+    type Scalar = T;
+    #[inline(always)]
+    fn turn<const INVERSE: bool>(self) -> Self {
+        if T::Simd::LANES == 1 {
+            return Self(self.0.map(|x| {
+                if INVERSE {
+                    Complex::new(-x.im, x.re)
+                } else {
+                    Complex::new(x.im, -x.re)
+                }
+            }));
+        }
+        Self::combine([self], |[a]| a.swap_parts().negate_alternate::<INVERSE>())
+    }
+    #[inline(always)]
+    fn scaled(self, factor: T) -> Self {
+        Self::combine([self], |[a]| a * T::Simd::splat(factor))
+    }
+    #[inline(always)]
+    fn mul_add(self, factor: T, acc: Self) -> Self {
+        Self::combine([self, acc], |[x, y]| {
+            T::Simd::mul_add(x, T::Simd::splat(factor), y)
+        })
+    }
+    #[inline(always)]
+    fn mul_root(self, root: Complex<T>) -> Self {
+        self.mul_roots([root; 4])
     }
 }
 
@@ -162,81 +187,50 @@ fn two_by_four<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 ) -> [Complex<T>; N] {
     let a = Row(from_fn(|i| input[i]));
     let b = Row(from_fn(|i| input[i + 4]));
-    let even = a.add(b).0;
-    let odd = a.sub(b).twiddle::<N, INVERSE>(1, 0).0;
+    let even = (a + b).0;
+    let odd = (a - b).twiddle::<N, INVERSE>(1, 0).0;
     let pair = |i: usize| Row([even[i], odd[i], even[i + 1], odd[i + 1]]);
     let (x, y) = (pair(0), pair(2));
-    let [a, b, c, d] = x.add(y).0;
-    let diff = x.sub(y);
+    let [a, b, c, d] = (x + y).0;
+    let diff = x - y;
     let [e, f, _, _] = diff.0;
     let [_, _, g, h] = diff.turn::<INVERSE>().0;
     let lo = Row([a, b, e, f]);
     let hi = Row([c, d, g, h]);
-    *[lo.add(hi).0, lo.sub(hi).0]
+    *[(lo + hi).0, (lo - hi).0]
         .as_flattened()
         .first_chunk::<N>()
         .unwrap()
 }
 
-// Share the same butterfly between groups of lanes and individual columns.
-trait ButterflyValue: Copy {
-    fn add(self, rhs: Self) -> Self;
-    fn sub(self, rhs: Self) -> Self;
-    fn turn<const INVERSE: bool>(self) -> Self;
-    fn scale(self) -> Self;
+#[inline(always)]
+pub(crate) fn four<V: ComplexVector, const INVERSE: bool>([a, b, c, d]: [V; 4]) -> [V; 4] {
+    let even = a + c;
+    let odd = b + d;
+    let diff = a - c;
+    let rotated = (b - d).turn::<INVERSE>();
+    [even + odd, diff + rotated, even - odd, diff - rotated]
 }
 
-impl<T: FftScalar> ButterflyValue for Row<T> {
-    #[inline(always)]
-    fn add(self, rhs: Self) -> Self {
-        self.add(rhs)
-    }
-    #[inline(always)]
-    fn sub(self, rhs: Self) -> Self {
-        self.sub(rhs)
-    }
-    #[inline(always)]
-    fn turn<const INVERSE: bool>(self) -> Self {
-        self.turn::<INVERSE>()
-    }
-    #[inline(always)]
-    fn scale(self) -> Self {
-        self.scale()
-    }
+/// Multiply by the eighth root of unity, where `turn` is a quarter.
+#[inline(always)]
+fn eighth_turn<V: ComplexVector, const INVERSE: bool>(x: V) -> V {
+    (x + x.turn::<INVERSE>()).scaled(V::Scalar::FRAC_1_SQRT_2())
+}
+#[inline(always)]
+fn three_eighths_turn<V: ComplexVector, const INVERSE: bool>(x: V) -> V {
+    (x.turn::<INVERSE>() - x).scaled(V::Scalar::FRAC_1_SQRT_2())
 }
 
 #[inline(always)]
-fn four<V: ButterflyValue, const INVERSE: bool>([a, b, c, d]: [V; 4]) -> [V; 4] {
-    let even = a.add(c);
-    let odd = b.add(d);
-    let diff = a.sub(c);
-    let rotated = b.sub(d).turn::<INVERSE>();
-    [
-        even.add(odd),
-        diff.add(rotated),
-        even.sub(odd),
-        diff.sub(rotated),
-    ]
-}
-
-#[inline(always)]
-fn eight<V: ButterflyValue, const INVERSE: bool>([a, b, c, d, e, f, g, h]: [V; 8]) -> [V; 8] {
+fn eight<V: ComplexVector, const INVERSE: bool>([a, b, c, d, e, f, g, h]: [V; 8]) -> [V; 8] {
     let even = four::<_, INVERSE>([a, c, e, g]);
     let [e, f, g, h] = four::<_, INVERSE>([b, d, f, h]);
     let [a, b, c, d] = even;
-    let f = f.add(f.turn::<INVERSE>()).scale();
+    let f = eighth_turn::<_, INVERSE>(f);
     let g = g.turn::<INVERSE>();
-    let h = h.turn::<INVERSE>().sub(h).scale();
-    [
-        a.add(e),
-        b.add(f),
-        c.add(g),
-        d.add(h),
-        a.sub(e),
-        b.sub(f),
-        c.sub(g),
-        d.sub(h),
-    ]
+    let h = three_eighths_turn::<_, INVERSE>(h);
+    [a + e, b + f, c + g, d + h, a - e, b - f, c - g, d - h]
 }
 
 #[inline(always)]
@@ -299,19 +293,19 @@ fn square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 // A 16-point column transform by decimation in frequency. The sums
 // produce even bins and the rotated differences produce odd bins.
 #[inline(always)]
-fn sixteen<V: mixed::MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+fn sixteen<V: ComplexVector<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
     [a, b, c, d]: [[V; 4]; 4],
 ) -> [[V; 8]; 2] {
     let first = |i: usize| if i < 4 { a[i] } else { b[i - 4] };
     let last = |i: usize| if i < 4 { c[i] } else { d[i - 4] };
-    let sum = |i| first(i).add(last(i));
+    let sum = |i| first(i) + last(i);
     let diff = |i| {
-        let x = first(i).sub(last(i));
+        let x = first(i) - last(i);
         match i {
             0 => x,
-            2 => x.add(x.turn::<INVERSE>()).scale(),
+            2 => eighth_turn::<_, INVERSE>(x),
             4 => x.turn::<INVERSE>(),
-            6 => x.turn::<INVERSE>().sub(x).scale(),
+            6 => three_eighths_turn::<_, INVERSE>(x),
             _ => x.mul_root(scalar_twiddle::<N, INVERSE, V::Scalar>(i * (N / 16))),
         }
     };
@@ -403,7 +397,7 @@ fn public_dispatch() {
     check_size::<{ 8 * 23 }>();
     assert!(matches!(
         FftPlan::<6, false>::algorithm::<f32>(),
-        Algorithm::Radix3PowerOfTwo
+        Algorithm::Composite
     ));
     assert!(!matches!(
         FftPlan::<17, true>::algorithm::<f64>(),

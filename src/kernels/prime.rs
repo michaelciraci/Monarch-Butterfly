@@ -1,28 +1,30 @@
 //! Vectorized symmetric-pair transforms for large odd radices.
-use super::{CooleyBuffer, CooleyTukey, Split};
+use super::{CooleyBuffer, Split};
+use crate::factors::factorize;
 use crate::simd::mul_add;
-use crate::{FftRoots, SimdBackend, MAX_FACTORS, MAX_ODD_HALF, MAX_SIMD_LANES};
+use crate::{FftRoots, SimdBackend, MAX_ODD_HALF, MAX_SIMD_LANES};
 
 // Large odd DFTs use the same symmetric-pair butterfly whether they appear as
 // a standalone transform or as a Cooley-Tukey stage. Its roots are laid out by
 // pair and then by adjacent output frequency so each SIMD batch can load them
 // directly.
-pub(crate) struct PrimeButterfly<T, const N: usize, const INVERSE: bool, const DEPTH: usize>(
+pub(crate) struct PrimeButterfly<T, const N: usize, const INVERSE: bool>(
     core::marker::PhantomData<T>,
 );
 
 // Smaller radices were slower with two batches on the measured host.
 const MIN_BATCHED_PRIME_RADIX: usize = 53;
 
-impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
-    PrimeButterfly<T, N, INVERSE, DEPTH>
-{
-    const RADIX: usize = if DEPTH == MAX_FACTORS {
-        N
-    } else if CooleyTukey::<N, INVERSE>::FACTORIZATION.len > DEPTH {
-        CooleyTukey::<N, INVERSE>::FACTORIZATION.factors[DEPTH]
-    } else {
-        1
+impl<T: FftRoots<N>, const N: usize, const INVERSE: bool> PrimeButterfly<T, N, INVERSE> {
+    /// The largest prime factor of N. The compiler can evaluate this for
+    /// length 1 even though no transform uses it.
+    const RADIX: usize = {
+        let plan = factorize(N);
+        if plan.len == 0 {
+            1
+        } else {
+            plan.factors[plan.len - 1]
+        }
     };
 
     // Recompute the final full vector from saved pairs, overwriting any
@@ -72,7 +74,6 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
     // compiles to slower code at 17 and 19 on x86, so keep this form.
     #[inline(always)]
     fn vector<B: SimdBackend<T>, const C: usize>(
-        _: core::marker::PhantomData<B>,
         [roots_re, roots_im]: [&[T; MAX_ODD_HALF * MAX_ODD_HALF]; 2],
         pairs: [&[T; MAX_ODD_HALF]; 4],
         x0: [T; 2],
@@ -112,12 +113,12 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
         }
         let [er, ei, or, oi] = sums
             .into_iter()
-            .reduce(|a, b| core::array::from_fn(|j| B::add(a[j], b[j])))
+            .reduce(|a, b| core::array::from_fn(|j| a[j] + b[j]))
             .unwrap();
         let (re, im) = if INVERSE {
-            (B::sub(zero, oi), or)
+            (zero - oi, or)
         } else {
-            (oi, B::sub(zero, or))
+            (oi, zero - or)
         };
         let low = start + k + 1;
         let high = start + Self::RADIX - k - lanes;
@@ -127,8 +128,8 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
                 (output.re.as_mut_ptr().cast::<T>(), er, re),
                 (output.im.as_mut_ptr().cast::<T>(), ei, im),
             ] {
-                B::store(ptr.add(low), B::add(even, odd));
-                B::store(ptr.add(high), B::reverse_lanes(B::sub(even, odd)));
+                B::store(ptr.add(low), even + odd);
+                B::store(ptr.add(high), (even - odd).reverse_lanes());
             }
         }
     }
@@ -231,18 +232,18 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             }
             for (offset, er, ei, or, oi) in [(0, er0, ei0, or0, oi0), (lanes, er1, ei1, or1, oi1)] {
                 let (odd_re, odd_im) = if INVERSE {
-                    (B::sub(zero, oi), or)
+                    (zero - oi, or)
                 } else {
-                    (oi, B::sub(zero, or))
+                    (oi, zero - or)
                 };
                 let low = output_start + k + offset + 1;
                 let high = output_start + radix - k - offset - lanes;
                 // SAFETY: both low and high batches are within the output buffer.
                 unsafe {
-                    B::store(output_re.add(low), B::add(er, odd_re));
-                    B::store(output_im.add(low), B::add(ei, odd_im));
-                    B::store(output_re.add(high), B::reverse_lanes(B::sub(er, odd_re)));
-                    B::store(output_im.add(high), B::reverse_lanes(B::sub(ei, odd_im)));
+                    B::store(output_re.add(low), er + odd_re);
+                    B::store(output_im.add(low), ei + odd_im);
+                    B::store(output_re.add(high), (er - odd_re).reverse_lanes());
+                    B::store(output_im.add(high), (ei - odd_im).reverse_lanes());
                 }
             }
             k += 2 * lanes;
@@ -255,13 +256,11 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool, const DEPTH: usize>
             let pairs = [&pair_sums_re, &pair_sums_im, &pair_diffs_re, &pair_diffs_im];
             let x0 = [x0_re, x0_im];
             let dest = (&mut *output, output_start);
-            Self::vector::<B, 1>(core::marker::PhantomData, roots, pairs, x0, k, dest);
+            Self::vector::<B, 1>(roots, pairs, x0, k, dest);
             k += lanes;
         }
-        #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
         if Self::narrow_tail(half, lanes) {
-            Self::vector::<_, 1>(
-                B::narrow(),
+            Self::vector::<B::Narrow, 1>(
                 roots,
                 [&pair_sums_re, &pair_sums_im, &pair_diffs_re, &pair_diffs_im],
                 [x0_re, x0_im],

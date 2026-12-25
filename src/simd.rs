@@ -1,60 +1,124 @@
-//! Compile-time backend selection. AVX can use SSE2 for narrow tails.
+//! Vector types for the compilation target. Wide vectors need AVX at compile
+//! time. AVX targets also use the 128-bit types for narrow tails.
 use crate::FftScalar;
+use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
 
-/// Low-level vector operations used by FFT butterfly kernels.
+/// A vector of scalars with elementwise `+`, `-` and `*`.
 ///
 /// This is public only because it appears in the hidden `FftScalar` extension
 /// point. Downstream scalar implementations can use `ScalarBackend<T>`.
 #[doc(hidden)]
-pub trait SimdBackend<T: FftScalar> {
-    type Vector: Copy;
+pub trait SimdBackend<T: FftScalar>:
+    Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self>
+{
     const LANES: usize;
-
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-    /// A narrower backend for a partial vector. The default leaves the
-    /// remainder to the scalar loop. The marker carries only a type.
-    #[inline(always)]
-    fn narrow() -> core::marker::PhantomData<impl SimdBackend<T>>
-    where
-        Self: Sized,
-    {
-        core::marker::PhantomData::<Self>
-    }
+    /// Lanes in 128 bits. AVX shuffles faster within each half of a register.
+    #[doc(hidden)]
+    const HALF: usize = 16 / size_of::<T>();
+    /// A 128-bit vector for partial groups, or the same type if already narrow.
+    type Narrow: SimdBackend<T>;
 
     /// # Safety
     /// `ptr` must point to at least `LANES` initialized, readable values
     /// aligned for `T`. No additional vector alignment is required.
-    unsafe fn load(ptr: *const T) -> Self::Vector;
-
-    /// Multiply four interleaved samples by -i (forward) or i (inverse).
-    #[inline(always)]
-    fn rotate4<const INVERSE: bool>(row: [Complex<T>; 4]) -> [Complex<T>; 4] {
-        row.map(|x| {
-            if INVERSE {
-                Complex::new(-x.im, x.re)
-            } else {
-                Complex::new(x.im, -x.re)
-            }
-        })
-    }
-
-    /// Transpose four interleaved rows, keeping real and imaginary parts together.
-    #[inline(always)]
-    fn transpose4(rows: [[Complex<T>; 4]; 4]) -> [[Complex<T>; 4]; 4] {
-        core::array::from_fn(|i| core::array::from_fn(|j| rows[j][i]))
-    }
-
+    unsafe fn load(ptr: *const T) -> Self;
     /// # Safety
     /// `ptr` must be valid for writing `LANES` consecutive values aligned
     /// for `T`. The destination may be uninitialized.
-    unsafe fn store(ptr: *mut T, value: Self::Vector);
-    fn splat(value: T) -> Self::Vector;
-    fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector;
-    fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector;
-    fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector;
-    fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector;
-    fn reverse_lanes(value: Self::Vector) -> Self::Vector;
+    unsafe fn store(ptr: *mut T, value: Self);
+    fn splat(value: T) -> Self;
+    /// `self * b + c`, fused where the target can.
+    fn mul_add(self, b: Self, c: Self) -> Self;
+    /// Changes the sign of the even lanes, or of the odd ones.
+    fn negate_alternate<const EVEN: bool>(self) -> Self;
+    /// Lane i of the result is lane `from(i)` of `self` followed by `other`.
+    /// `from` must depend only on i, so that it becomes one fixed shuffle.
+    fn pick(self, other: Self, from: impl Fn(usize) -> usize) -> Self;
+
+    /// Alternates the lanes of two vectors, within each 128-bit half. The first
+    /// result takes the low lanes of each half and the second the high ones.
+    fn interleave(self, other: Self) -> (Self, Self);
+    /// Pairs the low 128-bit halves of two vectors, and the high ones. A
+    /// 128-bit vector has only one half and stays as it is.
+    #[inline(always)]
+    fn pair_halves(self, other: Self) -> (Self, Self) {
+        (self, other)
+    }
+    /// Lane j of row i becomes lane i of row j. Takes one row per lane.
+    fn transpose<const R: usize>(rows: [Self; R]) -> [Self; R];
+    /// The same for rows of interleaved samples, which take two lanes each.
+    /// Only AVX f32 uses them.
+    #[inline(always)]
+    fn transpose_samples<const R: usize>(_rows: [Self; R]) -> [Self; R] {
+        unreachable!("no kernel transposes interleaved samples of this type")
+    }
+
+    #[inline(always)]
+    fn reverse_lanes(self) -> Self {
+        self.pick(
+            self,
+            #[inline(always)]
+            |i| Self::LANES - 1 - i,
+        )
+    }
+    /// Swaps the two parts of each interleaved sample.
+    #[inline(always)]
+    fn swap_parts(self) -> Self {
+        self.pick(
+            self,
+            #[inline(always)]
+            |i| i ^ 1,
+        )
+    }
+
+    /// The sample in lane i after `split_lanes`: each half of a register takes
+    /// its samples from the same half of both inputs.
+    #[inline(always)]
+    fn order(i: usize) -> usize {
+        lane_order(i, Self::LANES, Self::HALF)
+    }
+    /// Real and imaginary parts of `LANES` interleaved samples, in `order`.
+    #[inline(always)]
+    fn split_lanes([a, b]: [Self; 2]) -> [Self; 2] {
+        [
+            a.pick(
+                b,
+                #[inline(always)]
+                |i| 2 * Self::order(i),
+            ),
+            a.pick(
+                b,
+                #[inline(always)]
+                |i| 2 * Self::order(i) + 1,
+            ),
+        ]
+    }
+    /// The inverse of `split_lanes`.
+    #[inline(always)]
+    fn join_lanes([re, im]: [Self; 2]) -> [Self; 2] {
+        let (a, b) = re.interleave(im);
+        [a, b]
+    }
+    /// Like `split_lanes`, with the samples in their natural order.
+    #[inline(always)]
+    fn split([a, b]: [Self; 2]) -> [Self; 2] {
+        let (a, b) = a.pair_halves(b);
+        Self::split_lanes([a, b])
+    }
+    /// The inverse of `split`.
+    #[inline(always)]
+    fn join(parts: [Self; 2]) -> [Self; 2] {
+        let [a, b] = Self::join_lanes(parts);
+        let (a, b) = a.pair_halves(b);
+        [a, b]
+    }
+}
+
+/// `SimdBackend::order` as a const function. It is its own inverse.
+pub(crate) const fn lane_order(i: usize, lanes: usize, half: usize) -> usize {
+    let run = half / 2;
+    i / half * run + i % half / run * (lanes / 2) + i % run
 }
 
 /// Scalar multiply-add for butterflies and vector tails. x86 without FMA would
@@ -153,74 +217,89 @@ pub(crate) fn scatter<T: FftScalar, const N: usize>(
     }
 }
 
-/// One-lane backend used on unsupported architectures and by downstream
-/// `FftScalar` implementations that do not provide a vector backend.
+/// One-lane vector used on unsupported architectures and by downstream
+/// `FftScalar` implementations that do not provide a vector type.
 #[doc(hidden)]
-pub struct ScalarBackend<T>(core::marker::PhantomData<T>);
+#[derive(Copy, Clone)]
+pub struct ScalarBackend<T>(pub(crate) T);
 
-impl<T: FftScalar> SimdBackend<T> for ScalarBackend<T> {
-    type Vector = [T; 1];
-    const LANES: usize = 1;
-
+impl<T: FftScalar> Add for ScalarBackend<T> {
+    type Output = Self;
     #[inline(always)]
-    unsafe fn load(ptr: *const T) -> Self::Vector {
-        // SAFETY: The caller guarantees one initialized scalar is available.
-        [unsafe { ptr.read() }]
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0 + rhs.0)
     }
-
+}
+impl<T: FftScalar> Sub for ScalarBackend<T> {
+    type Output = Self;
     #[inline(always)]
-    unsafe fn store(ptr: *mut T, value: Self::Vector) {
-        // SAFETY: The caller guarantees one writable scalar is available.
-        unsafe { ptr.write(value[0]) };
+    fn sub(self, rhs: Self) -> Self {
+        Self(self.0 - rhs.0)
     }
-
+}
+impl<T: FftScalar> Mul for ScalarBackend<T> {
+    type Output = Self;
     #[inline(always)]
-    fn splat(value: T) -> Self::Vector {
-        [value]
-    }
-
-    #[inline(always)]
-    fn add(a: Self::Vector, b: Self::Vector) -> Self::Vector {
-        [a[0] + b[0]]
-    }
-
-    #[inline(always)]
-    fn sub(a: Self::Vector, b: Self::Vector) -> Self::Vector {
-        [a[0] - b[0]]
-    }
-
-    #[inline(always)]
-    fn mul(a: Self::Vector, b: Self::Vector) -> Self::Vector {
-        [a[0] * b[0]]
-    }
-
-    #[inline(always)]
-    fn mul_add(a: Self::Vector, b: Self::Vector, c: Self::Vector) -> Self::Vector {
-        [mul_add(a[0], b[0], c[0])]
-    }
-
-    #[inline(always)]
-    fn reverse_lanes(value: Self::Vector) -> Self::Vector {
-        value
+    fn mul(self, rhs: Self) -> Self {
+        Self(self.0 * rhs.0)
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-mod neon;
-#[cfg(target_arch = "aarch64")]
-pub(crate) use neon::{F32, F64};
+impl<T: FftScalar> SimdBackend<T> for ScalarBackend<T> {
+    const LANES: usize = 1;
+    type Narrow = Self;
 
-#[cfg(target_arch = "x86_64")]
-pub(crate) mod sse2;
-#[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
-pub(crate) use sse2::{F32, F64};
+    #[inline(always)]
+    unsafe fn load(ptr: *const T) -> Self {
+        // SAFETY: The caller guarantees one initialized scalar is available.
+        Self(unsafe { ptr.read() })
+    }
+    #[inline(always)]
+    unsafe fn store(ptr: *mut T, value: Self) {
+        // SAFETY: The caller guarantees one writable scalar is available.
+        unsafe { ptr.write(value.0) };
+    }
+    #[inline(always)]
+    fn splat(value: T) -> Self {
+        Self(value)
+    }
+    #[inline(always)]
+    fn mul_add(self, b: Self, c: Self) -> Self {
+        Self(mul_add(self.0, b.0, c.0))
+    }
+    #[inline(always)]
+    fn negate_alternate<const EVEN: bool>(self) -> Self {
+        if EVEN {
+            Self(-self.0)
+        } else {
+            self
+        }
+    }
+    #[inline(always)]
+    fn pick(self, other: Self, from: impl Fn(usize) -> usize) -> Self {
+        if from(0) == 0 {
+            self
+        } else {
+            other
+        }
+    }
+    #[inline(always)]
+    fn interleave(self, other: Self) -> (Self, Self) {
+        (self, other)
+    }
+    #[inline(always)]
+    fn transpose<const R: usize>(rows: [Self; R]) -> [Self; R] {
+        rows
+    }
+}
 
-// Select wide vectors only when the compilation target guarantees AVX.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-mod avx;
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-pub(crate) use avx::{F32, F64};
+mod complex;
+pub(crate) use complex::{ComplexVector, Pack};
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+mod vector;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(crate) use vector::{F32, F64};
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub(crate) type F32 = ScalarBackend<f32>;
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]

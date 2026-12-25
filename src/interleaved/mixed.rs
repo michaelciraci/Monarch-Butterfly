@@ -1,5 +1,8 @@
 //! Mixed-radix column transforms on four interleaved complex samples.
-use super::{eight, four, scalar_twiddle, sixteen, Complex, FftRoots, FftScalar, Row, SimdBackend};
+use super::{
+    eight, four, scalar_twiddle, sixteen, Complex, ComplexVector, FftRoots, FftScalar, Row,
+    SimdBackend,
+};
 use crate::factors::factorize;
 use core::array::from_fn;
 
@@ -15,7 +18,7 @@ macro_rules! butterflies {
         $visit! {$at,
             2 => {
                 let (a, b) = ($at(0), $at(1));
-                [a.add(b), a.sub(b)]
+                [a + b, a - b]
             },
             3 => three::<_, INVERSE>($at(0), $at(1), $at(2)),
             4 => four::<_, INVERSE>(unrolled($at)),
@@ -189,54 +192,29 @@ pub(super) const fn supports(n: usize) -> bool {
     radix(n).is_some()
 }
 
-// The butterfly catalogue operates on either interleaved or split lanes.
-// All lanes use the same coefficient inside a single butterfly.
-pub(super) trait MixedValue: super::ButterflyValue {
-    type Scalar: FftScalar;
-    fn scaled(self, factor: Self::Scalar) -> Self;
-    fn mul_add(self, factor: Self::Scalar, acc: Self) -> Self;
-    fn mul_root(self, root: Complex<Self::Scalar>) -> Self;
-}
-
-impl<T: FftScalar> MixedValue for Row<T> {
-    type Scalar = T;
-    #[inline(always)]
-    fn scaled(self, factor: T) -> Self {
-        self.scaled(factor)
-    }
-    #[inline(always)]
-    fn mul_add(self, factor: T, acc: Self) -> Self {
-        self.mul_add(factor, acc)
-    }
-    #[inline(always)]
-    fn mul_root(self, root: Complex<T>) -> Self {
-        self.mul_roots([root; 4])
-    }
-}
-
 #[inline(always)]
-fn three<V: MixedValue, const INVERSE: bool>(a: V, b: V, c: V) -> [V; 3] {
-    let sum = b.add(c);
+fn three<V: ComplexVector, const INVERSE: bool>(a: V, b: V, c: V) -> [V; 3] {
+    let sum = b + c;
     let even = sum.mul_add(-V::Scalar::HALF, a);
-    let diff = b.sub(c).turn::<INVERSE>();
+    let diff = (b - c).turn::<INVERSE>();
     if crate::planner::FUSED_RADIX3 {
         // Two independent multiply-adds replace one scale and two dependent adds.
         let scale = V::Scalar::SQRT3_OVER_2;
         return [
-            a.add(sum),
+            a + sum,
             diff.mul_add(scale, even),
             diff.mul_add(-scale, even),
         ];
     }
     let odd = diff.scaled(V::Scalar::SQRT3_OVER_2);
-    [a.add(sum), even.add(odd), even.sub(odd)]
+    [a + sum, even + odd, even - odd]
 }
 
 // Good-Thomas with n = 3a + 2b (mod 6) and k indexed by (k mod 2, k mod 3).
 #[inline(always)]
-fn six<V: MixedValue, const INVERSE: bool>([a, b, c, d, e, f]: [V; 6]) -> [V; 6] {
-    let even = three::<_, INVERSE>(a.add(d), c.add(f), e.add(b));
-    let odd = three::<_, INVERSE>(a.sub(d), c.sub(f), e.sub(b));
+fn six<V: ComplexVector, const INVERSE: bool>([a, b, c, d, e, f]: [V; 6]) -> [V; 6] {
+    let even = three::<_, INVERSE>(a + d, c + f, e + b);
+    let odd = three::<_, INVERSE>(a - d, c - f, e - b);
     [even[0], odd[1], even[2], odd[0], even[1], odd[2]]
 }
 
@@ -248,7 +226,7 @@ fn load<T: FftScalar, const N: usize>(input: &[Complex<T>; N], offset: usize) ->
 // Three radix-3 transforms down the columns of a 3×3 matrix, followed by
 // three across the rows. Each lane holds an independent 9-point transform.
 #[inline(always)]
-fn nine<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+fn nine<V: ComplexVector<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
     [a, b, c, d, e, f, g, h, i]: [V; 9],
 ) -> [V; 9] {
     let u = three::<_, INVERSE>(a, d, g);
@@ -264,7 +242,7 @@ fn nine<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>
 // Use a 3×4 Good-Thomas permutation. Read from either the
 // input matrix or the three transposed tiles of the 12×12 transform.
 #[inline(always)]
-fn twelve<V: MixedValue, const INVERSE: bool>(at: impl Fn(usize) -> V) -> [V; 12] {
+fn twelve<V: ComplexVector, const INVERSE: bool>(at: impl Fn(usize) -> V) -> [V; 12] {
     let a = four::<_, INVERSE>([at(0), at(3), at(6), at(9)]);
     let b = four::<_, INVERSE>([at(4), at(7), at(10), at(1)]);
     let c = four::<_, INVERSE>([at(8), at(11), at(2), at(5)]);
@@ -276,31 +254,31 @@ fn twelve<V: MixedValue, const INVERSE: bool>(at: impl Fn(usize) -> V) -> [V; 12
 }
 
 #[inline(always)]
-fn five<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+fn five<V: ComplexVector<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
     [a, b, c, d, e]: [V; 5],
 ) -> [V; 5] {
     let w1 = scalar_twiddle::<N, true, V::Scalar>(N / 5);
     let w2 = scalar_twiddle::<N, true, V::Scalar>(2 * (N / 5));
-    let (s1, s2) = (b.add(e), c.add(d));
-    let (d1, d2) = (b.sub(e), c.sub(d));
+    let (s1, s2) = (b + e, c + d);
+    let (d1, d2) = (b - e, c - d);
     // Bins k and 5-k share the cosine sum and have opposite sine terms.
     let cosine = |p, q| s2.mul_add(q, s1.mul_add(p, a));
     let sine = |p, q| d2.mul_add(q, d1.scaled(p)).turn::<INVERSE>();
     let (c1, c2) = (cosine(w1.re, w2.re), cosine(w2.re, w1.re));
     let (s1_rot, s2_rot) = (sine(w1.im, w2.im), sine(w2.im, -w1.im));
     [
-        a.add(s1).add(s2),
-        c1.add(s1_rot),
-        c2.add(s2_rot),
-        c2.sub(s2_rot),
-        c1.sub(s1_rot),
+        (a + s1) + s2,
+        c1 + s1_rot,
+        c2 + s2_rot,
+        c2 - s2_rot,
+        c1 - s1_rot,
     ]
 }
 
 // Two shared radix-5 passes. The first frequency is the low base-5
 // digit of the final bin. Only the inner 4 by 4 block needs twiddles.
 #[inline(always)]
-fn twenty_five<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+fn twenty_five<V: ComplexVector<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
 ) -> [V; 25] {
     let columns: [_; 5] = unrolled(|j| five::<_, N, INVERSE>(unrolled(|i| at(5 * i + j))));
@@ -319,13 +297,13 @@ fn twenty_five<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE
 
 // Good-Thomas with n = 5a + 2b (mod 10). Bin k uses (k mod 2, k mod 5).
 #[inline(always)]
-fn ten<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+fn ten<V: ComplexVector<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
 ) -> [V; 10] {
     let [a, b, c, d, e] = [at(0), at(2), at(4), at(6), at(8)];
     let [f, g, h, i, j] = [at(5), at(7), at(9), at(1), at(3)];
-    let even = five::<_, N, INVERSE>([a.add(f), b.add(g), c.add(h), d.add(i), e.add(j)]);
-    let odd = five::<_, N, INVERSE>([a.sub(f), b.sub(g), c.sub(h), d.sub(i), e.sub(j)]);
+    let even = five::<_, N, INVERSE>([a + f, b + g, c + h, d + i, e + j]);
+    let odd = five::<_, N, INVERSE>([a - f, b - g, c - h, d - i, e - j]);
     [
         even[0], odd[1], even[2], odd[3], even[4], odd[0], even[1], odd[2], even[3], odd[4],
     ]
@@ -335,7 +313,7 @@ fn ten<V: MixedValue<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
 // outputs of each pair differ only by the sign of the rotated sine sum.
 #[inline(always)]
 fn odd<
-    V: MixedValue<Scalar: FftRoots<N>>,
+    V: ComplexVector<Scalar: FftRoots<N>>,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
@@ -345,9 +323,9 @@ fn odd<
 ) -> [V; LEN] {
     const { assert!(LEN == 2 * PAIRS + 1) }
     let x0 = at(0);
-    let sums: [_; PAIRS] = unrolled(|i| at(i + 1).add(at(LEN - i - 1)));
-    let diffs: [_; PAIRS] = unrolled(|i| at(i + 1).sub(at(LEN - i - 1)));
-    let dc = sums.into_iter().fold(x0, V::add);
+    let sums: [_; PAIRS] = unrolled(|i| at(i + 1) + at(LEN - i - 1));
+    let diffs: [_; PAIRS] = unrolled(|i| at(i + 1) - at(LEN - i - 1));
+    let dc = sums.into_iter().fold(x0, |sum, x| sum + x);
     let bins: [_; PAIRS] = unrolled(
         #[inline(always)]
         |i| {
@@ -364,7 +342,7 @@ fn odd<
 }
 
 #[inline(always)]
-fn odd_pair<V: MixedValue, const INVERSE: bool, const PAIRS: usize>(
+fn odd_pair<V: ComplexVector, const INVERSE: bool, const PAIRS: usize>(
     x0: V,
     sums: &[V; PAIRS],
     diffs: &[V; PAIRS],
@@ -379,14 +357,14 @@ fn odd_pair<V: MixedValue, const INVERSE: bool, const PAIRS: usize>(
         odd = diffs[j].mul_add(roots[j].im, odd);
     }
     let odd = odd.turn::<INVERSE>();
-    [even.add(odd), even.sub(odd)]
+    [even + odd, even - odd]
 }
 
 // Resolve the concrete array type before monomorphization. The closure
 // reads exactly LEN rows and LLVM can inline the selected butterfly.
 #[inline(always)]
-pub(super) fn butterfly<
-    V: MixedValue<Scalar: FftRoots<N>>,
+pub(crate) fn butterfly<
+    V: ComplexVector<Scalar: FftRoots<N>>,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
@@ -417,7 +395,7 @@ pub(super) fn butterfly<
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[inline(always)]
 pub(super) fn inlined_butterfly<
-    V: MixedValue<Scalar: FftRoots<N>>,
+    V: ComplexVector<Scalar: FftRoots<N>>,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
@@ -432,7 +410,7 @@ pub(super) fn inlined_butterfly<
                     $($size => {
                         #[inline(always)]
                         fn named<
-                            V: MixedValue<Scalar: FftRoots<N>>,
+                            V: ComplexVector<Scalar: FftRoots<N>>,
                             const N: usize,
                             const INVERSE: bool,
                             const LEN: usize,
@@ -689,7 +667,7 @@ fn collect<
 // Expose constant twiddle and tile indices to LLVM in optimized builds.
 // Keep debug builds small and evaluate each element exactly once.
 #[inline(always)]
-pub(super) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
+pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
     const { assert!(K > 0 && K <= 31) }
     if cfg!(debug_assertions) {
         return from_fn(f);

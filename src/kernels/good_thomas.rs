@@ -27,9 +27,8 @@ pub(crate) fn good_thomas_pair<T: FftRoots<N>, const N: usize, const INVERSE: bo
         buffer.write_re(j + p, a.re - b.re);
         buffer.write_im(j + p, a.im - b.im);
     }
-    // Factorization of 2p puts p at depth one.
     for start in [0, p] {
-        PrimeButterfly::<T, N, INVERSE, 1>::combine_in_place::<T::Simd>(&mut buffer, start, p);
+        PrimeButterfly::<T, N, INVERSE>::combine_in_place::<T::Simd>(&mut buffer, start, p);
     }
     for j in 0..p {
         let sum = Complex::new(buffer.read_re(j), buffer.read_im(j));

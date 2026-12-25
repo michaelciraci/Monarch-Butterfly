@@ -2,18 +2,15 @@
 //! Transpose complete W×W tiles between passes, including the right and
 //! bottom edges. Overlap is safe because repeated columns are identical
 //! and each pass reads a different buffer from the one it writes.
-use super::{butterfly, Complex, FftRoots, FftScalar, Pack, SimdBackend};
+use super::{butterfly, Complex, ComplexVector, FftRoots, FftScalar, Pack, SimdBackend};
 use crate::factors::factorize;
 use core::array::from_fn;
 use core::mem::MaybeUninit;
 
+mod interleaved;
 mod large;
-#[cfg(target_arch = "aarch64")]
-mod neon;
 mod radix;
 pub(crate) mod staged;
-#[cfg(target_arch = "x86_64")]
-mod x86;
 
 /// Whether the staged engine keeps both parts of a sample in one register.
 /// `bytes` is the size of a sample. On AVX this was faster for f32, where a
@@ -30,41 +27,28 @@ struct Select<const INTERLEAVED: bool>;
 impl<T: FftScalar> Layout<T> for Select<false> {
     type Value = Pack<T, T::Simd>;
 }
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
 impl<T: FftScalar> Layout<T> for Select<true> {
-    type Value = x86::Interleaved<T>;
+    type Value = interleaved::Interleaved<T>;
 }
 
-pub(crate) trait Tile<T: FftScalar, const W: usize>: SimdBackend<T> {
-    fn split(x: &[Complex<T>; W]) -> (Self::Vector, Self::Vector);
-    fn join(re: Self::Vector, im: Self::Vector, out: &mut [Complex<T>; W]);
-    fn transpose(rows: [Self::Vector; W]) -> [Self::Vector; W];
+/// The two registers that W adjacent samples fill.
+#[inline(always)]
+fn load<T: FftScalar, B: SimdBackend<T>, const W: usize>(x: &[Complex<T>; W]) -> [B; 2] {
+    const { assert!(B::LANES == W) }
+    let ptr = x.as_ptr().cast::<T>();
+    // SAFETY: Complex<T> is a repr(C) pair, so the array holds 2W scalars.
+    unsafe { [B::load(ptr), B::load(ptr.add(W))] }
+}
 
-    /// The sample held by each lane after `split_lanes`. AVX shuffles within
-    /// 128-bit halves, so restoring the natural order takes extra shuffles.
-    const ORDER: [usize; W] = {
-        let mut order = [0; W];
-        let mut i = 0;
-        while i < W {
-            order[i] = i;
-            i += 1;
-        }
-        order
-    };
-    /// Like `split`, with lanes in `ORDER`.
-    #[inline(always)]
-    fn split_lanes(x: &[Complex<T>; W]) -> (Self::Vector, Self::Vector) {
-        Self::split(x)
-    }
-    /// Like `join`, for lanes in `ORDER`.
-    #[inline(always)]
-    fn join_lanes(re: Self::Vector, im: Self::Vector, out: &mut [Complex<T>; W]) {
-        Self::join(re, im, out);
-    }
-    /// Like `transpose`, for rows that are already in memory.
-    #[inline(always)]
-    fn transpose_from(rows: [&Self::Vector; W]) -> [Self::Vector; W] {
-        Self::transpose(rows.map(|v| *v))
+/// The inverse of `load`.
+#[inline(always)]
+fn store<T: FftScalar, B: SimdBackend<T>, const W: usize>([a, b]: [B; 2], x: &mut [Complex<T>; W]) {
+    const { assert!(B::LANES == W) }
+    let ptr = x.as_mut_ptr().cast::<T>();
+    // SAFETY: Complex<T> is a repr(C) pair, so the array holds 2W scalars.
+    unsafe {
+        B::store(ptr, a);
+        B::store(ptr.add(W), b);
     }
 }
 
@@ -246,7 +230,7 @@ fn first_tiles<const H: usize, const C: usize, const W: usize>(
 #[inline(always)]
 pub(crate) fn transform<
     T: CrossRoots<N>,
-    B: Tile<T, W>,
+    B: SimdBackend<T>,
     const N: usize,
     const INVERSE: bool,
     const H: usize,
@@ -288,7 +272,7 @@ fn column_fft<
 #[inline(always)]
 fn passes<
     T: CrossRoots<N>,
-    B: Tile<T, W>,
+    B: SimdBackend<T>,
     const N: usize,
     const INVERSE: bool,
     const H: usize,
@@ -304,24 +288,21 @@ fn passes<
     let mut re = [[T::zero(); STRIDE]; C];
     let mut im = [[T::zero(); STRIDE]; C];
     let (wr, wi) = T::split_roots::<H, C>();
-    let load = |row: &[T], c: usize| {
+    let part = |row: &[T], c: usize| {
         let lanes = row[c..].first_chunk::<W>().unwrap();
         // SAFETY: W equals the backend width and the whole chunk is initialized.
         unsafe { B::load(lanes.as_ptr()) }
     };
     // Reuse column storage across tiles. Returning long arrays by value
     // can leave a copy per column group even in optimized builds.
-    let zero = Pack::<T, B> {
-        re: B::splat(T::zero()),
-        im: B::splat(T::zero()),
-    };
+    let zero = Pack::<T, B>::new(B::splat(T::zero()), B::splat(T::zero()));
     let mut storage = [MaybeUninit::new(zero); H];
     first_tiles::<H, C, W>(
         #[inline(always)]
         |c, columns| {
             let bins = column_fft::<T, B, N, INVERSE, H, _>(&mut storage, |r| {
-                let (re, im) = B::split(input[r * C + c..].first_chunk().unwrap());
-                Pack { re, im }
+                let [re, im] = B::split(load::<_, _, W>(input[r * C + c..].first_chunk().unwrap()));
+                Pack::new(re, im)
             });
             for h in 0..H.div_ceil(W) {
                 let r = start::<H, W>(h);
@@ -334,14 +315,14 @@ fn passes<
                     if k == 0 {
                         return x;
                     }
-                    let a = load(&wr[k], c);
-                    let b = load(&wi[k], c);
-                    let neg_b = B::sub(B::splat(-T::zero()), b);
+                    let a = part(&wr[k], c);
+                    let b = part(&wi[k], c);
+                    let neg_b = B::splat(-T::zero()) - b;
                     let (minus_sin, sin) = if INVERSE { (neg_b, b) } else { (b, neg_b) };
-                    Pack::<T, B> {
-                        re: B::mul_add(x.re, a, B::mul(x.im, minus_sin)),
-                        im: B::mul_add(x.im, a, B::mul(x.re, sin)),
-                    }
+                    Pack::<T, B>::new(
+                        B::mul_add(x.re, a, x.im * minus_sin),
+                        B::mul_add(x.im, a, x.re * sin),
+                    )
                 };
                 // Keep both tiles inline when expanding the loop.
                 let tile: [_; W] = if trim_overlap(H, C, W) {
@@ -366,17 +347,17 @@ fn passes<
     let mut storage = [MaybeUninit::new(zero); C];
     for g in 0..H.div_ceil(W) {
         let c = start::<H, W>(g);
-        let bins = column_fft::<T, B, N, INVERSE, C, _>(&mut storage, |r| Pack {
-            re: load(&re[r], c),
-            im: load(&im[r], c),
+        let bins = column_fft::<T, B, N, INVERSE, C, _>(&mut storage, |r| {
+            Pack::new(part(&re[r], c), part(&im[r], c))
         });
         for (r, x) in bins.iter().enumerate() {
             if H < W {
                 let mut row = [Complex::new(T::zero(), T::zero()); W];
-                B::join(x.re, x.im, &mut row);
+                store(B::join([x.re, x.im]), &mut row);
                 output[r * H..][..H].copy_from_slice(&row[..H]);
             } else {
-                B::join(x.re, x.im, output[r * H + c..].first_chunk_mut().unwrap());
+                let out = output[r * H + c..].first_chunk_mut::<W>().unwrap();
+                store(B::join([x.re, x.im]), out);
             }
         }
     }
@@ -465,34 +446,35 @@ mod tests {
 
     #[test]
     fn native_lane_order() {
-        fn check<T: FftScalar + core::fmt::Debug, B: Tile<T, W>, const W: usize>() {
-            assert_eq!(W, B::LANES);
+        fn check<T: FftScalar + core::fmt::Debug, B: SimdBackend<T>, const W: usize>() {
             let value = |r: usize, c: usize| {
                 let n = T::from_f64((1 + r * W + c) as f64);
                 Complex::new(n, -n)
             };
-            let rows: [_; W] = from_fn(|r| B::split(&from_fn(|c| value(r, c))));
-            let re = B::transpose(rows.map(|x| x.0));
-            let im = B::transpose(rows.map(|x| x.1));
-            for c in 0..W {
+            let out = |parts: [B; 2]| {
                 let mut out = [Complex::new(T::zero(), T::zero()); W];
-                B::join(re[c], im[c], &mut out);
-                assert_eq!(out, from_fn(|r| value(r, c)));
+                store(parts, &mut out);
+                out
+            };
+            let rows: [[B; 2]; W] =
+                from_fn(|r| B::split(load(&from_fn::<_, W, _>(|c| value(r, c)))));
+            let re = B::transpose(rows.map(|x| x[0]));
+            let im = B::transpose(rows.map(|x| x[1]));
+            for c in 0..W {
+                assert_eq!(out(B::join([re[c], im[c]])), from_fn(|r| value(r, c)));
             }
-            {
-                // Transposing native-order rows restores the natural order.
-                let rows: [_; W] = from_fn(|r| B::split_lanes(&from_fn(|c| value(r, c))));
-                let re = B::transpose_from(from_fn(|r| &rows[B::ORDER[r]].0));
-                let im = B::transpose_from(from_fn(|r| &rows[B::ORDER[r]].1));
-                for lane in 0..W {
-                    let mut out = [Complex::new(T::zero(), T::zero()); W];
-                    B::join_lanes(re[lane], im[lane], &mut out);
-                    assert_eq!(out, from_fn(|r| value(r, B::ORDER[lane])));
-                }
+            // Transposing native-order rows restores the natural order.
+            let rows: [[B; 2]; W] =
+                from_fn(|r| B::split_lanes(load(&from_fn::<_, W, _>(|c| value(r, c)))));
+            let re: [_; W] = B::transpose(from_fn(|r| rows[B::order(r)][0]));
+            let im: [_; W] = B::transpose(from_fn(|r| rows[B::order(r)][1]));
+            for lane in 0..W {
+                let expected = from_fn(|r| value(r, B::order(lane)));
+                assert_eq!(out(B::join_lanes([re[lane], im[lane]])), expected);
             }
         }
-        #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-        check::<f32, crate::simd::sse2::F32, 4>();
+        type Narrow = <<f32 as FftScalar>::Simd as SimdBackend<f32>>::Narrow;
+        check::<f32, Narrow, 4>();
         check::<f32, <f32 as FftScalar>::Simd, { <f32 as FftScalar>::Simd::LANES }>();
         check::<f64, <f64 as FftScalar>::Simd, { <f64 as FftScalar>::Simd::LANES }>();
     }

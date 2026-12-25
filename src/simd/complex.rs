@@ -1,0 +1,100 @@
+//! Vectors of complex samples, the values that every butterfly works on.
+use super::SimdBackend;
+use crate::FftScalar;
+use core::marker::PhantomData;
+use core::ops::{Add, Mul, Sub};
+use num_complex::Complex;
+
+/// Complex samples with elementwise `+` and `-`. All lanes of a butterfly use
+/// the same coefficients.
+pub(crate) trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
+    type Scalar: FftScalar;
+
+    /// Multiply by -i, or by i for the inverse.
+    fn turn<const INVERSE: bool>(self) -> Self;
+    fn scaled(self, factor: Self::Scalar) -> Self;
+    /// `self * factor + acc`.
+    fn mul_add(self, factor: Self::Scalar, acc: Self) -> Self;
+    fn mul_root(self, root: Complex<Self::Scalar>) -> Self;
+}
+
+/// Real and imaginary parts in separate registers.
+pub(crate) struct Pack<T: FftScalar, B: SimdBackend<T>> {
+    pub(crate) re: B,
+    pub(crate) im: B,
+    scalar: PhantomData<T>,
+}
+
+impl<T: FftScalar, B: SimdBackend<T>> Pack<T, B> {
+    #[inline(always)]
+    pub(crate) fn new(re: B, im: B) -> Self {
+        Self {
+            re,
+            im,
+            scalar: PhantomData,
+        }
+    }
+}
+
+// Derived versions would also ask for `T: Copy`.
+impl<T: FftScalar, B: SimdBackend<T>> Copy for Pack<T, B> {}
+impl<T: FftScalar, B: SimdBackend<T>> Clone for Pack<T, B> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: FftScalar, B: SimdBackend<T>> Add for Pack<T, B> {
+    type Output = Self;
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.re + rhs.re, self.im + rhs.im)
+    }
+}
+impl<T: FftScalar, B: SimdBackend<T>> Sub for Pack<T, B> {
+    type Output = Self;
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.re - rhs.re, self.im - rhs.im)
+    }
+}
+/// The complex product, lane by lane.
+impl<T: FftScalar, B: SimdBackend<T>> Mul for Pack<T, B> {
+    type Output = Self;
+    #[inline(always)]
+    fn mul(self, rhs: Self) -> Self {
+        let minus_im = B::splat(-T::zero()) - rhs.im;
+        Self::new(
+            self.re.mul_add(rhs.re, self.im * minus_im),
+            self.im.mul_add(rhs.re, self.re * rhs.im),
+        )
+    }
+}
+
+impl<T: FftScalar, B: SimdBackend<T>> ComplexVector for Pack<T, B> {
+    type Scalar = T;
+
+    #[inline(always)]
+    fn turn<const INVERSE: bool>(self) -> Self {
+        let neg = |v| B::splat(-T::zero()) - v;
+        if INVERSE {
+            Self::new(neg(self.im), self.re)
+        } else {
+            Self::new(self.im, neg(self.re))
+        }
+    }
+    #[inline(always)]
+    fn scaled(self, factor: T) -> Self {
+        let f = B::splat(factor);
+        Self::new(self.re * f, self.im * f)
+    }
+    #[inline(always)]
+    fn mul_add(self, factor: T, acc: Self) -> Self {
+        let f = B::splat(factor);
+        Self::new(self.re.mul_add(f, acc.re), self.im.mul_add(f, acc.im))
+    }
+    #[inline(always)]
+    fn mul_root(self, root: Complex<T>) -> Self {
+        self * Self::new(B::splat(root.re), B::splat(root.im))
+    }
+}

@@ -80,10 +80,10 @@ fn block<T: FftRoots<N>, const N: usize, const B: usize>(
         // SAFETY: at < half and lanes <= half, so each store ends before N.
         unsafe {
             let store = |out: &mut [T; N], v| T::Simd::store(out.as_mut_ptr().add(at), v);
-            store(&mut bins.low[0], T::Simd::add(even_re[b], odd_im[b]));
-            store(&mut bins.low[1], T::Simd::sub(even_im[b], odd_re[b]));
-            store(&mut bins.high[0], T::Simd::sub(even_re[b], odd_im[b]));
-            store(&mut bins.high[1], T::Simd::add(even_im[b], odd_re[b]));
+            store(&mut bins.low[0], even_re[b] + odd_im[b]);
+            store(&mut bins.low[1], even_im[b] - odd_re[b]);
+            store(&mut bins.high[0], even_re[b] - odd_im[b]);
+            store(&mut bins.high[1], even_im[b] + odd_re[b]);
         }
     }
 }

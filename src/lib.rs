@@ -104,11 +104,6 @@ pub trait FftScalar: Float + FloatConst {
     fn fused_mul_add(self, b: Self, c: Self) -> Self {
         self.mul_add(b, c)
     }
-
-    /// Multiplies and adds. f32 fuses when the target can, and f64 is relaxed.
-    fn kernel_mul_add(self, rhs: Self, addend: Self) -> Self {
-        simd::mul_add(self, rhs, addend)
-    }
 }
 
 impl FftScalar for f32 {
@@ -164,11 +159,6 @@ impl FftScalar for f64 {
     #[inline(always)]
     fn algebraic_mul(self, rhs: Self) -> Self {
         f64::algebraic_mul(self, rhs)
-    }
-
-    #[inline(always)]
-    fn kernel_mul_add(self, rhs: Self, addend: Self) -> Self {
-        f64::algebraic_add(f64::algebraic_mul(self, rhs), addend)
     }
 }
 
@@ -261,7 +251,7 @@ macro_rules! rader_kernel {
 }
 
 macro_rules! impl_fft_roots {
-    ($scalar:ty, $narrow:ident) => {
+    ($scalar:ty) => {
         impl<const N: usize> FftRoots<N> for $scalar {
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             const STAGED: bool = planner::prefer_staged(
@@ -298,16 +288,15 @@ macro_rules! impl_fft_roots {
                 else {
                     return false;
                 };
-                #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
                 if width < <Self::Simd as SimdBackend<Self>>::LANES {
                     transform::<
                         Self,
-                        simd::sse2::$narrow,
+                        <Self::Simd as SimdBackend<Self>>::Narrow,
                         N,
                         INVERSE,
                         H,
                         C,
-                        { <simd::sse2::$narrow as SimdBackend<Self>>::LANES },
+                        { <<Self::Simd as SimdBackend<Self>>::Narrow as SimdBackend<Self>>::LANES },
                     >(input, output);
                     return true;
                 }
@@ -422,8 +411,8 @@ macro_rules! impl_fft_roots {
     };
 }
 
-impl_fft_roots!(f32, F32);
-impl_fft_roots!(f64, F64);
+impl_fft_roots!(f32);
+impl_fft_roots!(f64);
 
 #[inline(always)]
 fn scalar_twiddle<const N: usize, const INVERSE: bool, T: FftRoots<N>>(power: usize) -> Complex<T> {

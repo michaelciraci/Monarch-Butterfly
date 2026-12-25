@@ -3,8 +3,8 @@
 //! Most radices are a single butterfly. Radix 16 runs as 2 x 8 to limit live
 //! registers. Primes beyond the butterfly catalogue use Rader's algorithm.
 use super::super::super::mixed::{has_butterfly, inlined_butterfly as butterfly};
-use super::super::MixedValue;
-use super::{Complex, FftRoots, FftScalar, Pack};
+use super::interleaved::Interleaved;
+use super::{Complex, ComplexVector, FftRoots, FftScalar, Pack};
 use crate::kernels::Rader;
 use crate::planner::RADER_PLANS;
 use core::mem::MaybeUninit;
@@ -110,7 +110,7 @@ impl<V: Copy, const D: usize> Port<V> for [V; D] {
 ///
 /// # Safety
 /// `run` must write every bin from 0 to D - 1.
-pub(super) unsafe trait Kernel: MixedValue {
+pub(super) unsafe trait Kernel: ComplexVector {
     fn run<const D: usize, const INV: bool, IO: Port<Self>>(io: &mut IO, work: &mut Work<Self, D>);
 }
 
@@ -147,7 +147,7 @@ impl<T: FftRoots<D>, const D: usize, const S: usize, const R: usize, const INV: 
 // Join R transforms of length S at bin u. Bin zero needs no twiddles.
 #[inline(always)]
 fn join<
-    V: MixedValue<Scalar: Stages<D>>,
+    V: ComplexVector<Scalar: Stages<D>>,
     const D: usize,
     const INV: bool,
     const S: usize,
@@ -177,7 +177,9 @@ fn join<
 // Iterate over bins by reference throughout. Consuming a long array by value
 // makes LLVM copy the iterator with overlapping stores, which stalls.
 #[inline(always)]
-fn one<V: MixedValue<Scalar: Stages<D>>, const D: usize, const INV: bool>(io: &mut impl Port<V>) {
+fn one<V: ComplexVector<Scalar: Stages<D>>, const D: usize, const INV: bool>(
+    io: &mut impl Port<V>,
+) {
     let bins = butterfly::<_, D, INV, D, _>(
         #[inline(always)]
         |i| io.read(i),
@@ -190,7 +192,7 @@ fn one<V: MixedValue<Scalar: Stages<D>>, const D: usize, const INV: bool>(io: &m
 // A named function, because LLVM outlines a closure that several lengths share.
 // Every column would then pass through memory.
 #[inline(always)]
-fn whole<V: MixedValue<Scalar: Stages<D>>, const D: usize, const INV: bool, IO: Port<V>>(
+fn whole<V: ComplexVector<Scalar: Stages<D>>, const D: usize, const INV: bool, IO: Port<V>>(
     io: &mut IO,
     _: &mut Work<V, D>,
 ) {
@@ -200,7 +202,7 @@ fn whole<V: MixedValue<Scalar: Stages<D>>, const D: usize, const INV: bool, IO: 
 /// Decimation in time with D = P * Q.
 #[inline(always)]
 fn two<
-    V: MixedValue<Scalar: Stages<D>>,
+    V: ComplexVector<Scalar: Stages<D>>,
     const D: usize,
     const INV: bool,
     const P: usize,
@@ -252,7 +254,7 @@ impl<V: Copy, IO: Port<V>, const M: usize> Port<V> for Permuted<'_, IO, V, M> {
 // Reuse the scalar planner's exact permutation and normalized spectrum.
 #[inline(always)]
 fn prime<
-    V: MixedValue<Scalar: Stages<M>>,
+    V: ComplexVector<Scalar: Stages<M>>,
     const D: usize,
     const INV: bool,
     const M: usize,
@@ -276,7 +278,7 @@ fn prime<
     two::<_, M, false, P, Q>(&mut port, work);
     // SAFETY: `two` writes all M bins.
     let mut inner = *unsafe { written(&port.inner) };
-    let sum = dc.add(inner[0]);
+    let sum = dc + inner[0];
     for (v, w) in inner.iter_mut().zip(&Rader::<D, INV>::NORMALIZED) {
         *v = v.mul_root(Complex::new(
             V::Scalar::from_f64(w.re),
@@ -286,7 +288,7 @@ fn prime<
     two::<_, M, true, P, Q>(&mut inner, work);
     io.write(0, sum);
     for (j, &v) in inner.iter().enumerate() {
-        io.write(powers[(M - j) % M], dc.add(v));
+        io.write(powers[(M - j) % M], dc + v);
     }
 }
 
@@ -308,7 +310,7 @@ impl<T: FftRoots<D>, const D: usize> Powers<T, D> {
 /// Symmetric sums over pairs taken in the order of a primitive root, as in
 /// `kernels::cyclic`, but with one transform per lane.
 #[inline(always)]
-fn direct<V: MixedValue, const D: usize, const INV: bool>(
+fn direct<V: ComplexVector, const D: usize, const INV: bool>(
     io: &mut impl Port<V>,
     work: &mut Work<V, D>,
     powers: &[usize],
@@ -324,8 +326,8 @@ fn direct<V: MixedValue, const D: usize, const INV: bool>(
     let (sums, diffs) = work[..2 * half].split_at_mut(half);
     for (i, (sum, diff)) in sums.iter_mut().zip(&mut *diffs).enumerate() {
         let (a, b) = (io.read(powers[i]), io.read(powers[i + half]));
-        dc = dc.add(*sum.write(a.add(b)));
-        diff.write(a.sub(b));
+        dc = dc + *sum.write(a + b);
+        diff.write(a - b);
     }
     // SAFETY: The loop above wrote both halves.
     let (sums, diffs) = unsafe { (sums.assume_init_ref(), diffs.assume_init_ref()) };
@@ -335,7 +337,7 @@ fn direct<V: MixedValue, const D: usize, const INV: bool>(
         // The last group can repeat bins.
         let base = k.min(half - BINS);
         let mut even = [first; BINS];
-        let mut odd = [first.sub(first); BINS];
+        let mut odd = [first.scaled(num_traits::Zero::zero()); BINS];
         for (i, (&sum, &diff)) in sums.iter().zip(diffs).enumerate() {
             for b in 0..BINS {
                 let at = i + base + b;
@@ -346,8 +348,8 @@ fn direct<V: MixedValue, const D: usize, const INV: bool>(
         }
         for b in 0..BINS {
             let odd = odd[b].turn::<INV>();
-            io.write(powers[base + b], even[b].add(odd));
-            io.write(powers[base + b + half], even[b].sub(odd));
+            io.write(powers[base + b], even[b] + odd);
+            io.write(powers[base + b + half], even[b] - odd);
         }
         k += BINS;
     }
@@ -423,13 +425,8 @@ macro_rules! implement {
 // Split values fill two registers each, so radix 16 goes through memory.
 implement!(f32, Pack<f32, <f32 as FftScalar>::Simd>, false);
 implement!(f64, Pack<f64, <f64 as FftScalar>::Simd>, false);
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-mod interleaved {
-    use super::super::x86::Interleaved;
-    use super::*;
-    implement!(f32, Interleaved<f32>, true);
-    implement!(f64, Interleaved<f64>, true);
-}
+implement!(f32, Interleaved<f32>, true);
+implement!(f64, Interleaved<f64>, true);
 
 macro_rules! stages {
     ($t:ty) => {

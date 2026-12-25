@@ -1,5 +1,5 @@
 //! Pack three or four independent large prime transforms into SIMD rows.
-use super::{butterfly, from_fn, Complex, FftRoots, Row, SimdBackend};
+use super::{butterfly, from_fn, Complex, FftRoots, Row};
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
@@ -7,12 +7,10 @@ pub(crate) const fn supports_four(n: usize) -> bool {
     n.is_multiple_of(4) && n / 4 > 31 && crate::factors::is_prime(n / 4)
 }
 
-// Two scalar lanes identify SSE2 f64 on x86-64. Four lanes can mean
-// either SSE2 f32 or AVX f64, both of which use only full rows.
-const fn height(n: usize, lanes: usize) -> Option<usize> {
+const fn height(n: usize) -> Option<usize> {
     if supports_four(n) {
         Some(4)
-    } else if lanes == 2 && n.is_multiple_of(3) && n / 3 > 31 && crate::factors::is_prime(n / 3) {
+    } else if n.is_multiple_of(3) && n / 3 > 31 && crate::factors::is_prime(n / 3) {
         Some(3)
     } else {
         None
@@ -30,7 +28,7 @@ pub(crate) const fn kernel<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
             }
         };
     }
-    match height(N, T::Simd::LANES) {
+    match height(N) {
         Some(4) => widths!(4, 37, 41, 43, 47, 53, 59, 61),
         Some(3) => widths!(3, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83),
         _ => None,
@@ -74,9 +72,9 @@ fn transform<
         }
         table
     };
-    let sums: [_; HALF] = from_fn(|i| rows[i + 1].add(rows[W - 1 - i]));
-    let diffs: [_; HALF] = from_fn(|i| rows[i + 1].sub(rows[W - 1 - i]));
-    store(0, sums.iter().copied().fold(rows[0], Row::add));
+    let sums: [_; HALF] = from_fn(|i| rows[i + 1] + rows[W - 1 - i]);
+    let diffs: [_; HALF] = from_fn(|i| rows[i + 1] - rows[W - 1 - i]);
+    store(0, sums.iter().copied().fold(rows[0], |sum, x| sum + x));
     for (i, weights) in roots.iter().enumerate() {
         let [lo, hi] = super::odd_pair::<_, INV, HALF>(rows[0], &sums, &diffs, weights);
         store(i + 1, lo);
@@ -87,17 +85,14 @@ fn transform<
 #[test]
 fn packed_shapes_match_supported_widths() {
     for n in 1..=crate::MAX_LEN {
-        for lanes in [2, 4, 8] {
-            let expected = [4, 3].into_iter().find(|&h| {
-                (h == 4 || lanes == 2)
-                    && n.is_multiple_of(h)
-                    && matches!(
-                        n / h,
-                        37 | 41 | 43 | 47 | 53 | 59 | 61 | 67 | 71 | 73 | 79 | 83
-                    )
-            });
-            assert_eq!(height(n, lanes), expected, "n={n}, lanes={lanes}");
-        }
+        let expected = [4, 3].into_iter().find(|&h| {
+            n.is_multiple_of(h)
+                && matches!(
+                    n / h,
+                    37 | 41 | 43 | 47 | 53 | 59 | 61 | 67 | 71 | 73 | 79 | 83
+                )
+        });
+        assert_eq!(height(n), expected, "n={n}");
     }
 }
 
@@ -116,8 +111,6 @@ fn selected_kernels_preserve_bin_order() {
     }
     check::<148, false>();
     check::<188, true>();
-    if <<f64 as crate::FftScalar>::Simd as SimdBackend<f64>>::LANES == 2 {
-        check::<111, false>();
-        check::<183, true>();
-    }
+    check::<111, false>();
+    check::<183, true>();
 }

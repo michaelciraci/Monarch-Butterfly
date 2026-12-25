@@ -1,11 +1,11 @@
 //! Good-Thomas transforms composed from two coprime butterflies.
-use super::{eight, five, four, from_fn, nine, odd, three, unrolled, FftRoots, MixedValue};
+use super::{eight, five, four, from_fn, nine, odd, three, unrolled, ComplexVector, FftRoots};
 
 // Both schedules read the same logical columns, either from transposed
 // tiles or from the caller's output buffer.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn finish<
-    V: MixedValue<Scalar: FftRoots<N>>,
+    V: ComplexVector<Scalar: FftRoots<N>>,
     const N: usize,
     const INVERSE: bool,
     const WIDTH: usize,
@@ -14,7 +14,7 @@ pub(super) fn finish<
 ) -> [V; WIDTH] {
     let seven = |values: [V; 7]| odd::<_, N, INVERSE, 7, 3>(|i| values[i]);
     match WIDTH {
-        14 => compose::<_, WIDTH, 2, 7>(at, |[a, b]| [a.add(b), a.sub(b)], seven),
+        14 => compose::<_, WIDTH, 2, 7>(at, |[a, b]| [a + b, a - b], seven),
         21 => compose::<_, WIDTH, 3, 7>(at, |[a, b, c]| three::<_, INVERSE>(a, b, c), seven),
         24 => compose::<_, WIDTH, 3, 8>(
             at,
@@ -29,7 +29,7 @@ pub(super) fn finish<
         ),
         18 => compose::<_, WIDTH, 2, 9>(
             at,
-            |[a, b]| [a.add(b), a.sub(b)],
+            |[a, b]| [a + b, a - b],
             // A bare function item leaves the Fn shim out of line on ARM.
             #[inline(always)]
             |values| nine::<_, N, INVERSE>(values),
