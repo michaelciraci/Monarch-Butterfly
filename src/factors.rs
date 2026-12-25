@@ -1,4 +1,5 @@
-//! Prime factors in ascending order, shared by the planner and kernels.
+//! Number theory shared by the planner and kernels: prime factors in
+//! ascending order, and generators for Rader's algorithm.
 use crate::MAX_FACTORS;
 
 #[derive(Copy, Clone)]
@@ -53,4 +54,34 @@ pub(crate) const fn smallest_factor(n: usize) -> usize {
 
 pub(crate) const fn is_prime(n: usize) -> bool {
     n >= 2 && smallest_factor(n) == n
+}
+
+const fn power(base: usize, mut exponent: usize, modulus: usize) -> usize {
+    let (mut result, mut base) = (1, base as u64);
+    let m = modulus as u64;
+    while exponent > 0 {
+        if exponent % 2 == 1 {
+            result = result * base % m;
+        }
+        base = base * base % m;
+        exponent /= 2;
+    }
+    result as usize
+}
+
+// A generator of the nonzero residues has no smaller order dividing P - 1.
+pub(crate) const fn generator(p: usize) -> usize {
+    let mut g = 2;
+    'next: loop {
+        let mut rest = p - 1;
+        while rest > 1 {
+            let f = smallest_factor(rest);
+            if power(g, (p - 1) / f, p) == 1 {
+                g += 1;
+                continue 'next;
+            }
+            rest /= f;
+        }
+        return g;
+    }
 }

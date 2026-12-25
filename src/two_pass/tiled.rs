@@ -2,55 +2,12 @@
 //! Transpose complete W×W tiles between passes, including the right and
 //! bottom edges. Overlap is safe because repeated columns are identical
 //! and each pass reads a different buffer from the one it writes.
-use super::{butterfly, Complex, ComplexVector, FftRoots, FftScalar, Pack, SimdBackend};
-use crate::factors::factorize;
+use crate::butterflies::{butterfly, unrolled};
+use crate::factors::{factorize, is_prime};
+use crate::simd::{load_samples, store_samples, Pack};
+use crate::{Complex, FftRoots, SimdBackend};
 use core::array::from_fn;
 use core::mem::MaybeUninit;
-
-mod interleaved;
-mod large;
-mod radix;
-pub(crate) mod staged;
-
-/// Whether the staged engine keeps both parts of a sample in one register.
-/// `bytes` is the size of a sample. On AVX this was faster for f32, where a
-/// split pair of vectors needs eight columns. f64 lost to the extra shuffles.
-const fn interleaved(bytes: usize) -> bool {
-    cfg!(all(target_arch = "x86_64", target_feature = "avx")) && bytes == 8
-}
-
-/// The value type that `interleaved` selects.
-trait Layout<T> {
-    type Value;
-}
-struct Select<const INTERLEAVED: bool>;
-impl<T: FftScalar> Layout<T> for Select<false> {
-    type Value = Pack<T, T::Simd>;
-}
-impl<T: FftScalar> Layout<T> for Select<true> {
-    type Value = interleaved::Interleaved<T>;
-}
-
-/// The two registers that W adjacent samples fill.
-#[inline(always)]
-fn load<T: FftScalar, B: SimdBackend<T>, const W: usize>(x: &[Complex<T>; W]) -> [B; 2] {
-    const { assert!(B::LANES == W) }
-    let ptr = x.as_ptr().cast::<T>();
-    // SAFETY: Complex<T> is a repr(C) pair, so the array holds 2W scalars.
-    unsafe { [B::load(ptr), B::load(ptr.add(W))] }
-}
-
-/// The inverse of `load`.
-#[inline(always)]
-fn store<T: FftScalar, B: SimdBackend<T>, const W: usize>([a, b]: [B; 2], x: &mut [Complex<T>; W]) {
-    const { assert!(B::LANES == W) }
-    let ptr = x.as_mut_ptr().cast::<T>();
-    // SAFETY: Complex<T> is a repr(C) pair, so the array holds 2W scalars.
-    unsafe {
-        B::store(ptr, a);
-        B::store(ptr.add(W), b);
-    }
-}
 
 /// Twiddles between two passes, borrowed from static memory. In code generic
 /// over the scalar, `&const { TABLE }` is a temporary, and LLVM may copy the
@@ -103,7 +60,7 @@ const fn prefer_split(h: usize, c: usize, w: usize, narrow: bool) -> bool {
     // Narrow AVX tiles give up half the vector width. Large prime
     // butterflies also spill heavily, especially when the last tile
     // repeats at least half its lanes. Composite radices factor further.
-    if narrow && w == 4 && crate::factors::is_prime(c) {
+    if narrow && w == 4 && is_prime(c) {
         let overlap = h.next_multiple_of(w) - h;
         let budget = if overlap >= w / 2 { 4 * w } else { 6 * w };
         return c <= budget;
@@ -301,7 +258,9 @@ fn passes<
         #[inline(always)]
         |c, columns| {
             let bins = column_fft::<T, B, N, INVERSE, H, _>(&mut storage, |r| {
-                let [re, im] = B::split(load::<_, _, W>(input[r * C + c..].first_chunk().unwrap()));
+                let [re, im] = B::split(load_samples::<_, _, W>(
+                    input[r * C + c..].first_chunk().unwrap(),
+                ));
                 Pack::new(re, im)
             });
             for h in 0..H.div_ceil(W) {
@@ -326,7 +285,7 @@ fn passes<
                 };
                 // Keep both tiles inline when expanding the loop.
                 let tile: [_; W] = if trim_overlap(H, C, W) {
-                    super::super::mixed::unrolled(product)
+                    unrolled(product)
                 } else {
                     from_fn(product)
                 };
@@ -353,11 +312,11 @@ fn passes<
         for (r, x) in bins.iter().enumerate() {
             if H < W {
                 let mut row = [Complex::new(T::zero(), T::zero()); W];
-                store(B::join([x.re, x.im]), &mut row);
+                store_samples(B::join([x.re, x.im]), &mut row);
                 output[r * H..][..H].copy_from_slice(&row[..H]);
             } else {
                 let out = output[r * H + c..].first_chunk_mut::<W>().unwrap();
-                store(B::join([x.re, x.im]), out);
+                store_samples(B::join([x.re, x.im]), out);
             }
         }
     }
@@ -366,6 +325,7 @@ fn passes<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::FftScalar;
 
     #[test]
     fn two_lane_schedule_limits_each_pass() {
@@ -453,11 +413,11 @@ mod tests {
             };
             let out = |parts: [B; 2]| {
                 let mut out = [Complex::new(T::zero(), T::zero()); W];
-                store(parts, &mut out);
+                store_samples(parts, &mut out);
                 out
             };
             let rows: [[B; 2]; W] =
-                from_fn(|r| B::split(load(&from_fn::<_, W, _>(|c| value(r, c)))));
+                from_fn(|r| B::split(load_samples(&from_fn::<_, W, _>(|c| value(r, c)))));
             let re = B::transpose(rows.map(|x| x[0]));
             let im = B::transpose(rows.map(|x| x[1]));
             for c in 0..W {
@@ -465,7 +425,7 @@ mod tests {
             }
             // Transposing native-order rows restores the natural order.
             let rows: [[B; 2]; W] =
-                from_fn(|r| B::split_lanes(load(&from_fn::<_, W, _>(|c| value(r, c)))));
+                from_fn(|r| B::split_lanes(load_samples(&from_fn::<_, W, _>(|c| value(r, c)))));
             let re: [_; W] = B::transpose(from_fn(|r| rows[B::order(r)][0]));
             let im: [_; W] = B::transpose(from_fn(|r| rows[B::order(r)][1]));
             for lane in 0..W {

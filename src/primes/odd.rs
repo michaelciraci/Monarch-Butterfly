@@ -1,8 +1,9 @@
 //! Small odd transforms with up to seven symmetric input pairs.
 //! Larger standalone transforms and large prime stages use PrimeButterfly.
-use super::Split;
+use crate::fallback::Split;
+use crate::roots::Roots;
 use crate::simd::mul_add;
-use crate::{Complex, FftScalar, Roots};
+use crate::{Complex, FftScalar};
 use num_traits::Float;
 
 const MAX_PAIRS: usize = 7;

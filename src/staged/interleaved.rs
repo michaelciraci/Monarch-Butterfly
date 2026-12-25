@@ -1,8 +1,9 @@
 //! Complex samples next to their imaginary parts, as they are in memory. One
 //! register holds half as many samples as it has lanes.
+use super::lanes::Lanes;
 use super::radix::Kernel;
-use super::staged::Lanes;
-use super::{Complex, ComplexVector, FftScalar, SimdBackend};
+use crate::simd::ComplexVector;
+use crate::{Complex, FftScalar, SimdBackend};
 use core::ops::{Add, Sub};
 
 pub(super) struct Interleaved<T: FftScalar>(T::Simd);

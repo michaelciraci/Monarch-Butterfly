@@ -2,11 +2,13 @@
 //!
 //! Most radices are a single butterfly. Radix 16 runs as 2 x 8 to limit live
 //! registers. Primes beyond the butterfly catalogue use Rader's algorithm.
-use super::super::super::mixed::{has_butterfly, inlined_butterfly as butterfly};
 use super::interleaved::Interleaved;
-use super::{Complex, ComplexVector, FftRoots, FftScalar, Pack};
-use crate::kernels::Rader;
+use crate::butterflies::{has_butterfly, inlined_butterfly as butterfly};
+use crate::factors::is_prime;
 use crate::planner::RADER_PLANS;
+use crate::primes::Rader;
+use crate::simd::{ComplexVector, Pack};
+use crate::{Complex, FftRoots, FftScalar};
 use core::mem::MaybeUninit;
 
 // The most even split into two butterflies, for Rader's inner transform.
@@ -55,7 +57,7 @@ pub(super) const DIRECT: [usize; 8] = {
     let mut primes = [1; 8];
     let (mut n, mut count) = (37, 0);
     while n <= crate::MAX_LEN {
-        if crate::factors::is_prime(n) && !has_rader(n) {
+        if is_prime(n) && !has_rader(n) {
             primes[count] = n;
             count += 1;
         }
@@ -308,7 +310,7 @@ impl<T: FftRoots<D>, const D: usize> Powers<T, D> {
 }
 
 /// Symmetric sums over pairs taken in the order of a primitive root, as in
-/// `kernels::cyclic`, but with one transform per lane.
+/// `primes::cyclic`, but with one transform per lane.
 #[inline(always)]
 fn direct<V: ComplexVector, const D: usize, const INV: bool>(
     io: &mut impl Port<V>,

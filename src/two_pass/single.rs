@@ -1,7 +1,11 @@
 //! Process one column per call when a vector holds one complex value.
 //! Row operations are lane independent. Splatting the input and using only
 //! lane zero lets LLVM discard the other lanes of the shared butterflies.
-use super::{butterfly, radix, Complex, FftRoots, Row};
+use super::mixed::use_coprime;
+use super::schedule::radix;
+use super::Row;
+use crate::butterflies::{butterfly, unrolled};
+use crate::{Complex, FftRoots};
 
 // Four columns need four registers per row when each vector holds one
 // complex value. Estimate pressure from the two pass dimensions, keeping
@@ -18,7 +22,7 @@ pub(super) const fn preferred(n: usize, lanes: usize, rader_inner: bool) -> bool
     if cfg!(target_arch = "x86_64")
         && (!rader_inner || crate::planner::sse2_rader_columns(n, lanes))
         && height >= 3
-        && !super::use_coprime(height, width, lanes)
+        && !use_coprime(height, width, lanes)
     {
         return true;
     }
@@ -69,7 +73,7 @@ pub(super) fn apply<
         // In Rader, LLVM can copy the full Row array and gather/scatter
         // lane zero. Expose the fixed offsets for these inner transforms.
         if UNROLL_STORES {
-            super::unrolled::<_, WIDTH>(|i| {
+            unrolled::<_, WIDTH>(|i| {
                 output[i * HEIGHT + bin] = bins[i].0[0];
             });
         } else {
@@ -92,7 +96,7 @@ fn column_schedule_tracks_vector_width() {
                     h > 4
                         || ((standalone_schedule || crate::planner::sse2_rader_columns(n, 2))
                             && h >= 3
-                            && !super::use_coprime(h, n / h, 2))
+                            && !use_coprime(h, n / h, 2))
                 );
             }
         }
@@ -100,7 +104,7 @@ fn column_schedule_tracks_vector_width() {
         // when this test probes a hypothetical two-lane schedule.
         assert_eq!(
             preferred(3 * 5, 2, rader_inner),
-            standalone_schedule && !super::use_coprime(3, 5, 2)
+            standalone_schedule && !use_coprime(3, 5, 2)
         );
         assert!(preferred(10 * 17, 2, rader_inner));
         for n in [27, 68, 77, 112] {

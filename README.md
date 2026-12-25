@@ -73,27 +73,33 @@ to projects that depend on Monarch.
 
 Start with [`fft` and `ifft`](src/lib.rs), then follow
 [`planner::transform`](src/planner.rs). It checks for direct rows,
-interleaved kernels, compact direct primes and interleaved Rader before calling
+two-pass kernels, compact direct primes and interleaved Rader before calling
 `FftPlan::apply_complex`. The latter handles specialized x86 composites,
 small odd transforms and the split-complex fallback.
 
-- [Interleaved transforms](src/interleaved.rs) work directly on complex
-  samples. [Mixed radix](src/interleaved/mixed.rs) selects factors and
-  shares row butterflies with the [native tiles](src/interleaved/native/tiled.rs).
-- [Split-complex storage](src/kernels.rs) keeps real and imaginary samples
-  in separate arrays. Its submodules implement [Cooley–Tukey](src/kernels/cooley_tukey.rs),
-  [prime butterflies](src/kernels/prime.rs), [compact direct primes](src/kernels/cyclic.rs),
-  and [Rader](src/kernels/rader.rs), which also has an interleaved entry point.
-- [The staged engine](src/interleaved/native/tiled/staged.rs) runs every
-  length above 200 and shorter ones with a large prime factor, with one pass
-  per [radix](src/interleaved/native/tiled/radix.rs). [Large primes](src/interleaved/native/tiled/large.rs)
-  are convolved in place.
-  It computes the factors, strides and twiddles from the length.
-- [Factorization](src/factors.rs) supplies the planner and the kernels with
-  the same ascending prime factors. [The vector trait](src/simd.rs) holds
-  the shuffles that every instruction set shares. [The registers](src/simd/vector.rs)
-  supply their arithmetic. [Complex vectors](src/simd/complex.rs) add the
-  operators that all butterflies are written with.
+- [Two passes](src/two_pass.rs) run most lengths up to 200. The
+  [schedule](src/two_pass/schedule.rs) picks the two factors. [Tiles](src/two_pass/tiled.rs)
+  keep real and imaginary parts in separate registers, and the other kernels
+  work on [rows](src/two_pass/row.rs) of four interleaved samples.
+- [The staged engine](src/staged.rs) runs every length above 200 and shorter
+  ones with a large prime factor. Its [plan](src/staged/plan.rs) computes the
+  factors from the length, and its [passes](src/staged/passes.rs) use one
+  [radix](src/staged/radix.rs) each. [Large primes](src/staged/large.rs) are
+  convolved in place.
+- [Primes](src/primes.rs) have [symmetric butterflies](src/primes/prime.rs),
+  [compact direct kernels](src/primes/cyclic.rs) and [Rader](src/primes/rader.rs).
+  [Small odd lengths](src/primes/odd.rs) are there too.
+- [The fallback](src/fallback.rs) keeps real and imaginary samples in separate
+  arrays. Its Cooley–Tukey kernel handles lengths 2
+  and 4, and composite lengths on targets without vectors.
+- [Butterflies](src/butterflies.rs) are the short transforms that these engines
+  share. [Complex vectors](src/simd/complex.rs) supply their operators,
+  [the vector trait](src/simd.rs) the shuffles, and [the registers](src/simd/vector.rs)
+  the arithmetic.
+- [Roots](src/roots.rs) holds the root tables and the kernels that need a
+  concrete [scalar type](src/scalar.rs). [Factorization](src/factors.rs) also
+  finds the generators for Rader. [Measured choices](src/planner/measured.rs)
+  lists the planner's exceptions for particular CPUs.
 
 ## Tests and benchmarks
 

@@ -160,6 +160,34 @@ macro_rules! fused_mul_add {
 }
 pub(crate) use fused_mul_add;
 
+/// The two registers that W adjacent samples fill.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[inline(always)]
+pub(crate) fn load_samples<T: FftScalar, B: SimdBackend<T>, const W: usize>(
+    x: &[Complex<T>; W],
+) -> [B; 2] {
+    const { assert!(B::LANES == W) }
+    let ptr = x.as_ptr().cast::<T>();
+    // SAFETY: Complex<T> is a repr(C) pair, so the array holds 2W scalars.
+    unsafe { [B::load(ptr), B::load(ptr.add(W))] }
+}
+
+/// The inverse of `load_samples`.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[inline(always)]
+pub(crate) fn store_samples<T: FftScalar, B: SimdBackend<T>, const W: usize>(
+    [a, b]: [B; 2],
+    x: &mut [Complex<T>; W],
+) {
+    const { assert!(B::LANES == W) }
+    let ptr = x.as_mut_ptr().cast::<T>();
+    // SAFETY: Complex<T> is a repr(C) pair, so the array holds 2W scalars.
+    unsafe {
+        B::store(ptr, a);
+        B::store(ptr.add(W), b);
+    }
+}
+
 /// Copies `input[order[i]]` to `out[i]`.
 ///
 /// With AVX2, LLVM turns the plain loop into gather instructions, which are

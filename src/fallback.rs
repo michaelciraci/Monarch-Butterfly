@@ -1,13 +1,115 @@
-//! Mixed-radix transforms, one sample at a time. Vector targets only use this
-//! for lengths 2 and 4, which are too short to fill a vector. Other targets
-//! use it for every length that is not prime.
-use super::{CooleyBuffer, PrimeButterfly, Split};
+//! Kernels that keep real and imaginary samples in separate arrays. Vector
+//! targets reach them only for a few short lengths and primes. Other targets
+//! use them for most lengths.
+use crate::butterflies::{butterfly, unrolled};
 use crate::factors::factorize;
-use crate::interleaved::{butterfly, unrolled};
+use crate::primes::PrimeButterfly;
+use crate::roots::scalar_twiddle;
 use crate::simd::{ComplexVector, Pack};
-use crate::{scalar_twiddle, FftRoots, ScalarBackend};
+use crate::{FftRoots, ScalarBackend};
 use core::array::from_fn;
+use core::mem::MaybeUninit;
+use num_complex::Complex;
+use num_traits::Float;
 
+#[derive(Copy, Clone)]
+pub(crate) struct Split<T: Copy, const N: usize> {
+    pub(crate) re: [T; N],
+    pub(crate) im: [T; N],
+}
+
+/// Work storage for large prime butterflies. They write every element of their
+/// output before anything reads it, so it need not be initialized up front.
+pub(crate) struct CooleyBuffer<T: Copy, const N: usize> {
+    pub(crate) re: [MaybeUninit<T>; N],
+    pub(crate) im: [MaybeUninit<T>; N],
+}
+
+impl<T: Copy, const N: usize> CooleyBuffer<T, N> {
+    #[inline(always)]
+    pub(crate) fn uninit() -> Self {
+        Self {
+            re: [const { MaybeUninit::uninit() }; N],
+            im: [const { MaybeUninit::uninit() }; N],
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn from_split(input: Split<T, N>) -> Self {
+        let Split { re, im } = input;
+        Self {
+            // SAFETY: `MaybeUninit<T>` has the same layout as `T`; moving
+            // initialized arrays into the scratch representation preserves
+            // every element without copying.
+            re: unsafe { core::ptr::read((&re as *const [T; N]).cast::<[MaybeUninit<T>; N]>()) },
+            // SAFETY: Same layout guarantee as the real component array.
+            im: unsafe { core::ptr::read((&im as *const [T; N]).cast::<[MaybeUninit<T>; N]>()) },
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn read_re(&self, index: usize) -> T {
+        // SAFETY: Butterflies only read ranges that were initialized or
+        // completely written earlier.
+        unsafe { self.re[index].assume_init_read() }
+    }
+
+    #[inline(always)]
+    pub(crate) fn read_im(&self, index: usize) -> T {
+        // SAFETY: Butterflies only read ranges that were initialized or
+        // completely written earlier.
+        unsafe { self.im[index].assume_init_read() }
+    }
+
+    #[inline(always)]
+    pub(crate) fn write_re(&mut self, index: usize, value: T) {
+        self.re[index].write(value);
+    }
+
+    #[inline(always)]
+    pub(crate) fn write_im(&mut self, index: usize, value: T) {
+        self.im[index].write(value);
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_split(self) -> Split<T, N> {
+        let CooleyBuffer { re, im } = self;
+        Split {
+            // SAFETY: Callers fill every output element first, and MaybeUninit<T> has the same layout as T.
+            re: unsafe { core::ptr::read((&re as *const [MaybeUninit<T>; N]).cast::<[T; N]>()) },
+            // SAFETY: Same initialization and layout guarantees as above.
+            im: unsafe { core::ptr::read((&im as *const [MaybeUninit<T>; N]).cast::<[T; N]>()) },
+        }
+    }
+}
+
+impl<T: Float + Copy, const N: usize> Split<T, N> {
+    #[inline(always)]
+    pub(crate) fn from_complex(input: &[Complex<T>; N]) -> Self {
+        let mut re = [T::zero(); N];
+        let mut im = [T::zero(); N];
+        let mut i = 0;
+        while i < N {
+            re[i] = input[i].re;
+            im[i] = input[i].im;
+            i += 1;
+        }
+        Self { re, im }
+    }
+
+    #[inline(always)]
+    pub(crate) fn write_complex(self, out: &mut [Complex<T>; N]) {
+        let mut i = 0;
+        while i < N {
+            out[i] = Complex::new(self.re[i], self.im[i]);
+            i += 1;
+        }
+    }
+}
+
+/// Mixed-radix transforms, one sample at a time. Vector targets only use this
+/// for lengths 2 and 4, which are too short to fill a vector. Other targets
+/// use it for every length that is not prime.
 pub(crate) struct CooleyTukey<const N: usize, const INVERSE: bool>;
 
 const MAX_STAGES: usize = 6;

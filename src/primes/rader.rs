@@ -1,9 +1,10 @@
 //! Prime transforms via cyclic convolution.
-use super::Split;
-use crate::factors::{factorize, smallest_factor};
+use crate::factors::{factorize, generator, smallest_factor};
+use crate::fallback::Split;
 use crate::planner::{supports_rader, FftPlan, RADER_PLANS};
+use crate::roots::Roots;
 use crate::simd::{gather, mul_add};
-use crate::{interleaved, Complex, FftRoots, FftScalar, Roots, SimdBackend, MAX_SIMD_LANES};
+use crate::{two_pass, Complex, FftRoots, FftScalar, SimdBackend, MAX_SIMD_LANES};
 
 // Rader reduces a prime-length transform to a cyclic convolution of length N-1.
 // The inner transform uses fixed N-element storage because stable Rust cannot
@@ -18,7 +19,7 @@ pub(crate) trait RaderProduct: FftScalar {
 
     #[inline(always)]
     fn convert_product<const N: usize, const INVERSE: bool>(bins: &mut [Complex<Self>]) {
-        interleaved::multiply_spectrum(
+        two_pass::multiply_spectrum(
             bins,
             &Rader::<N, INVERSE>::NORMALIZED[..N - 1],
             Self::from_f64,
@@ -45,7 +46,7 @@ impl RaderProduct for f32 {
             }
             table
         };
-        interleaved::multiply_spectrum(bins, &kernel[..N - 1], core::convert::identity);
+        two_pass::multiply_spectrum(bins, &kernel[..N - 1], core::convert::identity);
     }
 }
 
@@ -55,27 +56,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
 
     const NEED_POWERS: bool = Self::ACTIVE || crate::planner::supports_cyclic(N);
 
-    const GENERATOR: usize = {
-        let mut generator = 2;
-        let mut found = 0;
-        while Self::NEED_POWERS && generator < N {
-            let mut power = 1;
-            let mut order = 0;
-            loop {
-                power = power * generator % N;
-                order += 1;
-                if power == 1 || order >= N {
-                    break;
-                }
-            }
-            if order == N - 1 {
-                found = generator;
-                break;
-            }
-            generator += 1;
-        }
-        found
-    };
+    const GENERATOR: usize = if Self::NEED_POWERS { generator(N) } else { 0 };
 
     pub(crate) const POWERS: [usize; N] = {
         let mut values = [0; N];
@@ -166,7 +147,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         gather(input, &Self::POWERS[..Self::LEN], &mut values[..Self::LEN]);
         T::try_staged::<false>(&values, &mut spectrum);
         output[0] = input[0] + spectrum[0];
-        interleaved::multiply_spectrum(&mut spectrum, kernel, core::convert::identity);
+        two_pass::multiply_spectrum(&mut spectrum, kernel, core::convert::identity);
         T::try_staged::<true>(&spectrum, &mut values);
         for i in 0..Self::LEN {
             let tail = if i + 1 < Self::LEN {
@@ -189,7 +170,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         FftPlan::<M, false>::apply_rader_inner::<T>(&values, &mut spectrum);
         // The inner DC bin already sums every sample except input[0].
         output[0] = input[0] + spectrum[0];
-        if let Some(run) = const { interleaved::fused::select::<T, M>() } {
+        if let Some(run) = const { two_pass::fused::select::<T, M>() } {
             run(&spectrum, &mut values, &Self::NORMALIZED[..M]);
         } else {
             T::product::<N, INVERSE>(&mut spectrum);

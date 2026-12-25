@@ -1,5 +1,8 @@
 //! Pack three or four independent large prime transforms into SIMD rows.
-use super::{butterfly, from_fn, Complex, FftRoots, Row};
+use super::Row;
+use crate::butterflies::{butterfly, odd_pair};
+use crate::{Complex, FftRoots};
+use core::array::from_fn;
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
@@ -76,7 +79,7 @@ fn transform<
     let diffs: [_; HALF] = from_fn(|i| rows[i + 1] - rows[W - 1 - i]);
     store(0, sums.iter().copied().fold(rows[0], |sum, x| sum + x));
     for (i, weights) in roots.iter().enumerate() {
-        let [lo, hi] = super::odd_pair::<_, INV, HALF>(rows[0], &sums, &diffs, weights);
+        let [lo, hi] = odd_pair::<_, INV, HALF>(rows[0], &sums, &diffs, weights);
         store(i + 1, lo);
         store(W - 1 - i, hi);
     }
@@ -105,7 +108,7 @@ fn selected_kernels_preserve_bin_order() {
         let mut output = [Complex::new(0.0, 0.0); N];
         run(&input, &mut output);
         for (k, value) in output.iter().enumerate() {
-            let root = crate::scalar_twiddle::<N, INVERSE, f64>(k);
+            let root = crate::roots::scalar_twiddle::<N, INVERSE, f64>(k);
             assert!((*value - root).norm_sqr() < 1e-20);
         }
     }

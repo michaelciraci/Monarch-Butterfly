@@ -1,7 +1,8 @@
 //! Coprime 2 × prime transforms.
-use super::{CooleyBuffer, PrimeButterfly};
+use super::PrimeButterfly;
+use crate::fallback::CooleyBuffer;
 #[cfg(test)]
-use super::{CooleyTukey, Split};
+use crate::fallback::{CooleyTukey, Split};
 use crate::{factors::is_prime, Complex, FftRoots};
 
 pub(crate) const fn twice_prime(n: usize) -> bool {

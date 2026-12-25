@@ -33,7 +33,7 @@ Public dispatch uses the staged engine at these lengths.
 |---|---|
 | cooley-tukey, good-thomas | Original single-column loop using the public butterflies |
 | blocked-… | Same first pass and butterflies, gathering and writing four neighboring columns per block |
-| staged | [One pass per radix](../../src/interleaved/native/tiled/staged.rs) with factors computed from the length, reusing the output |
+| staged | [One pass per radix](../../src/staged.rs) with factors computed from the length, reusing the output |
 
 The experiment targets x86-64 and AArch64.
 
@@ -57,7 +57,7 @@ Ratios use matching trial numbers and then geometric means across cases.
 These results estimate the best observed choices without training a planner.
 
 The [staged benchmark](src/bin/staged.rs) times the generic engine alone.
-It takes any product of the [radix kernels](../../src/interleaved/native/tiled/radix.rs),
+It takes any product of the [radix kernels](../../src/staged/radix.rs),
 which cover butterflies through 31 and most primes through 199. `FFT_SIZES`
 selects up to 20 lengths when compiling, and lengths without a plan are
 skipped. The test checks them against RustFFT on a 256 KiB stack.
@@ -128,7 +128,7 @@ alignment in the timed batch.
 ### Const-generic mixed-radix schedule
 
 Standalone AVX and AVX+FMA mixed transforms use the
-[short-first kernel](../../src/interleaved/mixed/short_first.rs) when a
+[short-first kernel](../../src/two_pass/short_first.rs) when a
 supported factor pair exists with at least four columns. The planner
 overrides the factors at the lengths in `avx_height` and enables the kernel
 for the SSE2 f32 lengths in `sse2_short`, both in [planner.rs](../../src/planner.rs).
@@ -141,12 +141,12 @@ analysis, use the scripts and instructions at commit `b85b2c6`.
 ### Large prime factors on x86-64
 
 For a prime `p > 31`, all three x86-64 backends use
-[Good-Thomas](../../src/kernels/good_thomas.rs) at `N = 2p`. A radix-2 butterfly pairs
+[Good-Thomas](../../src/primes/good_thomas.rs) at `N = 2p`. A radix-2 butterfly pairs
 inputs at `2j` and `(2j + p) mod N`. Two p-point transforms process their
 sums and differences. Bin `k` selects branch `k mod 2` at frequency
 `k mod p`, avoiding inter-stage twiddles.
 
-The [packed composite kernel](../../src/interleaved/mixed/composite.rs)
+The [packed composite kernel](../../src/two_pass/packed.rs)
 handles `4 × p` on all x86-64 backends and `3 × p` on SSE2 f64.
 The production sweep flags planner changes by length. For the Good-Thomas
 promotion, compare the 14 lengths on SSE2, AVX and AVX+FMA in both
@@ -276,7 +276,7 @@ compile-time table maps eligible primes to concrete inner sizes.
 The scalar fallback and generic split Rader retain their original rules.
 
 Primes from 37 up that skip Rader use the [compact direct
-kernel](../../src/kernels/cyclic.rs). It does the same arithmetic as the
+kernel](../../src/primes/cyclic.rs). It does the same arithmetic as the
 symmetric butterfly but orders pairs and bins by powers of a primitive
 root. Each coefficient then depends only on the sum of the two indices, so
 `N - 1` cosines and sines replace two square tables that outgrow L1. With

@@ -1,5 +1,9 @@
 //! Standalone interleaved schedule with statically selected butterflies.
-use super::*;
+use super::schedule::allow_pair;
+use super::Row;
+use crate::butterflies::*;
+use crate::{Complex, FftRoots, FftScalar, SimdBackend};
+use core::array::from_fn;
 
 // Static dispatch by array length keeps the butterfly inline even for
 // large transforms where LLVM outlines a function-pointer call.
@@ -111,7 +115,7 @@ fn covers_every_mixed_shape() {
             }
         }
         let chosen = height(n);
-        assert_eq!(chosen.is_some(), super::supports(n), "{n}");
+        assert_eq!(chosen.is_some(), super::schedule::supports(n), "{n}");
         if let Some(h) = chosen {
             count += usize::from(!n.is_power_of_two());
             let w = n / h;

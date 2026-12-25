@@ -1,6 +1,6 @@
 //! Vectorized symmetric-pair transforms for large odd radices.
-use super::{CooleyBuffer, Split};
 use crate::factors::factorize;
+use crate::fallback::{CooleyBuffer, Split};
 use crate::simd::mul_add;
 use crate::{FftRoots, SimdBackend, MAX_ODD_HALF, MAX_SIMD_LANES};
 
@@ -31,20 +31,10 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool> PrimeButterfly<T, N, I
     // repeated bins with the same SIMD computation.
     #[inline(always)]
     fn overlap_tail(half: usize, lanes: usize) -> bool {
-        crate::planner::overlap_prime_tail(N, lanes)
-            && !Self::narrow_tail(half, lanes)
+        crate::planner::overlap_prime_tail(lanes)
             && core::mem::size_of::<T>() == core::mem::size_of::<f32>()
             && half >= lanes
             && !half.is_multiple_of(lanes)
-    }
-
-    #[inline(always)]
-    fn narrow_tail(half: usize, lanes: usize) -> bool {
-        crate::planner::narrow_prime_tail(N, lanes)
-            && cfg!(all(target_arch = "x86_64", target_feature = "avx"))
-            && core::mem::size_of::<T>() == 4
-            && lanes == 8
-            && matches!(half % lanes, 1..=4)
     }
 
     const TWIDDLE_RE: [T; MAX_ODD_HALF * MAX_ODD_HALF] = Self::twiddles(&T::ROOT_RE);
@@ -136,7 +126,7 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool> PrimeButterfly<T, N, I
 
     #[cfg_attr(debug_assertions, inline)]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn combine_in_place<B: SimdBackend<T>>(
+    pub(crate) fn combine_in_place<B: SimdBackend<T>>(
         buffer: &mut CooleyBuffer<T, N>,
         output_start: usize,
         radix: usize,
@@ -258,16 +248,6 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool> PrimeButterfly<T, N, I
             let dest = (&mut *output, output_start);
             Self::vector::<B, 1>(roots, pairs, x0, k, dest);
             k += lanes;
-        }
-        if Self::narrow_tail(half, lanes) {
-            Self::vector::<B::Narrow, 1>(
-                roots,
-                [&pair_sums_re, &pair_sums_im, &pair_diffs_re, &pair_diffs_im],
-                [x0_re, x0_im],
-                half - 4,
-                (output, output_start),
-            );
-            return;
         }
 
         while k < half {

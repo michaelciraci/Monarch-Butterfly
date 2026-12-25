@@ -8,8 +8,8 @@
 //!
 //! Lengths here are values, because stable Rust cannot name P - 1 as a const
 //! argument. Arrays have the length N of the whole transform instead.
-use super::{Complex, FftScalar};
-use crate::factors::smallest_factor;
+use crate::factors::generator;
+use crate::{Complex, FftScalar};
 
 // Marks the last position of each cycle.
 const END: u32 = 1 << 31;
@@ -80,36 +80,6 @@ const fn cycles<const N: usize>(source: &[usize; N], len: usize) -> [u32; N] {
         start += 1;
     }
     out
-}
-
-const fn power(base: usize, mut exponent: usize, modulus: usize) -> usize {
-    let (mut result, mut base) = (1, base as u64);
-    let m = modulus as u64;
-    while exponent > 0 {
-        if exponent % 2 == 1 {
-            result = result * base % m;
-        }
-        base = base * base % m;
-        exponent /= 2;
-    }
-    result as usize
-}
-
-// A generator of the nonzero residues has no smaller order dividing P - 1.
-const fn generator(p: usize) -> usize {
-    let mut g = 2;
-    'next: loop {
-        let mut rest = p - 1;
-        while rest > 1 {
-            let f = smallest_factor(rest);
-            if power(g, (p - 1) / f, p) == 1 {
-                g += 1;
-                continue 'next;
-            }
-            rest /= f;
-        }
-        return g;
-    }
 }
 
 pub(super) const fn root(k: usize, n: usize) -> Complex<f64> {
