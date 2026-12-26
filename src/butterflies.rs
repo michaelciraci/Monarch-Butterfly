@@ -1,9 +1,8 @@
 //! Small butterflies shared by every engine. They are written once for any
 //! [`ComplexVector`], so the caller decides what a lane holds.
 //!
-//! `catalogue` has one for every length in [`RADICES`]. `butterfly`,
-//! `inlined_butterfly` and `array_butterfly` run it, and differ only in how
-//! LLVM inlines it.
+//! `catalogue` has one for every length in [`RADICES`]. `butterfly`
+//! and `inlined_butterfly` run it, and differ only in how LLVM inlines it.
 use crate::planner::FUSED_RADIX3;
 use crate::roots::scalar_twiddle;
 use crate::simd::ComplexVector;
@@ -196,18 +195,35 @@ pub(crate) fn five<V: ComplexVector, const N: usize, const INVERSE: bool>(
 pub(crate) fn twenty_five<V: ComplexVector, const N: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
 ) -> [V; 25] {
-    let columns: [_; 5] = unrolled(|j| five::<_, N, INVERSE>(unrolled(|i| at(5 * i + j))));
-    let rows: [_; 5] = unrolled(|k| {
-        five::<_, N, INVERSE>(unrolled(|j| {
-            let x = columns[j][k];
-            if j * k == 0 {
-                x
-            } else {
-                x.mul_root(scalar_twiddle::<N, INVERSE, V::Scalar>(j * k * (N / 25)))
-            }
-        }))
-    });
-    unrolled(|k| rows[k % 5][k / 5])
+    let columns: [_; 5] = unrolled(
+        #[inline(always)]
+        |j| {
+            five::<_, N, INVERSE>(unrolled(
+                #[inline(always)]
+                |i| at(5 * i + j),
+            ))
+        },
+    );
+    let rows: [_; 5] = unrolled(
+        #[inline(always)]
+        |k| {
+            five::<_, N, INVERSE>(unrolled(
+                #[inline(always)]
+                |j| {
+                    let x = columns[j][k];
+                    if j * k == 0 {
+                        x
+                    } else {
+                        x.mul_root(scalar_twiddle::<N, INVERSE, V::Scalar>(j * k * (N / 25)))
+                    }
+                },
+            ))
+        },
+    );
+    unrolled(
+        #[inline(always)]
+        |k| rows[k % 5][k / 5],
+    )
 }
 
 // Good-Thomas with n = 5a + 2b (mod 10). Bin k uses (k mod 2, k mod 5).
@@ -409,36 +425,11 @@ pub(crate) fn inlined_butterfly<
     run(at)
 }
 
-/// `butterfly` for inputs that are already in an array, always inlined.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-pub(crate) fn array_butterfly<
-    V: ComplexVector,
-    const N: usize,
-    const INVERSE: bool,
-    const LEN: usize,
->(
-    x: [V; LEN],
-) -> [V; LEN] {
-    #[inline(always)]
-    fn run<
-        V: ComplexVector,
-        const N: usize,
-        const INVERSE: bool,
-        const LEN: usize,
-        F: Fn(usize) -> V,
-    >(
-        at: F,
-    ) -> [V; LEN] {
-        let run = const { catalogue::<V, N, INVERSE, LEN, false, F>() };
-        run(at)
-    }
-    run::<_, N, INVERSE, LEN, _>(|i| x[i])
-}
-
 // Good-Thomas transforms composed from two coprime butterflies.
 // Both schedules read the same logical columns, either from transposed
 // tiles or from the caller's output buffer.
+// Mark every closure. LLVM outlines others, and lengths such as 196 then take twice
+// as long. Bare function items leave their Fn shim out of line on ARM.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn coprime<
     V: ComplexVector,
@@ -452,43 +443,52 @@ pub(crate) fn coprime<
     match WIDTH {
         14 => resize(compose::<_, 14, 2, 7>(
             at,
+            #[inline(always)]
             |[a, b]| [a + b, a - b],
             #[inline(always)]
             |values| seven::<_, N, INVERSE>(values),
         )),
         21 => resize(compose::<_, 21, 3, 7>(
             at,
+            #[inline(always)]
             |[a, b, c]| three::<_, INVERSE>(a, b, c),
             #[inline(always)]
             |values| seven::<_, N, INVERSE>(values),
         )),
         24 => resize(compose::<_, 24, 3, 8>(
             at,
+            #[inline(always)]
             |[a, b, c]| three::<_, INVERSE>(a, b, c),
-            eight::<_, INVERSE>,
+            #[inline(always)]
+            |values| eight::<_, INVERSE>(values),
         )),
         28 => resize(compose::<_, 28, 4, 7>(
             at,
-            four::<_, INVERSE>,
+            #[inline(always)]
+            |values| four::<_, INVERSE>(values),
             #[inline(always)]
             |values| seven::<_, N, INVERSE>(values),
         )),
         15 => resize(compose::<_, 15, 3, 5>(
             at,
+            #[inline(always)]
             |[a, b, c]| three::<_, INVERSE>(a, b, c),
-            five::<_, N, INVERSE>,
+            #[inline(always)]
+            |values| five::<_, N, INVERSE>(values),
         )),
         18 => resize(compose::<_, 18, 2, 9>(
             at,
+            #[inline(always)]
             |[a, b]| [a + b, a - b],
-            // A bare function item leaves the Fn shim out of line on ARM.
             #[inline(always)]
             |values| nine::<_, N, INVERSE>(values),
         )),
         20 => resize(compose::<_, 20, 4, 5>(
             at,
-            four::<_, INVERSE>,
-            five::<_, N, INVERSE>,
+            #[inline(always)]
+            |values| four::<_, INVERSE>(values),
+            #[inline(always)]
+            |values| five::<_, N, INVERSE>(values),
         )),
         _ => unreachable!(),
     }
@@ -520,13 +520,26 @@ fn compose<V: Copy, const WIDTH: usize, const A: usize, const B: usize>(
     // Keep the input permutation inline with the first butterfly.
     let rows: [_; B] = unrolled(
         #[inline(always)]
-        |b| first(unrolled(|a| at((B * a + A * b) % WIDTH))),
+        |b| {
+            first(unrolled(
+                #[inline(always)]
+                |a| at((B * a + A * b) % WIDTH),
+            ))
+        },
     );
     let bins: [_; A] = unrolled(
         #[inline(always)]
-        |a| second(from_fn(|b| rows[b][a])),
+        |a| {
+            second(from_fn(
+                #[inline(always)]
+                |b| rows[b][a],
+            ))
+        },
     );
-    unrolled(|k| bins[k % A][k % B])
+    unrolled(
+        #[inline(always)]
+        |k| bins[k % A][k % B],
+    )
 }
 
 // Expose constant twiddle and tile indices to LLVM in optimized builds.

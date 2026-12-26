@@ -1,34 +1,25 @@
-//! Process one column per call when a vector holds one complex value.
-//! Row operations are lane independent. Splatting the input and using only
-//! lane zero lets LLVM discard the other lanes of the shared butterflies.
-use super::mixed::use_coprime;
+//! One column at a time, for registers that hold one sample. The output holds
+//! the matrix between the passes, and few values are live at once.
 use super::schedule::radix;
-use super::Row;
 use crate::butterflies::butterfly;
-use crate::{Complex, FftRoots, FftScalar};
+use crate::simd::{ComplexVector, Interleaved};
+use crate::with_const::with_const;
+use crate::{Complex, FftRoots, FftScalar, SimdBackend};
 
-// Four columns need four registers per row when each vector holds one
-// complex value. Estimate pressure from the two pass dimensions, keeping
-// short first passes tiled so they can use the packed transpose.
-pub(super) const fn preferred(n: usize, lanes: usize) -> bool {
-    if lanes != 2 {
-        return false;
-    }
-    let Some(height) = radix(n) else { return false };
-    let width = n / height;
-    // Native tiles have first refusal. On SSE2 f64, avoid spilling four
-    // columns while retaining Good-Thomas permutations.
-    if cfg!(target_arch = "x86_64") && height >= 3 && !use_coprime(height, width, lanes) {
-        return true;
-    }
-    if height <= 4 {
-        return false;
-    }
-    height > 8 || width > 16
+type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
+
+pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
+    let height = radix(N).expect("a length with two butterflies");
+    with_const!(height, H => columns::<T, N, INVERSE, H>())
 }
 
-#[inline(always)]
-pub(super) fn apply<
+const fn columns<T: FftScalar, const N: usize, const INVERSE: bool, const H: usize>() -> Kernel<T, N>
+{
+    with_const!(N / H, W => apply::<T, N, INVERSE, H, W>)
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn apply<
     T: FftScalar,
     const N: usize,
     const INVERSE: bool,
@@ -38,6 +29,7 @@ pub(super) fn apply<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
+    let load = |x: &Complex<T>| Interleaved::<T, false>(T::Simd::splat_sample(x));
     let roots = &const {
         let mut table = <T as FftRoots<N>>::VALUES;
         let mut i = 0;
@@ -48,43 +40,24 @@ pub(super) fn apply<
         table
     };
     for column in 0..WIDTH {
-        let bins = butterfly::<_, N, INVERSE, HEIGHT, _>(|i| Row([input[i * WIDTH + column]; 4]));
+        let bins = butterfly::<_, N, INVERSE, HEIGHT, _>(|i| load(&input[i * WIDTH + column]));
         for (i, bin) in bins.into_iter().enumerate() {
             let index = column * HEIGHT + i;
             let value = if i == 0 {
                 bin
             } else {
                 let w = roots[index];
-                bin.mul_roots([if INVERSE { w } else { w.conj() }; 4])
+                bin.mul_root(if INVERSE { w } else { w.conj() })
             };
-            output[index] = value.0[0];
+            output[index] = value.0.first_sample();
         }
     }
     // Each complete strided transform is read before writing its bins back
     // to disjoint residues modulo HEIGHT.
     for bin in 0..HEIGHT {
-        let bins = butterfly::<_, N, INVERSE, WIDTH, _>(|i| Row([output[i * HEIGHT + bin]; 4]));
+        let bins = butterfly::<_, N, INVERSE, WIDTH, _>(|i| load(&output[i * HEIGHT + bin]));
         for (i, value) in bins.into_iter().enumerate() {
-            output[i * HEIGHT + bin] = value.0[0];
+            output[i * HEIGHT + bin] = value.0.first_sample();
         }
-    }
-}
-
-#[test]
-fn column_schedule_tracks_vector_width() {
-    let x86 = cfg!(target_arch = "x86_64");
-    for n in 1..=crate::MAX_LEN {
-        assert!(!preferred(n, 4) && !preferred(n, 8));
-        if preferred(n, 2) {
-            let h = radix(n).unwrap();
-            assert!(h > 4 || (x86 && h >= 3 && !use_coprime(h, n / h, 2)));
-        }
-    }
-    // AVX-512 can disable the three-row Good-Thomas permutation even
-    // when this test probes a hypothetical two-lane schedule.
-    assert_eq!(preferred(3 * 5, 2), x86 && !use_coprime(3, 5, 2));
-    assert!(preferred(10 * 17, 2));
-    for n in [27, 68, 77, 112] {
-        assert_eq!(preferred(n, 2), x86);
     }
 }

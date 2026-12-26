@@ -1,13 +1,9 @@
 //! Choices that follow timings on particular CPUs instead of a general rule.
-// Standalone schedules only. On SSE2, the unrolled passes improved both
-// directions in every paired f32 trial at these lengths. Keep f64 tiled.
+/// Whether two passes run one column at a time. Only f64 on SSE2 does, where 16
+/// registers of one sample each are too few for longer unrolled passes.
 #[cfg(any(target_arch = "x86_64", test))]
-pub(crate) const fn sse2_short(n: usize, lanes: usize) -> bool {
-    lanes == 4
-        && matches!(
-            n,
-            24 | 27 | 36 | 48 | 54 | 55 | 63 | 77 | 80 | 81 | 84 | 88 | 96 | 99 | 112 | 120 | 192
-        )
+pub(crate) const fn sse2_single(n: usize, lanes: usize) -> bool {
+    cfg!(target_arch = "x86_64") && lanes == 2 && n > 64 && n != 128
 }
 
 // SSE2 only. Three rows beat the staged engine until Rader takes over the long
@@ -19,8 +15,11 @@ pub(super) const fn sse2_packed(n: usize) -> bool {
 
 /// Rows of the two-pass kernel on AVX where the general rule is not the best.
 /// Registers hold `samples` each.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) const fn avx_rows(n: usize, samples: usize) -> Option<usize> {
+    if !cfg!(target_feature = "avx") {
+        return None;
+    }
     match (n, samples) {
         // One register of rows leaves no lanes unused.
         (12 | 16 | 20 | 24 | 28, 2) => Some(2),

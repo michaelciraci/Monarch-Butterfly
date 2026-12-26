@@ -41,21 +41,6 @@ impl<T: FftScalar> Row<T> {
     }
 
     #[inline(always)]
-    pub(super) fn transpose(rows: [[Complex<T>; 4]; 4]) -> [Self; 4] {
-        if T::Simd::LANES != 8 {
-            return from_fn(|i| Row(from_fn(|j| rows[j][i])));
-        }
-        // SAFETY: Each row of four repr(C) pairs fills one vector.
-        let rows = rows.map(|row| unsafe { T::Simd::load(row.as_ptr().cast()) });
-        T::Simd::transpose_samples(rows).map(|v| {
-            let mut row = [Complex::new(T::zero(), T::zero()); 4];
-            // SAFETY: As above.
-            unsafe { T::Simd::store(row.as_mut_ptr().cast(), v) };
-            Row(row)
-        })
-    }
-
-    #[inline(always)]
     pub(super) fn mul_roots(self, roots: [Complex<T>; 4]) -> Self {
         let re = Self(roots.map(|w| Complex::new(w.re, w.re)));
         let im = Self(roots.map(|w| Complex::new(-w.im, w.im)));

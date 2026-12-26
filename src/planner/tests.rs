@@ -36,6 +36,10 @@ fn pattern(n: usize, lanes: usize) -> Route {
     if n == 9 || n == p && n <= broadcast {
         return Route::Broadcast;
     }
+    // One butterfly of whole samples.
+    if lanes == 2 && matches!(n, 10 | 12 | 14 | 15 | 18 | 20 | 21 | 24) {
+        return Route::DirectRow;
+    }
     if n != p {
         return if p >= 37 {
             Route::Staged
@@ -139,12 +143,11 @@ fn short_lengths() {
 }
 
 #[test]
-fn standalone_schedule_scope() {
+fn single_column_scope() {
     for n in 1..=MAX_LEN {
-        assert!(!sse2_short(n, 2));
+        assert!(!sse2_single(n, 4) && !sse2_single(n, 8));
+        assert_eq!(sse2_single(n, 2), X86 && n > 64 && n != 128);
     }
-    assert_eq!((1..=MAX_LEN).filter(|&n| sse2_short(n, 4)).count(), 17);
-    assert!(!sse2_short(72, 4));
 }
 
 #[test]

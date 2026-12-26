@@ -8,20 +8,12 @@
 use crate::primes::cyclic::{self, CyclicRoots};
 use crate::primes::Rader;
 use crate::roots::round_all;
-use crate::Complex;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-use crate::{
-    staged::{stage_roots, Convolution, Powers, StagedTables, Tables},
-    two_pass::tiled::{split_roots, SplitRoots},
-};
+use crate::staged::{stage_roots, Convolution, Powers, StagedTables, Tables};
+use crate::Complex;
 
 /// Seals `FftScalar`, since no other crate can name this trait.
 pub trait Statics: Sized + 'static {
-    /// Twiddles between two passes over an H x C matrix.
-    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-    fn split_roots<const N: usize, const H: usize, const C: usize>(
-    ) -> &'static SplitRoots<Self, H, C>;
-
     /// Twiddles to join R transforms of length S inside a butterfly.
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     fn stage_roots<const D: usize, const INV: bool, const S: usize, const R: usize>(
@@ -50,13 +42,6 @@ pub trait Statics: Sized + 'static {
 macro_rules! implement {
     ($t:ty) => {
         impl Statics for $t {
-            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-            #[inline(always)]
-            fn split_roots<const N: usize, const H: usize, const C: usize>(
-            ) -> &'static SplitRoots<Self, H, C> {
-                const { &split_roots::<$t, N, H, C>() }
-            }
-
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             #[inline(always)]
             fn stage_roots<const D: usize, const INV: bool, const S: usize, const R: usize>(

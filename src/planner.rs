@@ -6,7 +6,8 @@
 //! | N | Route |
 //! |---|---|
 //! | 1, 2, 4, 6 | a small butterfly |
-//! | composite, P up to 31 | `TwoPass` |
+//! | composite from 10 to 24 but 16 and 22, if a register holds one sample | `DirectRow` |
+//! | other composite, P up to 31 | `TwoPass` |
 //! | composite, P from 37 | `Staged` |
 //! | 9, and primes up to 31 | `Broadcast` if its bins fit in six registers |
 //! | other primes, 17 to 31 | `SplitPrime`, or `Cyclic` for the last on x86 |
@@ -15,6 +16,7 @@
 //! Rader starts at 61 on ARM, 53 with FMA and 37 on other x86. `tests.rs` checks this pattern and
 //! lists the exceptions of each backend. Choices that follow timings on
 //! particular CPUs are in [`measured`].
+use crate::butterflies::has_butterfly;
 use crate::factors::{factorize, is_prime, smallest_factor};
 use crate::fallback::{CooleyTukey, Split};
 use crate::primes::good_thomas::{good_thomas_pair, twice_prime};
@@ -33,7 +35,7 @@ pub(crate) use measured::*;
 pub(crate) enum Route {
     /// One pass per radix, for long transforms and large prime factors.
     Staged,
-    /// One butterfly from the shared catalogue, for lengths 4 and 6.
+    /// One butterfly from the shared catalogue, for short lengths.
     DirectRow,
     /// Two butterflies with a transpose in between.
     TwoPass,
@@ -84,7 +86,7 @@ pub(crate) const fn route<const N: usize, const INVERSE: bool, T: FftScalar>() -
         return Route::Broadcast;
     }
     // Eight lanes took longer than the scalar code for 4.
-    if N == 6 || N == 4 && matches!(lanes, 2 | 4) {
+    if N == 6 || N == 4 && matches!(lanes, 2 | 4) || prefer_direct_row(N, lanes) {
         return Route::DirectRow;
     }
     if prefer_padded_rader(N, lanes) {
@@ -305,6 +307,12 @@ pub(crate) const fn prefer_staged(n: usize, lanes: usize, scalar: usize) -> bool
     // Only few columns gain in f64 on SSE2. In f32 on ARM, the older plans
     // have to split more than one vector of columns.
     p >= 29 && (sse2 && scalar == 8 && columns <= 3 || arm && scalar == 4 && columns > lanes)
+}
+
+/// Whether one butterfly runs the whole length. That wastes no lanes if a register
+/// holds one sample. Two passes were faster for 16.
+const fn prefer_direct_row(n: usize, lanes: usize) -> bool {
+    lanes == 2 && n >= 10 && n <= 24 && n != 16 && !is_prime(n) && has_butterfly(n)
 }
 
 const fn prefer_direct_odd(n: usize) -> bool {

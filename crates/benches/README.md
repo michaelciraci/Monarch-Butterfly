@@ -127,13 +127,11 @@ alignment in the timed batch.
 
 ### Const-generic mixed-radix schedule
 
-AVX and AVX+FMA run every two-pass length except 8 in the
-[interleaved kernel](../../src/two_pass/interleaved.rs). Its `height` picks
-the factors, and `avx_rows` lists the exceptions. SSE2 uses the
-[short-first kernel](../../src/two_pass/short_first.rs) for the f32 lengths
-in `sse2_short`. Both lists are in
+Every vector target runs two passes in the
+[interleaved kernel](../../src/two_pass/interleaved.rs), except length 8 and
+long f64 transforms on SSE2. Its `height` picks the factors. `avx_rows` lists
+the exceptions on AVX and `sse2_single` the SSE2 lengths, both in
 [measured.rs](../../src/planner/measured.rs).
-ARM retains its previous plans.
 
 The [117-length experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50536227559)
 compared this schedule with the previous planner. To reproduce the paired
@@ -218,49 +216,33 @@ Run their tests with `python3 -B -m unittest discover -s crates/benches`.
 
 ### Factor selection
 
-The power-of-two kernels use 2×4, 4×4, 8×4, 8×8 and 8×16 for lengths
-8, 16, 32, 64 and 128. These use dedicated square or rectangular
-transposes. Other SIMD plans use the same butterfly catalog for both axes.
-The catalog covers 2 through 21, plus 23, 24, 28, 29 and 31. A factor
-pair is eligible if its width can hold a complete four-column tile.
-The first pass has no such lower bound. For a partial tile, the last load
-ends on the right edge and the second pass skips duplicate samples.
+Both passes use the butterflies in `RADICES`: 2 through 21, plus 23, 24, 25, 28,
+29 and 31. Radix 25 only fills gaps. Length 8 has a 2×4 kernel of its own.
 
 For a candidate height `h` and width `w`, let `S(k)` be the sum of the
-prime factors of `k`, counted with multiplicity. The fallback factorization minimizes
+prime factors of `k`, counted with multiplicity. The factorization `radix` minimizes
 
 ```
 ceil(w / 4) * h * S(h) + ceil(h / 4) * w * S(w)
 ```
 
 This estimates row operations for each pass, charging partial tiles as
-full tiles. Ties favor fewer first-pass rows. The SIMD planner then
-scores eligible native tiles with the smaller butterfly first. It accounts
-for vector width, register pressure, transpose work and overlapping tiles.
-AVX can use a 128-bit tile when the full width does not fit. If no native
-tile qualifies, the planner keeps the fallback factorization.
-
-For padded AVX and AVX+FMA f32 tiles with 9–15 columns, the first
-pass loads two full eight-lane tiles. It writes only the unique prefix
-of the first tile and all of the second, so each column is stored once.
+full tiles. Ties favor fewer first-pass rows. It applies when a register holds
+one sample, which is f64 on ARM and SSE2. Wider registers use the closest pair
+with the longer butterfly first, or `N / 4` by 4 for lengths up to 80.
 
 ### Column schedule and layouts
 
-With two scalar lanes per vector, four simultaneous complex columns
-consume four registers per row. The planner uses a single column for
-heights above four when the height exceeds eight or the width exceeds
-sixteen. On SSE2 f64, it also uses a single column
-for ordinary fallback passes with at least three rows. Native tiles and
-Good-Thomas permutations retain priority.
-Both schedules use the same butterflies. The single-column
-schedule gives LLVM independent lanes with only lane zero observable.
-The tiled schedule transposes groups of four before the second pass.
+Each register holds whole samples, with real and imaginary parts next to each
+other. The first pass transforms one register of columns at a time and
+transposes the results in tiles. The second pass reads those tiles.
 
-For coprime dimensions, a two-row pass can use Good-Thomas when a vector
-holds one complex number. Three-row passes use it unless the wider x86
-backend targets AVX-512F, where strided permutation produced masked loads.
-Widths 14, 15, 18, 20, 21, 24 and 28 use shared Good-Thomas butterflies
-internally.
+On SSE2, f64 lengths above 64 other than 128 use the
+[single-column kernel](../../src/two_pass/single.rs). It keeps the matrix in the
+output and few values live, which suits 16 registers of one sample each.
+Composite f64 lengths from 10 to 24 on ARM and SSE2, other than 16 and 22, run
+as one butterfly without a second pass. Widths 14, 15, 18, 20, 21, 24 and 28 use
+shared Good-Thomas butterflies internally.
 
 ### Prime selection
 

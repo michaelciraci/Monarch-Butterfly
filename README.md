@@ -79,10 +79,10 @@ Start with [`fft` and `ifft`](src/lib.rs), then follow
 each length. The largest prime factor decides almost every case, as the table at
 the top of that file shows. [Its tests](src/planner/tests.rs) list the exceptions.
 
-- [Two passes](src/two_pass.rs) run most lengths up to 200. The
-  [schedule](src/two_pass/schedule.rs) picks the two factors. [Tiles](src/two_pass/tiled.rs)
-  keep real and imaginary parts in separate registers, and the other kernels
-  work on [rows](src/two_pass/row.rs) of four interleaved samples.
+- [Two passes](src/two_pass.rs) run most lengths up to 200. One
+  [kernel](src/two_pass/interleaved.rs) runs almost all of them and picks the two
+  factors. Long `f64` transforms on SSE2 go [one column at a
+  time](src/two_pass/single.rs).
 - [The staged engine](src/staged.rs) runs every length above 200 and shorter
   ones with a large prime factor. Its [plan](src/staged/plan.rs) computes the
   factors from the length, and its [passes](src/staged/passes.rs) use one

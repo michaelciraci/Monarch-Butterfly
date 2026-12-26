@@ -1,8 +1,8 @@
-//! The two passes on AVX, with one register of interleaved samples per value.
+//! The two passes, with one register of interleaved samples per value.
 //!
 //! Loads and stores always move full registers. That allows any number of rows
 //! and columns from two up, and keeps few values live at once.
-use super::schedule::allow_pair;
+use super::schedule::{allow_pair, radix};
 use crate::butterflies::{has_butterfly, inlined_butterfly, unrolled, RADICES};
 use crate::roots::scalar_twiddle;
 use crate::simd::Interleaved;
@@ -14,6 +14,10 @@ type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
 /// Rows of the matrix, for registers of `samples`.
 pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
+    // Tiles of one sample are never partial, so the smaller butterfly can go first.
+    if samples == 1 {
+        return radix(n);
+    }
     if let Some(h) = crate::planner::avx_rows(n, samples) {
         return Some(h);
     }
@@ -40,10 +44,11 @@ pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() 
     let height = height(N, samples).expect("a length with two butterflies");
     // With twice the registers' worth of f64 columns, the fused forms spill more
     // than they save.
-    if samples == 4 {
-        with_const!(height, H => columns::<T, N, INVERSE, H, 4, { H.div_ceil(4) }, true>())
-    } else {
-        with_const!(height, H => columns::<T, N, INVERSE, H, 2, { H.div_ceil(2) }, false>())
+    match samples {
+        1 => with_const!(height, H => columns::<T, N, INVERSE, H, 1, H, false>()),
+        2 => with_const!(height, H => columns::<T, N, INVERSE, H, 2, { H.div_ceil(2) }, false>()),
+        4 => with_const!(height, H => columns::<T, N, INVERSE, H, 4, { H.div_ceil(4) }, true>()),
+        _ => panic!("unexpected vector width"),
     }
 }
 
@@ -56,10 +61,14 @@ const fn columns<
     const TILES: usize,
     const FUSED: bool,
 >() -> Kernel<T, N> {
-    if L == 4 {
-        with_const!(N / H, C => apply::<T, N, INVERSE, H, C, L, { C.div_ceil(4) }, TILES, FUSED>)
-    } else {
-        with_const!(N / H, C => apply::<T, N, INVERSE, H, C, L, { C.div_ceil(2) }, TILES, FUSED>)
+    match L {
+        1 => with_const!(N / H, C => apply::<T, N, INVERSE, H, C, L, C, TILES, FUSED>),
+        2 => with_const!(N / H, C => {
+            apply::<T, N, INVERSE, H, C, L, { C.div_ceil(2) }, TILES, FUSED>
+        }),
+        _ => with_const!(N / H, C => {
+            apply::<T, N, INVERSE, H, C, L, { C.div_ceil(4) }, TILES, FUSED>
+        }),
     }
 }
 
@@ -236,9 +245,9 @@ fn apply<
 #[test]
 fn every_two_pass_length_has_a_shape() {
     for n in 1..=crate::MAX_LEN {
-        for samples in [2, 4] {
+        for samples in [1, 2, 4] {
             let Some(h) = height(n, samples) else {
-                assert!(!super::schedule::supports(n), "{n}");
+                assert!(radix(n).is_none(), "{n}");
                 continue;
             };
             assert!(n.is_multiple_of(h) && has_butterfly(h) && has_butterfly(n / h));

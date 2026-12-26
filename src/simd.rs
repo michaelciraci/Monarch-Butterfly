@@ -59,10 +59,9 @@ pub trait SimdBackend<T: FftScalar>:
     /// Lane j of row i becomes lane i of row j. Takes one row per lane.
     fn transpose<const R: usize>(rows: [Self; R]) -> [Self; R];
     /// The same for rows of interleaved samples, which take two lanes each.
-    /// Only AVX f32 uses them.
     #[inline(always)]
     fn transpose_samples<const R: usize>(_rows: [Self; R]) -> [Self; R] {
-        unreachable!("no kernel transposes interleaved samples of this type")
+        unreachable!("one lane cannot hold a sample")
     }
 
     #[inline(always)]
@@ -109,19 +108,6 @@ pub trait SimdBackend<T: FftScalar>:
     #[inline(always)]
     fn join_lanes([re, im]: [Self; 2]) -> [Self; 2] {
         let (a, b) = re.interleave(im);
-        [a, b]
-    }
-    /// Like `split_lanes`, with the samples in their natural order.
-    #[inline(always)]
-    fn split([a, b]: [Self; 2]) -> [Self; 2] {
-        let (a, b) = a.pair_halves(b);
-        Self::split_lanes([a, b])
-    }
-    /// The inverse of `split`.
-    #[inline(always)]
-    fn join(parts: [Self; 2]) -> [Self; 2] {
-        let [a, b] = Self::join_lanes(parts);
-        let (a, b) = a.pair_halves(b);
         [a, b]
     }
 }

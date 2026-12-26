@@ -33,8 +33,9 @@ macro_rules! vector {
         xor $xor:expr,
         interleave $low:ident $high:ident,
         mul_add $mul_add:expr,
-        transpose $transpose:expr
-        $(, pair_halves $low_half:expr, $high_half:expr, transpose_samples $samples:expr)?
+        transpose $transpose:expr,
+        transpose_samples $samples:expr
+        $(, pair_halves $low_half:expr, $high_half:expr)?
     ) => {
         #[derive(Copy, Clone)]
         #[repr(transparent)]
@@ -121,15 +122,15 @@ macro_rules! vector {
                 let rows = rows.first_chunk().expect("one row per lane");
                 *$transpose(*rows).first_chunk().unwrap()
             }
-            $(#[inline(always)]
-            fn pair_halves(self, other: Self) -> (Self, Self) {
-                // SAFETY: As for `mul_add`.
-                unsafe { (Self($low_half(self.0, other.0)), Self($high_half(self.0, other.0))) }
-            }
             #[inline(always)]
             fn transpose_samples<const R: usize>(rows: [Self; R]) -> [Self; R] {
                 let rows = rows.first_chunk().expect("one row per sample");
                 *$samples(*rows).first_chunk().unwrap()
+            }
+            $(#[inline(always)]
+            fn pair_halves(self, other: Self) -> (Self, Self) {
+                // SAFETY: As for `mul_add`.
+                unsafe { (Self($low_half(self.0, other.0)), Self($high_half(self.0, other.0))) }
             })?
         }
     };
@@ -151,6 +152,23 @@ fn square4<T: FftScalar, V: SimdBackend<T>>([a, b, c, d]: [V; 4]) -> [V; 4] {
     [a, b, c, d]
 }
 
+/// Two samples per row, for f32 in 128 bits.
+#[inline(always)]
+fn samples2<V: SimdBackend<f32>>([a, b]: [V; 2]) -> [V; 2] {
+    [
+        a.pick(
+            b,
+            #[inline(always)]
+            |i| if i < 2 { i } else { i + 2 },
+        ),
+        a.pick(
+            b,
+            #[inline(always)]
+            |i| if i < 2 { i + 2 } else { i + 4 },
+        ),
+    ]
+}
+
 #[cfg(target_arch = "aarch64")]
 mod native {
     use super::*;
@@ -162,14 +180,16 @@ mod native {
         xor |a, b| vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(a), vreinterpretq_u32_f32(b))),
         interleave vzip1q_f32 vzip2q_f32,
         mul_add |a, b, c| vfmaq_f32(c, a, b),
-        transpose square4);
+        transpose square4,
+        transpose_samples samples2);
     vector!(F64: f64, 2, float64x2_t, narrow Self,
         vaddq_f64, vsubq_f64, vmulq_f64, vdupq_n_f64,
         splat_sample |x: *const Complex<f64>| vld1q_f64(x.cast()),
         xor |a, b| vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(a), vreinterpretq_u64_f64(b))),
         interleave vzip1q_f64 vzip2q_f64,
         mul_add |a, b, c| vfmaq_f64(c, a, b),
-        transpose square2);
+        transpose square2,
+        transpose_samples |rows: [Self; 1]| rows);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -196,14 +216,16 @@ mod sse2 {
         xor _mm_xor_ps,
         interleave _mm_unpacklo_ps _mm_unpackhi_ps,
         mul_add x86_mul_add!(_mm_add_ps, _mm_mul_ps, _mm_fmadd_ps),
-        transpose square4);
+        transpose square4,
+        transpose_samples samples2);
     vector!(F64: f64, 2, __m128d, narrow Self,
         _mm_add_pd, _mm_sub_pd, _mm_mul_pd, _mm_set1_pd,
         splat_sample |x: *const Complex<f64>| _mm_loadu_pd(x.cast()),
         xor _mm_xor_pd,
         interleave _mm_unpacklo_pd _mm_unpackhi_pd,
         mul_add x86_mul_add!(_mm_add_pd, _mm_mul_pd, _mm_fmadd_pd),
-        transpose square2);
+        transpose square2,
+        transpose_samples |rows: [Self; 1]| rows);
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
@@ -218,8 +240,8 @@ mod avx {
         interleave _mm256_unpacklo_ps _mm256_unpackhi_ps,
         mul_add x86_mul_add!(_mm256_add_ps, _mm256_mul_ps, _mm256_fmadd_ps),
         transpose transpose8,
-        pair_halves _mm256_permute2f128_ps::<0x20>, _mm256_permute2f128_ps::<0x31>,
-        transpose_samples transpose_samples4);
+        transpose_samples transpose_samples4,
+        pair_halves _mm256_permute2f128_ps::<0x20>, _mm256_permute2f128_ps::<0x31>);
     vector!(F64: f64, 4, __m256d, narrow sse2::F64,
         _mm256_add_pd, _mm256_sub_pd, _mm256_mul_pd, _mm256_set1_pd,
         splat_sample |x: *const Complex<f64>| {
@@ -230,8 +252,8 @@ mod avx {
         interleave _mm256_unpacklo_pd _mm256_unpackhi_pd,
         mul_add x86_mul_add!(_mm256_add_pd, _mm256_mul_pd, _mm256_fmadd_pd),
         transpose transpose4,
-        pair_halves _mm256_permute2f128_pd::<0x20>, _mm256_permute2f128_pd::<0x31>,
-        transpose_samples square_of_halves);
+        transpose_samples square_of_halves,
+        pair_halves _mm256_permute2f128_pd::<0x20>, _mm256_permute2f128_pd::<0x31>);
 
     #[inline(always)]
     fn transpose8([a, b, c, d, e, f, g, h]: [F32; 8]) -> [F32; 8] {
