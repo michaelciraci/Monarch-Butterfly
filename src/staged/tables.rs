@@ -1,6 +1,6 @@
 //! Twiddles and input order.
 use super::lanes::{Lanes, arrange};
-use super::plan::{FirstPass, chosen};
+use super::plan::{FirstPass, Plan, chosen};
 use crate::{Complex, FftScalar};
 
 /// Room for 2N roots.
@@ -9,6 +9,20 @@ type Flat<T, const N: usize> = [[Complex<T>; N]; 2];
 const fn push<T: Copy, const N: usize>(out: &mut Flat<T, N>, at: &mut usize, value: Complex<T>) {
     out[*at / N][*at % N] = value;
     *at += 1;
+}
+
+/// Where the first pass writes the bins of a column: its digits in reverse order.
+const fn output_block(plan: &Plan, n: usize, column: usize) -> usize {
+    let (mut rest, mut span, mut block) = (column, n, 0);
+    let mut s = plan.passes;
+    while s > 1 {
+        s -= 1;
+        let radix = plan.radices[s];
+        span /= radix;
+        block += rest % radix * span;
+        rest /= radix;
+    }
+    block
 }
 
 /// Everything a transform reads. Twiddles are in groups of W per radix input, as
@@ -42,35 +56,35 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
             let mut base = 0;
             while base < len {
                 let full = base + W <= len;
-                let first = if full { base } else { len.saturating_sub(W) };
-                let count = if len < W { len } else { W };
                 let mut r = 1;
                 while r < radix {
-                    let mut row = [roots[0]; W];
-                    let mut lane = 0;
-                    while lane < count {
-                        let k = if len < W {
-                            lane
-                        } else {
-                            first + V::ORDER[lane]
-                        };
-                        row[lane] = roots[k * r * step];
-                        lane += 1;
-                    }
-                    let rotation = arrange(&row, V::SPLIT);
-                    let mut lane = 0;
-                    while lane < count * if len >= W { V::ROWS } else { 1 } {
-                        let value = if len < W {
-                            row[lane]
-                        } else {
-                            rotation[lane / W][lane % W]
-                        };
-                        if full {
-                            push(&mut out.twiddles, &mut at, value);
-                        } else {
-                            push(&mut out.edges, &mut edge, value);
+                    if len < W {
+                        // Too few columns for a vector. `pad` arranges these.
+                        let mut column = 0;
+                        while column < len {
+                            push(&mut out.edges, &mut edge, roots[column * r * step]);
+                            column += 1;
                         }
-                        lane += 1;
+                    } else {
+                        // The last group can repeat columns.
+                        let first = if full { base } else { len - W };
+                        let mut row = [roots[0]; W];
+                        let mut lane = 0;
+                        while lane < W {
+                            row[lane] = roots[(first + V::ORDER[lane]) * r * step];
+                            lane += 1;
+                        }
+                        let rotation = arrange(&row, V::SPLIT);
+                        let mut i = 0;
+                        while i < V::ROWS * W {
+                            let value = rotation[i / W][i % W];
+                            if full {
+                                push(&mut out.twiddles, &mut at, value);
+                            } else {
+                                push(&mut out.edges, &mut edge, value);
+                            }
+                            i += 1;
+                        }
                     }
                     r += 1;
                 }
@@ -81,14 +95,7 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
         }
         let mut column = 0;
         while column < n / plan.radices[0] {
-            let (mut rest, mut span, mut block, mut s) = (column, n, 0, plan.passes);
-            while s > 1 {
-                s -= 1;
-                span /= plan.radices[s];
-                block += rest % plan.radices[s] * span;
-                rest /= plan.radices[s];
-            }
-            out.blocks[column] = block as u32;
+            out.blocks[column] = output_block(&plan, n, column) as u32;
             column += 1;
         }
         out

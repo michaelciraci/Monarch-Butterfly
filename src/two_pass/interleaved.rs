@@ -43,27 +43,34 @@ const fn fused<T: FftScalar>(n: usize) -> bool {
     }
 }
 
+/// The kernel for length N. Its const arguments are found one at a time: `with_height`
+/// adds the rows H and `with_width` the columns C. Both have an arm for each register
+/// width, because `div_ceil` needs a literal there.
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
     if fused::<T>(N) {
-        rows::<T, N, INVERSE, true>()
+        with_height::<T, N, INVERSE, true>()
     } else {
-        rows::<T, N, INVERSE, false>()
+        with_height::<T, N, INVERSE, false>()
     }
 }
 
-const fn rows<T: FftScalar, const N: usize, const INVERSE: bool, const FUSED: bool>() -> Kernel<T, N>
-{
+const fn with_height<T: FftScalar, const N: usize, const INVERSE: bool, const FUSED: bool>()
+-> Kernel<T, N> {
     let samples = T::Simd::LANES / 2;
     let height = height(N, samples).expect("a length with two butterflies");
     match samples {
-        1 => with_const!(height, H => columns::<T, N, INVERSE, H, 1, H, FUSED>()),
-        2 => with_const!(height, H => columns::<T, N, INVERSE, H, 2, { H.div_ceil(2) }, FUSED>()),
-        4 => with_const!(height, H => columns::<T, N, INVERSE, H, 4, { H.div_ceil(4) }, FUSED>()),
+        1 => with_const!(const H = height; with_width::<T, N, INVERSE, H, 1, H, FUSED>()),
+        2 => {
+            with_const!(const H = height; with_width::<T, N, INVERSE, H, 2, { H.div_ceil(2) }, FUSED>())
+        }
+        4 => {
+            with_const!(const H = height; with_width::<T, N, INVERSE, H, 4, { H.div_ceil(4) }, FUSED>())
+        }
         _ => panic!("unexpected vector width"),
     }
 }
 
-const fn columns<
+const fn with_width<
     T: FftScalar,
     const N: usize,
     const INVERSE: bool,
@@ -73,11 +80,11 @@ const fn columns<
     const FUSED: bool,
 >() -> Kernel<T, N> {
     match L {
-        1 => with_const!(N / H, C => apply::<T, N, INVERSE, H, C, L, C, TILES, FUSED>),
-        2 => with_const!(N / H, C => {
+        1 => with_const!(const C = N / H; apply::<T, N, INVERSE, H, C, L, C, TILES, FUSED>),
+        2 => with_const!(const C = N / H; {
             apply::<T, N, INVERSE, H, C, L, { C.div_ceil(2) }, TILES, FUSED>
         }),
-        _ => with_const!(N / H, C => {
+        _ => with_const!(const C = N / H; {
             apply::<T, N, INVERSE, H, C, L, { C.div_ceil(4) }, TILES, FUSED>
         }),
     }
@@ -102,6 +109,44 @@ fn store<T: FftScalar, const L: usize, const FUSED: bool>(
     unsafe { T::Simd::store(out.as_mut_ptr().cast(), value.0) }
 }
 
+/// The last row, if it is shorter than a register. No row follows it, so this reads
+/// back from the end of the input and moves the row to the front.
+#[inline(always)]
+fn load_last_row<T: FftScalar, const L: usize, const C: usize>(input: &[Complex<T>]) -> T::Simd {
+    let end = load::<T, L>(&input[input.len() - L..]);
+    end.pick(
+        end,
+        #[inline(always)]
+        |i| (i + 2 * (L - C)) % (2 * L),
+    )
+}
+
+/// Multiplies row `row` of the L columns from `start` on by their twiddles.
+#[inline(always)]
+fn twiddle<T: FftScalar, const N: usize, const INVERSE: bool, const L: usize, const FUSED: bool>(
+    value: Interleaved<T, FUSED>,
+    row: usize,
+    start: usize,
+) -> Interleaved<T, FUSED> {
+    // `unrolled` would become a slow library call.
+    let roots: [Complex<T>; L] = from_fn(
+        #[inline(always)]
+        |i| scalar_twiddle::<N, INVERSE, T>(row * (start + i)),
+    );
+    let roots = load::<T, L>(&roots);
+    let re = roots.pick(
+        roots,
+        #[inline(always)]
+        |i| i & !1,
+    );
+    let im = roots.pick(
+        roots,
+        #[inline(always)]
+        |i| i | 1,
+    );
+    value.product(re, im)
+}
+
 /// First row of a tile. The last tile overlaps the one before it.
 const fn first_row(tile: usize, height: usize, samples: usize) -> usize {
     let row = tile * samples;
@@ -123,7 +168,10 @@ const fn in_output(height: usize, columns: usize, samples: usize) -> bool {
         && columns != 11
 }
 
-/// H rows and C columns, in GROUPS registers of L columns and TILES of L rows.
+/// Transforms the columns of an H x C matrix, transposes it, then transforms the rows.
+///
+/// A register holds L samples. So the first pass runs L columns at a time, in GROUPS,
+/// and the second L rows at a time, in TILES.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn apply<
     T: FftScalar,
@@ -158,16 +206,11 @@ fn apply<
             let bins: [_; H] = inlined_butterfly::<_, N, INVERSE, H, _>(
                 #[inline(always)]
                 |r| {
-                    if C < L && r == H - 1 {
-                        // No row follows this one, so read back from its end.
-                        let end = load::<T, L>(&input[N - L..]);
-                        return Interleaved::<T, FUSED>(end.pick(
-                            end,
-                            #[inline(always)]
-                            |i| (i + 2 * (L - C)) % (2 * L),
-                        ));
-                    }
-                    Interleaved(load::<T, L>(&input[r * C + start..]))
+                    Interleaved::<T, FUSED>(if C < L && r == H - 1 {
+                        load_last_row::<T, L, C>(input)
+                    } else {
+                        load::<T, L>(&input[r * C + start..])
+                    })
                 },
             );
             let bins: [_; H] = unrolled(
@@ -175,25 +218,10 @@ fn apply<
                 |r| {
                     // A single leading column has only unity twiddles.
                     if r == 0 || (group == 0 && head == 1) {
-                        return bins[r];
+                        bins[r]
+                    } else {
+                        twiddle::<T, N, INVERSE, L, FUSED>(bins[r], r, start)
                     }
-                    // `unrolled` would become a slow library call.
-                    let roots: [Complex<T>; L] = from_fn(
-                        #[inline(always)]
-                        |i| scalar_twiddle::<N, INVERSE, T>(r * (start + i)),
-                    );
-                    let roots = load::<T, L>(&roots);
-                    let re = roots.pick(
-                        roots,
-                        #[inline(always)]
-                        |i| i & !1,
-                    );
-                    let im = roots.pick(
-                        roots,
-                        #[inline(always)]
-                        |i| i | 1,
-                    );
-                    bins[r].product(re, im)
                 },
             );
             unrolled(

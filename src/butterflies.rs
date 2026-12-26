@@ -555,7 +555,7 @@ fn every_listed_length_has_a_butterfly() {
         let mut checks: [fn(); RADICES.len()] = [|| (); RADICES.len()];
         let mut i = 0;
         while i < RADICES.len() {
-            checks[i] = crate::with_const::with_const!(RADICES[i], N => check::<N>);
+            checks[i] = crate::with_const::with_const!(const N = RADICES[i]; check::<N>);
             i += 1;
         }
         checks

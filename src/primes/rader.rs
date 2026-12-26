@@ -62,7 +62,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
 
     #[inline(always)]
     pub(crate) fn run<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        let run: Kernel<T, N> = const { with_const!(N, P => Self::convolve::<T, { P - 1 }>) };
+        let run: Kernel<T, N> = const { with_const!(const P = N; Self::convolve::<T, { P - 1 }>) };
         run(input, output);
     }
 

@@ -114,83 +114,107 @@ const fn pass_cost(r: usize, len: usize, lanes: usize, bytes: usize) -> usize {
     work
 }
 
-/// The cheapest radices for n, or None if a factor has no kernel. A shortest path
-/// over the divisors of n, for samples of `bytes`.
+/// The cheapest known passes for `len` points, which end with `radix`.
+#[derive(Copy, Clone)]
+struct Best {
+    len: usize,
+    /// `usize::MAX` if nothing works yet.
+    cost: usize,
+    radix: usize,
+    first: FirstPass,
+}
+
+/// The cheapest single pass for `len` points, as the first pass of length n.
+const fn best_first(n: usize, len: usize, lanes: usize, bytes: usize, levels: usize) -> Best {
+    let mut best = Best {
+        len,
+        cost: usize::MAX,
+        radix: len,
+        first: FirstPass::Lanes,
+    };
+    // This needs a full vector of columns.
+    if len * lanes <= n && has_radix(len) {
+        // Partial groups repeat columns.
+        let columns = n / len;
+        best.cost = cost(len, lanes, bytes) * columns.next_multiple_of(lanes) / columns
+            + 30 * (len.next_multiple_of(lanes) - len) / len
+            + loop_cost(columns, lanes, bytes)
+            + first_cost(len, lanes, bytes);
+    }
+    let solo = solo_cost(len) + first_cost(len, lanes, bytes);
+    if has_solo(len) && solo < best.cost {
+        best.cost = solo;
+        best.first = FirstPass::Solo;
+    }
+    if len > crate::MAX_LEN
+        && levels > 0
+        && is_prime(len)
+        && let Some(inner) = nested_plan(len - 1, lanes, bytes, levels - 1)
+    {
+        // Two inner transforms, a product and three permutations.
+        best.cost = 2 * inner.cost + 700;
+        best.first = FirstPass::Large;
+    }
+    best
+}
+
+/// The cheapest radices for n, or None if a factor has no kernel. Samples have `bytes`.
 pub const fn plan(n: usize, lanes: usize, bytes: usize) -> Option<Plan> {
     nested_plan(n, lanes, bytes, LEVELS)
 }
 
+/// A shortest path over the divisors of n: each is either a first pass, or a smaller
+/// divisor and one more pass. `levels` limits how deep large primes nest.
 const fn nested_plan(n: usize, lanes: usize, bytes: usize, levels: usize) -> Option<Plan> {
     // More than any length below a million has.
     const MAX_DIVISORS: usize = 256;
-    let mut lengths = [0; MAX_DIVISORS];
-    let mut costs = [usize::MAX; MAX_DIVISORS];
-    let mut radices = [0; MAX_DIVISORS];
-    let mut firsts = [FirstPass::Lanes; MAX_DIVISORS];
+    let mut found = [Best {
+        len: 0,
+        cost: usize::MAX,
+        radix: 0,
+        first: FirstPass::Lanes,
+    }; MAX_DIVISORS];
     let mut count = 0;
     let mut len = 2;
     while len <= n {
         if n.is_multiple_of(len) {
-            lengths[count] = len;
-            // The first pass needs a full vector of columns.
-            if len * lanes <= n && has_radix(len) {
-                // Partial groups repeat columns.
-                let columns = n / len;
-                costs[count] = cost(len, lanes, bytes) * columns.next_multiple_of(lanes) / columns
-                    + 30 * (len.next_multiple_of(lanes) - len) / len
-                    + loop_cost(columns, lanes, bytes)
-                    + first_cost(len, lanes, bytes);
-                radices[count] = len;
-            }
-            let solo = solo_cost(len) + first_cost(len, lanes, bytes);
-            if has_solo(len) && solo < costs[count] {
-                costs[count] = solo;
-                radices[count] = len;
-                firsts[count] = FirstPass::Solo;
-            }
-            if len > crate::MAX_LEN
-                && levels > 0
-                && is_prime(len)
-                && let Some(inner) = nested_plan(len - 1, lanes, bytes, levels - 1)
-            {
-                // Two inner transforms, a product and three permutations.
-                costs[count] = 2 * inner.cost + 700;
-                radices[count] = len;
-                firsts[count] = FirstPass::Large;
-            }
+            let mut best = best_first(n, len, lanes, bytes, levels);
             let mut i = 0;
             while i < count {
-                let r = len / lengths[i];
-                if len.is_multiple_of(lengths[i]) && costs[i] < usize::MAX && has_radix(r) {
-                    let total = costs[i] + pass_cost(r, lengths[i], lanes, bytes);
-                    if total < costs[count] {
-                        costs[count] = total;
-                        radices[count] = r;
+                let before = found[i];
+                let radix = len / before.len;
+                if len.is_multiple_of(before.len) && before.cost < usize::MAX && has_radix(radix) {
+                    let cost = before.cost + pass_cost(radix, before.len, lanes, bytes);
+                    if cost < best.cost {
+                        best.cost = cost;
+                        best.radix = radix;
                     }
                 }
                 i += 1;
             }
+            found[count] = best;
             count += 1;
         }
         len += 1;
     }
-    if count == 0 || costs[count - 1] == usize::MAX {
+    if count == 0 || found[count - 1].cost == usize::MAX {
         return None;
     }
     // Walk back from n, then reverse.
     let mut plan = Plan {
-        cost: costs[count - 1],
+        cost: found[count - 1].cost,
         ..NO_PASSES
     };
     let mut i = count;
     let mut len = n;
     while i > 0 {
         i -= 1;
-        if lengths[i] == len {
-            plan.radices[plan.passes] = radices[i];
+        let last = found[i];
+        if last.len == len {
+            plan.radices[plan.passes] = last.radix;
             plan.passes += 1;
-            plan.first = firsts[i];
-            len /= radices[i];
+            plan.first = last.first;
+            len /= last.radix;
         }
     }
     let mut i = 0;

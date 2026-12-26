@@ -109,7 +109,7 @@ pub(super) fn solo<T: FftScalar, const R: usize, const INV: bool>(
     }
 }
 
-pub(super) type Start<T> = fn(&mut [Complex<T>]);
+pub(super) type FirstInPlace<T> = fn(&mut [Complex<T>]);
 
 /// `solo` for samples that are already in block order.
 #[inline(never)]
@@ -123,7 +123,7 @@ pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>
 
 /// `first` for samples that are already in block order, always forward.
 #[inline(never)]
-pub(super) fn start<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
+pub(super) fn first_in_place<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
     data: &mut [Complex<T>],
 ) {
     let blocks = data.len() / R;
@@ -174,8 +174,9 @@ fn read_rows<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
     out
 }
 
-// One group of W columns, `stride` apart. IN and OUT say whether values are split in
-// memory. HOLD keeps the results in `bins`.
+/// One butterfly on W adjacent columns, whose R inputs are `stride` apart. IN and OUT
+/// say whether values are split in memory before and after. HOLD keeps the results in
+/// `bins` instead of writing them back.
 struct Group<
     'a,
     T: FftScalar,
@@ -388,7 +389,7 @@ pub(super) fn fixed_first<
     first::<T, V, W, R, INV>(input, output, blocks);
 }
 
-pub(super) struct Later<T: FftScalar> {
+pub(super) struct LaterPasses<T: FftScalar> {
     count: usize,
     steps: [Step<T>; MAX_PASSES],
 }
@@ -428,7 +429,7 @@ const fn select_pass<
 
 /// Every pass after the first, for length n. They are compiled for their lengths if
 /// n is N and fits in the cache.
-pub(super) const fn later<
+pub(super) const fn later_passes<
     T: FftScalar,
     V: Lanes<T, W>,
     const W: usize,
@@ -436,7 +437,7 @@ pub(super) const fn later<
     const N: usize,
 >(
     n: usize,
-) -> Later<T> {
+) -> LaterPasses<T> {
     // Not on microcontrollers, to save flash.
     let fixed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
         && n == N
@@ -458,17 +459,19 @@ pub(super) const fn later<
     while s < plan.passes {
         let out = V::SPLIT && len.is_multiple_of(W) && s + 1 < plan.passes;
         let radix = plan.radices[s];
-        let twiddles = at + len / W * W * (radix - 1) * V::ROWS;
-        let edges = edge
-            + if len.is_multiple_of(W) {
-                0
-            } else if len < W {
-                len * (radix - 1)
-            } else {
-                W * (radix - 1) * V::ROWS
-            };
+        // The first input of a radix has no twiddles.
+        let inputs = radix - 1;
+        let edge_roots = if len.is_multiple_of(W) {
+            0
+        } else if len < W {
+            len
+        } else {
+            W * V::ROWS
+        };
+        let twiddles = at + len / W * W * V::ROWS * inputs;
+        let edges = edge + edge_roots * inputs;
         steps[s - 1] = Step {
-            pass: with_const!(radix, R => match (split, out) {
+            pass: with_const!(const R = radix; match (split, out) {
                 (true, true) => select_pass::<T, V, W, R, INV, true, true, N>(s, fixed),
                 (true, false) => select_pass::<T, V, W, R, INV, true, false, N>(s, fixed),
                 (false, true) => select_pass::<T, V, W, R, INV, false, true, N>(s, fixed),
@@ -484,7 +487,7 @@ pub(super) const fn later<
         len *= radix;
         s += 1;
     }
-    Later {
+    LaterPasses {
         count: s - 1,
         steps,
     }
@@ -492,8 +495,8 @@ pub(super) const fn later<
 
 /// Run every pass after the first in place, on samples in block order.
 #[inline(always)]
-pub(super) fn join<T: FftScalar, const N: usize>(
-    later: &Later<T>,
+pub(super) fn run_later<T: FftScalar, const N: usize>(
+    later: &LaterPasses<T>,
     tables: &Tables<T, N>,
     y: &mut [Complex<T>],
 ) {

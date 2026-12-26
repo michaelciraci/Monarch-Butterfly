@@ -28,8 +28,8 @@ pub(crate) const fn supports(n: usize) -> bool {
 pub(crate) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>()
 -> Option<Kernel<T, N>> {
     match height(N) {
-        Some(4) => Some(with_const!(N / 4, W => transform::<T, N, INVERSE, 4, W, { W / 2 }>)),
-        Some(3) => Some(with_const!(N / 3, W => transform::<T, N, INVERSE, 3, W, { W / 2 }>)),
+        Some(4) => Some(with_const!(const W = N / 4; transform::<T, N, INVERSE, 4, W, { W / 2 }>)),
+        Some(3) => Some(with_const!(const W = N / 3; transform::<T, N, INVERSE, 3, W, { W / 2 }>)),
         _ => None,
     }
 }

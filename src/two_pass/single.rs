@@ -9,12 +9,12 @@ use crate::{Complex, FftRoots, FftScalar, SimdBackend};
 
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
     let height = radix(N).expect("a length with two butterflies");
-    with_const!(height, H => columns::<T, N, INVERSE, H>())
+    with_const!(const H = height; with_width::<T, N, INVERSE, H>())
 }
 
-const fn columns<T: FftScalar, const N: usize, const INVERSE: bool, const H: usize>() -> Kernel<T, N>
-{
-    with_const!(N / H, W => apply::<T, N, INVERSE, H, W>)
+const fn with_width<T: FftScalar, const N: usize, const INVERSE: bool, const H: usize>()
+-> Kernel<T, N> {
+    with_const!(const W = N / H; apply::<T, N, INVERSE, H, W>)
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]

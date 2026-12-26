@@ -11,7 +11,9 @@ use crate::{Complex, FftScalar, SimdBackend};
 use core::marker::PhantomData;
 use lanes::{Lanes, keeps_interleaved};
 use large::{Schedule, schedule};
-use passes::{First, Start, fixed_first, join, later, solo, solo_in_place, start};
+use passes::{
+    First, FirstInPlace, first_in_place, fixed_first, later_passes, run_later, solo, solo_in_place,
+};
 use plan::{LEVELS, chosen};
 
 mod interleaved;
@@ -56,7 +58,7 @@ trait Columns<T, const N: usize> {
     /// The sample in each position of a column.
     const LOAD: [u32; N];
     /// Transforms columns that are in load order.
-    const RUN: Start<T>;
+    const RUN: FirstInPlace<T>;
 }
 
 /// The end of the nesting.
@@ -64,7 +66,7 @@ struct NoColumns;
 impl<T, const N: usize> Columns<T, N> for NoColumns {
     const DEPTH: usize = 0;
     const LOAD: [u32; N] = [0; N];
-    const RUN: Start<T> = |_| unreachable!();
+    const RUN: FirstInPlace<T> = |_| unreachable!();
 }
 
 /// A convolution of length P - 1, whose first pass can use the next level.
@@ -96,17 +98,19 @@ impl<
 
     /// The transform of length P - 1.
     fn inner(data: &mut [Complex<T>]) {
-        let first: Start<T> = const {
+        let first: FirstInPlace<T> = const {
             let plan = chosen::<T>(Self::M, W);
             match plan.first {
-                FirstPass::Lanes => with_const!(plan.radices[0], R => start::<T, V, W, R>),
-                FirstPass::Solo => with_const!(plan.radices[0], R => solo_in_place::<T, R>),
+                FirstPass::Lanes => {
+                    with_const!(const R = plan.radices[0]; first_in_place::<T, V, W, R>)
+                }
+                FirstPass::Solo => with_const!(const R = plan.radices[0]; solo_in_place::<T, R>),
                 FirstPass::Large => Next::RUN,
             }
         };
         first(data);
-        join(
-            const { &later::<T, V, W, false, N>(Self::M) },
+        run_later(
+            const { &later_passes::<T, V, W, false, N>(Self::M) },
             T::tables::<Self, N>(),
             data,
         );
@@ -150,7 +154,7 @@ impl<
 {
     const DEPTH: usize = Next::DEPTH + 1;
     const LOAD: [u32; N] = Self::SCHEDULE.load;
-    const RUN: Start<T> = Self::columns;
+    const RUN: FirstInPlace<T> = Self::columns;
 }
 
 const fn roots<T: FftScalar, const N: usize>(n: usize) -> [Complex<T>; N] {
@@ -195,20 +199,20 @@ fn engine<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, const IN
         let plan = chosen::<T>(N, W);
         match plan.first {
             FirstPass::Lanes => {
-                with_const!(plan.radices[0], R => fixed_first::<T, V, W, R, INV, N>)
+                with_const!(const R = plan.radices[0]; fixed_first::<T, V, W, R, INV, N>)
             }
-            FirstPass::Solo => with_const!(plan.radices[0], R => solo::<T, R, INV>),
+            FirstPass::Solo => with_const!(const R = plan.radices[0]; solo::<T, R, INV>),
             FirstPass::Large => large_first::<T, V, W, N, INV>,
         }
     };
     let tables = T::tables::<Whole<V, W>, N>();
-    let later = const { &later::<T, V, W, INV, N>(N) };
+    let later = const { &later_passes::<T, V, W, INV, N>(N) };
     first(
         x,
         y,
         &tables.blocks[..const { N / chosen::<T>(N, W).radices[0] }],
     );
-    join(later, tables, y);
+    run_later(later, tables, y);
 }
 
 /// Columns per butterfly for length n.

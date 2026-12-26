@@ -312,7 +312,7 @@ pub(super) fn run<
         } else if uses_direct(D) {
             |io, work| direct::<_, D, INV>(io, work, &Rader::<D, false>::POWERS, T::powers::<D>())
         } else {
-            with_const!(D, P => prime::<
+            with_const!(const P = D; prime::<
                 _,
                 D,
                 INV,
