@@ -1,11 +1,12 @@
 use super::*;
+use crate::tuning::sse2_single;
 
 const X86: bool = cfg!(target_arch = "x86_64");
 const ARM: bool = cfg!(target_arch = "aarch64");
 const AVX: bool = cfg!(target_feature = "avx");
-const FMA: bool = crate::simd::USE_FMA;
+const FMA: bool = crate::simd::X86_FMA;
 
-/// The table at the top of `planner.rs`.
+/// The table at the top of `planner/mod.rs`.
 fn pattern(n: usize, lanes: usize) -> Route {
     let p = largest_factor(n);
     if n == 1 {

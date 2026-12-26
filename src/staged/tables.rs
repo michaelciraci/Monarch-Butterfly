@@ -1,5 +1,5 @@
 //! Twiddles and input order.
-use super::lanes::{Lanes, arrange};
+use super::lanes::{StageVector, arrange};
 use super::plan::{FirstPass, Plan, chosen};
 use crate::{Complex, FftScalar};
 
@@ -26,7 +26,7 @@ pub(super) const fn root_counts(
 }
 
 /// Write one rotation per nonzero radix input, in the lane order used by `load`.
-const fn write_group<T: FftScalar, V: Lanes<T, W>, const W: usize>(
+const fn write_group<T: FftScalar, V: StageVector<T, W>, const W: usize>(
     out: &mut [Complex<T>],
     roots: &[Complex<T>],
     first: usize,
@@ -79,7 +79,7 @@ pub struct Tables<T, const N: usize> {
 
 impl<T: FftScalar, const N: usize> Tables<T, N> {
     /// Tables for length n, given its real and imaginary roots.
-    pub(super) const fn new<V: Lanes<T, W>, const W: usize>(
+    pub(super) const fn new<V: StageVector<T, W>, const W: usize>(
         n: usize,
         roots: &[Complex<T>; N],
     ) -> Self {

@@ -1,7 +1,7 @@
 //! W samples in registers and in memory.
 use crate::roots::spread;
-use crate::simd::{ComplexVector, Pack, lane_order, load_samples, store_samples};
-use crate::{Complex, FftScalar, SimdBackend};
+use crate::simd::{ComplexVector, Split, lane_order, load_samples, store_samples};
+use crate::{Complex, FftScalar, Vector};
 
 /// Whether both parts of a sample share a register, for samples of `bytes`. Faster
 /// on AVX, in f64 only while the transform fits in the L1 cache.
@@ -9,7 +9,7 @@ pub(super) const fn keeps_interleaved(n: usize, bytes: usize) -> bool {
     cfg!(all(target_arch = "x86_64", target_feature = "avx")) && (bytes == 8 || n < 1024)
 }
 
-pub(super) trait Lanes<T: FftScalar, const W: usize>:
+pub(super) trait StageVector<T: FftScalar, const W: usize>:
     ComplexVector<Scalar = T> + 'static
 {
     /// Real and imaginary parts are in separate registers, and stay apart in memory
@@ -71,7 +71,7 @@ pub(super) const fn arrange<T: FftScalar, const W: usize>(
     out
 }
 
-impl<T: FftScalar, S: SimdBackend<T> + 'static, const W: usize> Lanes<T, W> for Pack<T, S> {
+impl<T: FftScalar, S: Vector<T> + 'static, const W: usize> StageVector<T, W> for Split<T, S> {
     const SPLIT: bool = true;
     const ORDER: [usize; W] = {
         let mut order = [0; W];
@@ -86,12 +86,12 @@ impl<T: FftScalar, S: SimdBackend<T> + 'static, const W: usize> Lanes<T, W> for 
     #[inline(always)]
     fn zero() -> Self {
         let zero = S::splat(T::zero());
-        Pack::new(zero, zero)
+        Split::new(zero, zero)
     }
     #[inline(always)]
     fn load(x: &[Complex<T>; W]) -> Self {
         let [re, im] = S::split_lanes(load_samples(x));
-        Pack::new(re, im)
+        Split::new(re, im)
     }
     #[inline(always)]
     fn store(self, out: &mut [Complex<T>; W]) {
@@ -100,7 +100,7 @@ impl<T: FftScalar, S: SimdBackend<T> + 'static, const W: usize> Lanes<T, W> for 
     #[inline(always)]
     fn load_split(x: &[Complex<T>; W]) -> Self {
         let [re, im] = load_samples(x);
-        Pack::new(re, im)
+        Split::new(re, im)
     }
     #[inline(always)]
     fn store_split(self, out: &mut [Complex<T>; W]) {
@@ -110,17 +110,17 @@ impl<T: FftScalar, S: SimdBackend<T> + 'static, const W: usize> Lanes<T, W> for 
     fn transpose(rows: [&Self; W]) -> [Self; W] {
         let re = S::transpose(rows.map(|v| v.re));
         let im = S::transpose(rows.map(|v| v.im));
-        core::array::from_fn(|i| Pack::new(re[i], im[i]))
+        core::array::from_fn(|i| Split::new(re[i], im[i]))
     }
     #[inline(always)]
     unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<T>; W]) -> Self {
         // SAFETY: The caller provides one row.
-        let Pack { re: c, im: s, .. } = Self::load_split(unsafe { &*roots });
+        let Split { re: c, im: s, .. } = Self::load_split(unsafe { &*roots });
         let (re, im) = (self.re * c, self.im * c);
         if INV {
-            Pack::new(self.im.neg_mul_add(s, re), self.re.mul_add(s, im))
+            Split::new(self.im.neg_mul_add(s, re), self.re.mul_add(s, im))
         } else {
-            Pack::new(self.im.mul_add(s, re), self.re.neg_mul_add(s, im))
+            Split::new(self.im.mul_add(s, re), self.re.neg_mul_add(s, im))
         }
     }
 }

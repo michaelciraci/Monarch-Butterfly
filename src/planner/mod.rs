@@ -12,20 +12,18 @@
 //! | composite, P from 37 | `Staged` |
 //! | prime, from 37 | `Rader` or `Cyclic`, depending on the CPU and factors of N - 1 |
 //!
-//! [`measured`] and `tests.rs` list the exceptions.
+//! `tuning.rs` and `tests.rs` list the exceptions.
 use crate::butterflies::{self, has_butterfly};
 use crate::factors::{is_prime, largest_factor};
 use crate::primes::{Rader, broadcast, cyclic};
-use crate::{Complex, FftScalar, MAX_LEN, SimdBackend, staged, two_pass};
+use crate::tuning::{prefer_staged, prime_route, sse2_packed};
+use crate::{Complex, FftScalar, MAX_LEN, Vector, staged, two_pass};
 
-mod measured;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use measured::*;
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Route {
+pub(crate) enum Route {
     Identity,
     /// Several bins in each register.
     Broadcast,
@@ -107,53 +105,6 @@ fn packed<const N: usize, const INVERSE: bool, T: FftScalar>(
 ) {
     let run = const { two_pass::packed::kernel::<T, N, INVERSE>() };
     run(input, output)
-}
-
-#[inline(always)]
-pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftScalar>(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-) {
-    let run = const { kernel::<N, INVERSE, T>() };
-    let input: &[_; N] = input.try_into().expect("input length must match FFT size");
-    let output: &mut [_; N] = output
-        .try_into()
-        .expect("output length must match FFT size");
-    run(input, output)
-}
-
-/// Transforms every block of N samples. A single one skips the slower loop.
-#[inline(always)]
-pub(crate) fn transform_all<const N: usize, const INVERSE: bool, T: FftScalar>(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-) {
-    if input.len() == N && output.len() == N {
-        transform::<N, INVERSE, T>(input, output);
-    } else {
-        blocks::<N, INVERSE, T>(input, output);
-    }
-}
-
-/// Not one transform per SIMD lane, which was slower for most lengths.
-#[inline(never)]
-fn blocks<const N: usize, const INVERSE: bool, T: FftScalar>(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-) {
-    assert!(
-        input.len() == output.len(),
-        "input and output must have the same length"
-    );
-    let (input, rest) = input.as_chunks::<N>();
-    assert!(
-        rest.is_empty(),
-        "input length must be a multiple of the FFT size"
-    );
-    let run = const { kernel::<N, INVERSE, T>() };
-    for (input, output) in input.iter().zip(output.as_chunks_mut::<N>().0) {
-        run(input, output);
-    }
 }
 
 /// Whether one butterfly runs the whole length without wasting lanes.

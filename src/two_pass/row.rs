@@ -1,7 +1,7 @@
 //! Four samples, in registers of any width.
 use crate::roots::scalar_twiddle;
 use crate::simd::ComplexVector;
-use crate::{Complex, FftScalar, SimdBackend};
+use crate::{Complex, FftScalar, Vector};
 use core::array::from_fn;
 use core::ops::{Add, Sub};
 
@@ -21,6 +21,9 @@ impl<T: FftScalar> Row<T> {
         let roots: [_; 4] = from_fn(|i| scalar_twiddle::<N, INVERSE, T>(row * (start + i)));
         self.mul_roots(roots)
     }
+
+    // Array arithmetic here was slower on NEON in the eight-point FFT.
+    // Keep the register operations explicit, even for four samples.
     #[inline(always)]
     fn combine<const K: usize>(rows: [Self; K], op: impl Fn([T::Simd; K]) -> T::Simd) -> Self {
         let mut out = rows[0];

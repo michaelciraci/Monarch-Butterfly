@@ -5,7 +5,7 @@
 use crate::butterflies::unrolled;
 use crate::planner::Kernel;
 use crate::roots::{Roots, round};
-use crate::{Complex, FftScalar, SimdBackend};
+use crate::{Complex, FftScalar, Vector};
 
 const MAX_PAIRS: usize = 15;
 const MAX_LANES: usize = 8;
@@ -27,7 +27,7 @@ pub(crate) const fn supports<T: FftScalar>(n: usize) -> bool {
         && n >= 3
         && n / 2 <= MAX_PAIRS
         && T::Simd::LANES > 1
-        && (fits(n, T::Simd::LANES) || fits(n, <T::Simd as SimdBackend<T>>::Narrow::LANES))
+        && (fits(n, T::Simd::LANES) || fits(n, <T::Simd as Vector<T>>::Narrow::LANES))
 }
 
 pub(crate) fn run<T: FftScalar, const N: usize, const INVERSE: bool>(
@@ -39,14 +39,13 @@ pub(crate) fn run<T: FftScalar, const N: usize, const INVERSE: bool>(
         if fits(N, T::Simd::LANES) {
             kernel::<T, T::Simd, N, INVERSE>()
         } else {
-            kernel::<T, <T::Simd as SimdBackend<T>>::Narrow, N, INVERSE>()
+            kernel::<T, <T::Simd as Vector<T>>::Narrow, N, INVERSE>()
         }
     };
     run(input, output)
 }
 
-const fn kernel<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: bool>()
--> Kernel<T, N> {
+const fn kernel<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
     match registers(N, V::LANES) {
         1 => transform::<T, V, N, INVERSE, 1>,
         2 => transform::<T, V, N, INVERSE, 2>,
@@ -62,7 +61,7 @@ const fn kernel<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: 
 
 /// Coefficients of a pair for the bins from `bin` on, signed for the direction.
 #[inline(always)]
-fn coefficients<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: bool>(
+fn coefficients<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>(
     pair: usize,
     bin: usize,
 ) -> [V; 2] {
@@ -88,13 +87,7 @@ fn coefficients<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: 
 }
 
 #[inline(always)]
-fn transform<
-    T: FftScalar,
-    V: SimdBackend<T>,
-    const N: usize,
-    const INVERSE: bool,
-    const R: usize,
->(
+fn transform<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool, const R: usize>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {

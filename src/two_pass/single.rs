@@ -5,7 +5,7 @@ use crate::planner::Kernel;
 use crate::roots::{directed, spread};
 use crate::simd::Interleaved;
 use crate::with_const::with_const;
-use crate::{Complex, FftRoots, FftScalar, SimdBackend};
+use crate::{Complex, FftRoots, FftScalar, Vector};
 
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
     let height = radix(N).expect("a length with two butterflies");

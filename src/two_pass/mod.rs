@@ -1,5 +1,5 @@
 //! Two butterflies with a transpose in between, for most lengths up to `MAX_LEN`.
-use crate::{Complex, FftScalar, SimdBackend};
+use crate::{Complex, FftScalar, Vector};
 use row::Row;
 
 mod interleaved;
@@ -19,7 +19,7 @@ pub(crate) fn apply<T: FftScalar, const N: usize, const INVERSE: bool>(
         return;
     }
     let run = const {
-        if crate::planner::sse2_single(N, T::Simd::LANES) {
+        if crate::tuning::sse2_single(N, T::Simd::LANES) {
             single::kernel::<T, N, INVERSE>()
         } else {
             interleaved::kernel::<T, N, INVERSE>()

@@ -1,4 +1,11 @@
-//! Vector types, chosen at compile time.
+//! A Vector holds scalar lanes. ComplexVector is the arithmetic used by
+//! the butterflies. A complex value can occupy one or two registers.
+//!
+//! Interleaved    [re0 im0 re1 im1]
+//! Split          [re0 re1 re2 re3] [im0 im1 im2 im3]
+//!
+//! split_lanes and join_lanes convert between layouts. On AVX the split
+//! representation keeps the native shuffle order within each 128-bit half.
 use crate::FftScalar;
 use crate::factors::Below;
 use crate::scalar::Arithmetic;
@@ -7,14 +14,14 @@ use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
 
 /// A vector of scalars. Public only because `Arithmetic` names it.
-pub trait SimdBackend<T: Arithmetic>:
+pub trait Vector<T: Arithmetic>:
     Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self>
 {
     const LANES: usize;
     /// Lanes in 128 bits, the unit of AVX shuffles.
     const HALF: usize = 16 / size_of::<T>();
     /// A 128-bit vector, for partial groups.
-    type Narrow: SimdBackend<T>;
+    type Narrow: Vector<T>;
 
     /// # Safety
     /// `ptr` must point to at least `LANES` initialized, readable values
@@ -105,7 +112,7 @@ pub trait SimdBackend<T: Arithmetic>:
     }
 }
 
-/// `SimdBackend::order` for const evaluation. It is its own inverse.
+/// `Vector::order` for const evaluation. It is its own inverse.
 pub(crate) const fn lane_order(i: usize, lanes: usize, half: usize) -> usize {
     let run = half / 2;
     i / half * run + i % half / run * (lanes / 2) + i % run
@@ -148,7 +155,7 @@ pub(crate) use fused_mul_add;
 
 /// The two registers that W samples fill.
 #[inline(always)]
-pub(crate) fn load_samples<T: FftScalar, B: SimdBackend<T>, const W: usize>(
+pub(crate) fn load_samples<T: FftScalar, B: Vector<T>, const W: usize>(
     x: &[Complex<T>; W],
 ) -> [B; 2] {
     const { assert!(B::LANES == W) }
@@ -158,7 +165,7 @@ pub(crate) fn load_samples<T: FftScalar, B: SimdBackend<T>, const W: usize>(
 }
 
 #[inline(always)]
-pub(crate) fn store_samples<T: FftScalar, B: SimdBackend<T>, const W: usize>(
+pub(crate) fn store_samples<T: FftScalar, B: Vector<T>, const W: usize>(
     [a, b]: [B; 2],
     x: &mut [Complex<T>; W],
 ) {
@@ -255,7 +262,7 @@ impl<T: FftScalar> Mul for ScalarBackend<T> {
     }
 }
 
-impl<T: FftScalar> SimdBackend<T> for ScalarBackend<T> {
+impl<T: FftScalar> Vector<T> for ScalarBackend<T> {
     const LANES: usize = 1;
     type Narrow = Self;
 
@@ -300,60 +307,22 @@ impl<T: FftScalar> SimdBackend<T> for ScalarBackend<T> {
 }
 
 mod complex;
-pub(crate) use complex::{ComplexVector, Pack};
+pub(crate) use complex::{ComplexVector, Split};
 
-mod interleaved;
+pub(crate) mod interleaved;
 pub(crate) use interleaved::Interleaved;
 
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-mod vector;
+mod native;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-pub(crate) use vector::{F32, F64};
+pub(crate) use native::{F32, F64};
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub(crate) type F32 = ScalarBackend<f32>;
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub(crate) type F64 = ScalarBackend<f64>;
 
-// Always false outside x86.
-pub(crate) const USE_FMA: bool = cfg!(all(target_feature = "avx", target_feature = "fma"));
+/// x86 vector FMA. AArch64 uses fused instructions independently.
+pub(crate) const X86_FMA: bool = cfg!(all(target_feature = "avx", target_feature = "fma"));
 
-#[cfg(all(test, target_arch = "x86_64"))]
-mod tests {
-    use super::{F32, F64, FftScalar, SimdBackend, USE_FMA};
-    use core::array::from_fn;
-
-    const WIDTH: usize = if cfg!(target_feature = "avx") { 4 } else { 2 };
-
-    fn lanes<T: FftScalar, V: SimdBackend<T>, const N: usize>(value: V) -> [T; N] {
-        assert_eq!(V::LANES, N);
-        let mut out = [T::zero(); N];
-        // SAFETY: The array holds every lane.
-        unsafe { V::store(out.as_mut_ptr(), value) };
-        out
-    }
-
-    #[test]
-    fn multiply_add_respects_target() {
-        // The product rounds to 1 unless it is fused.
-        let e = f32::EPSILON;
-        let x = F32::splat(1.0 + e).mul_add(F32::splat(1.0 - e), F32::splat(-1.0));
-        assert_eq!(lanes(x), [if USE_FMA { -e * e } else { 0.0 }; 2 * WIDTH]);
-        let e = f64::EPSILON;
-        let x = F64::splat(1.0 + e).mul_add(F64::splat(1.0 - e), F64::splat(-1.0));
-        assert_eq!(lanes(x), [if USE_FMA { -e * e } else { 0.0 }; WIDTH]);
-    }
-
-    #[test]
-    fn reverses_all_lanes() {
-        let mut input: [f32; 2 * WIDTH] = from_fn(|i| i as f32);
-        // SAFETY: The array fills one register.
-        let output = lanes(unsafe { F32::load(input.as_ptr()) }.reverse_lanes());
-        input.reverse();
-        assert_eq!(input, output);
-        let mut input: [f64; WIDTH] = from_fn(|i| i as f64);
-        // SAFETY: As above.
-        let output = lanes(unsafe { F64::load(input.as_ptr()) }.reverse_lanes());
-        input.reverse();
-        assert_eq!(input, output);
-    }
-}
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests;

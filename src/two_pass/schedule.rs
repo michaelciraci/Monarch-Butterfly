@@ -2,8 +2,34 @@
 use crate::butterflies::{RADICES, has_butterfly};
 use crate::factors::radix_sum;
 
+/// Rows of the matrix, for registers of `samples`.
+pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
+    if samples == 1 {
+        return radix(n);
+    }
+    if let Some(h) = crate::tuning::avx_rows(n, samples) {
+        return Some(h);
+    }
+    // Four columns leave the second pass almost free.
+    if n >= 16 && n <= 80 && n.is_multiple_of(4) && has_butterfly(n / 4) {
+        return Some(n / 4);
+    }
+    // Otherwise the closest pair, with the longer butterfly first.
+    let mut i = 0;
+    while i < RADICES.len() {
+        let h = RADICES[i];
+        let c = n / h;
+        if n.is_multiple_of(h) && h >= c && c >= 2 && has_butterfly(c) && allow_pair(h, c) {
+            // The 25-point butterfly is slow in the first pass.
+            return Some(if h == 25 { c } else { h });
+        }
+        i += 1;
+    }
+    None
+}
+
 // Radix 25 only fills gaps.
-pub(super) const fn allow_pair(h: usize, w: usize) -> bool {
+const fn allow_pair(h: usize, w: usize) -> bool {
     if h == 25 || w == 25 {
         let n = h * w;
         let mut i = 0;
@@ -68,5 +94,18 @@ fn radix25_only_fills_gaps() {
     }
     for n in [125, 175] {
         assert!(radix(n).is_some());
+    }
+}
+
+#[test]
+fn every_two_pass_length_has_a_shape() {
+    for n in 1..=crate::MAX_LEN {
+        for samples in [1, 2, 4] {
+            let Some(h) = height(n, samples) else {
+                assert!(radix(n).is_none(), "{n}");
+                continue;
+            };
+            assert!(n.is_multiple_of(h) && has_butterfly(h) && has_butterfly(n / h));
+        }
     }
 }

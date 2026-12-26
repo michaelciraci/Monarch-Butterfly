@@ -1,53 +1,18 @@
 //! The two passes, with one full register of samples per value.
-use super::schedule::{allow_pair, radix};
-use crate::butterflies::{RADICES, has_butterfly, inlined_butterfly, unrolled};
+use super::schedule::height;
+use crate::butterflies::{inlined_butterfly, unrolled};
 use crate::planner::Kernel;
 use crate::roots::scalar_twiddle;
-use crate::simd::Interleaved;
+use crate::simd::interleaved::{Interleaved, load, store};
 use crate::with_const::with_const;
-use crate::{Complex, FftScalar, SimdBackend};
+use crate::{Complex, FftScalar, Vector};
 use core::array::from_fn;
-
-/// Rows of the matrix, for registers of `samples`.
-pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
-    if samples == 1 {
-        return radix(n);
-    }
-    if let Some(h) = crate::planner::avx_rows(n, samples) {
-        return Some(h);
-    }
-    // Four columns leave the second pass almost free.
-    if n >= 16 && n <= 80 && n.is_multiple_of(4) && has_butterfly(n / 4) {
-        return Some(n / 4);
-    }
-    // Otherwise the closest pair, with the longer butterfly first.
-    let mut i = 0;
-    while i < RADICES.len() {
-        let h = RADICES[i];
-        let c = n / h;
-        if n.is_multiple_of(h) && h >= c && c >= 2 && has_butterfly(c) && allow_pair(h, c) {
-            // The 25-point butterfly is slow in the first pass.
-            return Some(if h == 25 { c } else { h });
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Whether to use `ComplexVector::FUSED`, from timings.
-const fn fused<T: FftScalar>(n: usize) -> bool {
-    if cfg!(target_arch = "aarch64") {
-        n * size_of::<Complex<T>>() <= 1024
-    } else {
-        T::Simd::LANES == 8
-    }
-}
 
 /// The kernel for length N. Its const arguments are found one at a time: `with_height`
 /// adds the rows H and `with_width` the columns C. Both have an arm for each register
 /// width, because `div_ceil` needs a literal there.
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
-    if fused::<T>(N) {
+    if crate::tuning::fuse_two_pass::<T>(N) {
         with_height::<T, N, INVERSE, true>()
     } else {
         with_height::<T, N, INVERSE, false>()
@@ -88,25 +53,6 @@ const fn with_width<
             apply::<T, N, INVERSE, H, C, L, { C.div_ceil(4) }, TILES, FUSED>
         }),
     }
-}
-
-#[inline(always)]
-fn load<T: FftScalar, const L: usize>(x: &[Complex<T>]) -> T::Simd {
-    const { assert!(T::Simd::LANES == 2 * L) }
-    let x: &[_; L] = x.first_chunk().unwrap();
-    // SAFETY: The array of repr(C) pairs fills one register.
-    unsafe { T::Simd::load(x.as_ptr().cast()) }
-}
-
-#[inline(always)]
-fn store<T: FftScalar, const L: usize, const FUSED: bool>(
-    value: Interleaved<T, FUSED>,
-    out: &mut [Complex<T>],
-) {
-    const { assert!(T::Simd::LANES == 2 * L) }
-    let out: &mut [_; L] = out.first_chunk_mut().unwrap();
-    // SAFETY: As above.
-    unsafe { T::Simd::store(out.as_mut_ptr().cast(), value.0) }
 }
 
 /// The last row, if it is shorter than a register. No row follows it, so this reads
@@ -157,17 +103,6 @@ const fn first_row(tile: usize, height: usize, samples: usize) -> usize {
     }
 }
 
-/// Whether the output holds the matrix between the passes. Tiles must not overlap
-/// then. The rest follows timings.
-const fn in_output(height: usize, columns: usize, samples: usize) -> bool {
-    crate::simd::USE_FMA
-        && samples == 2
-        && height * columns > 128
-        && height.is_multiple_of(samples)
-        && columns <= 12
-        && columns != 11
-}
-
 /// Transforms the columns of an H x C matrix, transposes it, then transforms the rows.
 ///
 /// A register holds L samples. So the first pass runs L columns at a time, in GROUPS,
@@ -194,7 +129,7 @@ fn apply<
     // Only the first group can be partial. Its spare lanes are dropped after the
     // transpose.
     let head = (C - 1) % L + 1;
-    let in_output = const { in_output(H, C, L) };
+    let in_output = const { crate::tuning::reuse_output(H, C, L) };
     let tiles: [[[Interleaved<T, FUSED>; L]; TILES]; GROUPS] = unrolled(
         #[inline(always)]
         |group| {
@@ -273,17 +208,4 @@ fn apply<
             );
         },
     );
-}
-
-#[test]
-fn every_two_pass_length_has_a_shape() {
-    for n in 1..=crate::MAX_LEN {
-        for samples in [1, 2, 4] {
-            let Some(h) = height(n, samples) else {
-                assert!(radix(n).is_none(), "{n}");
-                continue;
-            };
-            assert!(n.is_multiple_of(h) && has_butterfly(h) && has_butterfly(n / h));
-        }
-    }
 }

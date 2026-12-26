@@ -1,5 +1,5 @@
 //! One short transform in every SIMD lane.
-use super::lanes::Lanes;
+use super::lanes::StageVector;
 use crate::butterflies::{has_butterfly, inlined_butterfly as butterfly};
 use crate::factors::{Below, is_prime};
 use crate::primes::Rader;
@@ -242,7 +242,7 @@ fn direct<V: ComplexVector, const D: usize, const INV: bool>(
     roots: &[[V::Scalar; 2]],
 ) {
     // Bins per pass over the samples. Each needs four registers.
-    const BINS: usize = if cfg!(target_arch = "aarch64") { 4 } else { 3 };
+    use crate::tuning::PRIME_GROUPS as BINS;
     let half = D / 2;
     assert!(powers.len() == D && roots.len() == D);
     let first = io.read(0);
@@ -292,7 +292,7 @@ const fn rader_split(p: usize) -> (usize, usize) {
 #[inline(always)]
 pub(super) fn run<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     const W: usize,
     const D: usize,
     const INV: bool,

@@ -1,5 +1,5 @@
 //! The values that butterflies work on.
-use super::SimdBackend;
+use super::Vector;
 use crate::FftScalar;
 use core::marker::PhantomData;
 use core::ops::{Add, Mul, Sub};
@@ -47,13 +47,14 @@ pub(crate) trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
 }
 
 /// Real and imaginary parts in separate registers.
-pub(crate) struct Pack<T: FftScalar, B: SimdBackend<T>> {
+#[derive(Clone, Copy)]
+pub(crate) struct Split<T: FftScalar, B: Vector<T>> {
     pub(crate) re: B,
     pub(crate) im: B,
     scalar: PhantomData<T>,
 }
 
-impl<T: FftScalar, B: SimdBackend<T>> Pack<T, B> {
+impl<T: FftScalar, B: Vector<T>> Split<T, B> {
     #[inline(always)]
     pub(crate) fn new(re: B, im: B) -> Self {
         Self {
@@ -64,29 +65,21 @@ impl<T: FftScalar, B: SimdBackend<T>> Pack<T, B> {
     }
 }
 
-// Derived versions would also ask for `T: Copy`.
-impl<T: FftScalar, B: SimdBackend<T>> Copy for Pack<T, B> {}
-impl<T: FftScalar, B: SimdBackend<T>> Clone for Pack<T, B> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T: FftScalar, B: SimdBackend<T>> Add for Pack<T, B> {
+impl<T: FftScalar, B: Vector<T>> Add for Split<T, B> {
     type Output = Self;
     #[inline(always)]
     fn add(self, rhs: Self) -> Self {
         Self::new(self.re + rhs.re, self.im + rhs.im)
     }
 }
-impl<T: FftScalar, B: SimdBackend<T>> Sub for Pack<T, B> {
+impl<T: FftScalar, B: Vector<T>> Sub for Split<T, B> {
     type Output = Self;
     #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         Self::new(self.re - rhs.re, self.im - rhs.im)
     }
 }
-impl<T: FftScalar, B: SimdBackend<T>> Mul for Pack<T, B> {
+impl<T: FftScalar, B: Vector<T>> Mul for Split<T, B> {
     type Output = Self;
     #[inline(always)]
     fn mul(self, rhs: Self) -> Self {
@@ -97,7 +90,7 @@ impl<T: FftScalar, B: SimdBackend<T>> Mul for Pack<T, B> {
     }
 }
 
-impl<T: FftScalar, B: SimdBackend<T>> ComplexVector for Pack<T, B> {
+impl<T: FftScalar, B: Vector<T>> ComplexVector for Split<T, B> {
     type Scalar = T;
     // No gain on x86, which has half as many registers.
     const FUSED: bool = cfg!(target_arch = "aarch64");

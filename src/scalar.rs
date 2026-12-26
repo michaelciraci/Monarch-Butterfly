@@ -1,4 +1,4 @@
-use crate::simd::{self, SimdBackend};
+use crate::simd::{self, Vector};
 use crate::statics::Statics;
 use num_traits::{Float, FloatConst};
 
@@ -12,7 +12,7 @@ impl FftScalar for f64 {}
 pub trait Arithmetic: Statics + Float {
     const HALF: Self;
     const SQRT3_OVER_2: Self;
-    type Simd: SimdBackend<Self>;
+    type Simd: Vector<Self>;
 
     /// These let the compiler reorder operations, for f64 only.
     fn algebraic_add(self, rhs: Self) -> Self {

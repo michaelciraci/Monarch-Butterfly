@@ -1,5 +1,5 @@
 //! The first pass, which transposes, and the later ones, which run in place.
-use super::lanes::{Lanes, arrange};
+use super::lanes::{StageVector, arrange};
 use super::plan::{FirstPass, MAX_PASSES, chosen};
 use super::radix::{Port, Work, run, written};
 use super::tables::{Tables, root_counts};
@@ -16,7 +16,7 @@ struct Input<'a, T: FftScalar, V, const W: usize, const R: usize> {
     stride: usize,
     bins: Work<V, R>,
 }
-impl<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize> Port<V>
+impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> Port<V>
     for Input<'_, T, V, W, R>
 {
     #[inline(always)]
@@ -37,7 +37,7 @@ pub(super) type First<T> = fn(&[Complex<T>], &mut [Complex<T>], &[u32]);
 
 // Transpose the bins of W transforms into rows of R samples.
 #[inline(always)]
-fn write_rows<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
+fn write_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize>(
     bins: &[V; R],
     output: &mut [Complex<T>],
     start: impl Fn(usize) -> usize,
@@ -65,7 +65,7 @@ fn write_rows<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
 
 /// Transform W columns at a time and transpose them into their output blocks.
 #[inline(always)]
-fn first<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize, const INV: bool>(
+fn first<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const INV: bool>(
     input: &[Complex<T>],
     output: &mut [Complex<T>],
     blocks: &[u32],
@@ -105,7 +105,7 @@ pub(super) fn solo<T: FftScalar, const R: usize, const INV: bool>(
         for (x, &y) in samples.iter_mut().zip(input[c..].iter().step_by(columns)) {
             *x = y;
         }
-        crate::planner::transform::<R, INV, T>(&samples, &mut output[block as usize..][..R]);
+        crate::transform::<R, INV, T>(&samples, &mut output[block as usize..][..R]);
     }
 }
 
@@ -117,13 +117,13 @@ pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>
     let mut samples = [Complex::new(T::zero(), T::zero()); R];
     for block in data.as_chunks_mut::<R>().0 {
         samples.copy_from_slice(block);
-        crate::planner::transform::<R, false, T>(&samples, block);
+        crate::transform::<R, false, T>(&samples, block);
     }
 }
 
 /// `first` for samples that are already in block order, always forward.
 #[inline(never)]
-pub(super) fn first_in_place<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
+pub(super) fn first_in_place<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize>(
     data: &mut [Complex<T>],
 ) {
     let blocks = data.len() / R;
@@ -147,7 +147,7 @@ pub(super) fn first_in_place<T: FftScalar, V: Lanes<T, W>, const W: usize, const
 
 // Reads rows of R samples, with row i in lane i.
 #[inline(always)]
-fn read_rows<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
+fn read_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize>(
     data: &[Complex<T>],
 ) -> [V; R] {
     let mut out = [V::zero(); R];
@@ -195,7 +195,7 @@ struct Group<
 }
 impl<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     const W: usize,
     const R: usize,
     const INV: bool,
@@ -242,7 +242,7 @@ impl<
 
 /// `pass` for one block with fewer than W columns.
 #[inline(never)]
-fn pad<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize, const INV: bool>(
+fn pad<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const INV: bool>(
     block: &mut [Complex<T>],
     len: usize,
     edges: &[Complex<T>],
@@ -274,7 +274,7 @@ type Pass<T> = fn(&mut [Complex<T>], usize, &[Complex<T>], &[Complex<T>]);
 #[inline(always)]
 fn pass<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     const W: usize,
     const R: usize,
     const INV: bool,
@@ -336,7 +336,7 @@ fn pass<
 #[inline(never)]
 fn shared_pass<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     const W: usize,
     const R: usize,
     const INV: bool,
@@ -355,7 +355,7 @@ fn shared_pass<
 #[inline(never)]
 fn fixed_pass<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     const W: usize,
     const R: usize,
     const INV: bool,
@@ -378,7 +378,7 @@ fn fixed_pass<
 #[inline(never)]
 pub(super) fn fixed_first<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     const W: usize,
     const R: usize,
     const INV: bool,
@@ -412,7 +412,7 @@ struct Step<T: FftScalar> {
 /// The function for pass s, compiled for its length if `fixed`.
 const fn select_pass<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     const W: usize,
     const R: usize,
     const INV: bool,
@@ -435,7 +435,7 @@ const fn select_pass<
 /// n is N and fits in the cache.
 pub(super) const fn later_passes<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     const W: usize,
     const INV: bool,
     const N: usize,

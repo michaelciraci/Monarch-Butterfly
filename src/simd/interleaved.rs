@@ -1,17 +1,30 @@
 //! Samples as they are in memory, with both parts next to each other.
-use super::{ComplexVector, SimdBackend};
+use super::{ComplexVector, Vector};
 use crate::FftScalar;
 use core::ops::{Add, Sub};
 use num_complex::Complex;
 
 /// One register of samples. FUSED asks for `ComplexVector::FUSED`.
+#[derive(Clone, Copy)]
 pub(crate) struct Interleaved<T: FftScalar, const FUSED: bool>(pub(crate) T::Simd);
 
-impl<T: FftScalar, const FUSED: bool> Copy for Interleaved<T, FUSED> {}
-impl<T: FftScalar, const FUSED: bool> Clone for Interleaved<T, FUSED> {
-    fn clone(&self) -> Self {
-        *self
-    }
+#[inline(always)]
+pub(crate) fn load<T: FftScalar, const L: usize>(x: &[Complex<T>]) -> T::Simd {
+    const { assert!(T::Simd::LANES == 2 * L) }
+    let x: &[_; L] = x.first_chunk().unwrap();
+    // SAFETY: The array of repr(C) pairs fills one register.
+    unsafe { T::Simd::load(x.as_ptr().cast()) }
+}
+
+#[inline(always)]
+pub(crate) fn store<T: FftScalar, const L: usize, const FUSED: bool>(
+    value: Interleaved<T, FUSED>,
+    out: &mut [Complex<T>],
+) {
+    const { assert!(T::Simd::LANES == 2 * L) }
+    let out: &mut [_; L] = out.first_chunk_mut().unwrap();
+    // SAFETY: A register fills exactly L repr(C) pairs.
+    unsafe { T::Simd::store(out.as_mut_ptr().cast(), value.0) }
 }
 
 impl<T: FftScalar, const FUSED: bool> Interleaved<T, FUSED> {
@@ -45,7 +58,7 @@ impl<T: FftScalar, const FUSED: bool> Sub for Interleaved<T, FUSED> {
 
 impl<T: FftScalar, const FUSED: bool> ComplexVector for Interleaved<T, FUSED> {
     type Scalar = T;
-    const FUSED: bool = FUSED && (super::USE_FMA || cfg!(target_arch = "aarch64"));
+    const FUSED: bool = FUSED && (super::X86_FMA || cfg!(target_arch = "aarch64"));
     const SIGNED: bool = true;
     #[inline(always)]
     fn turn<const INVERSE: bool>(self) -> Self {

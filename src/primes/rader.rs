@@ -1,10 +1,11 @@
 //! Rader's algorithm: a prime transform as a cyclic convolution of length N - 1.
 use crate::factors::{Below, generator, is_prime};
-use crate::planner::{Kernel, PADDED_RADER};
+use crate::planner::Kernel;
 use crate::roots::Roots;
 use crate::simd::{gather, mul_add};
+use crate::tuning::PADDED_RADER;
 use crate::with_const::with_const;
-use crate::{Complex, FftScalar, SimdBackend};
+use crate::{Complex, FftScalar, Vector};
 use core::mem::MaybeUninit;
 
 pub(crate) struct Rader<const N: usize, const INVERSE: bool>;
@@ -100,7 +101,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         let dc = input[0] + spectrum[0];
         let kernel = T::rader_kernel::<N, M, INVERSE>();
         let at = multiply::<T, T::Simd>(spectrum, kernel.each_ref().map(|row| &row[..]), 0);
-        multiply::<T, <T::Simd as SimdBackend<T>>::Narrow>(
+        multiply::<T, <T::Simd as Vector<T>>::Narrow>(
             spectrum,
             kernel.each_ref().map(|row| &row[..]),
             at,
@@ -119,7 +120,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
 /// Multiplies whole registers of samples from `at` on, and returns where the rest
 /// starts.
 #[inline(always)]
-fn multiply<T: FftScalar, V: SimdBackend<T>>(
+fn multiply<T: FftScalar, V: Vector<T>>(
     x: &mut [Complex<T>],
     [re, im]: [&[Complex<T>]; 2],
     mut at: usize,

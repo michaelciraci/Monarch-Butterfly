@@ -1,9 +1,9 @@
 //! Short transforms shared by every engine, written once for any
 //! [`ComplexVector`].
-use crate::planner::FUSED_RADIX3;
 use crate::roots::scalar_twiddle;
 use crate::scalar::Arithmetic;
-use crate::simd::{ComplexVector, Interleaved, Pack, ScalarBackend, SimdBackend};
+use crate::simd::{ComplexVector, Interleaved, ScalarBackend, Split, Vector};
+use crate::tuning::FUSED_RADIX3;
 use crate::{Complex, FftScalar};
 use core::array::from_fn;
 use num_traits::FloatConst;
@@ -442,7 +442,7 @@ pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     if T::Simd::LANES == 1 || N == 2 || N == 4 && T::Simd::LANES == 8 {
         let bins = butterfly::<_, N, INVERSE, N, _>(
             #[inline(always)]
-            |i| Pack::new(ScalarBackend(input[i].re), ScalarBackend(input[i].im)),
+            |i| Split::new(ScalarBackend(input[i].re), ScalarBackend(input[i].im)),
         );
         for (out, bin) in output.iter_mut().zip(bins) {
             *out = Complex::new(bin.re.0, bin.im.0);
@@ -542,7 +542,7 @@ pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -
 fn every_listed_length_has_a_butterfly() {
     fn check<const N: usize>() {
         let input: [f64; N] = from_fn(|i| (i * i % 7) as f64);
-        let at = |i: usize| Pack::new(ScalarBackend(input[i]), ScalarBackend(0.0));
+        let at = |i: usize| Split::new(ScalarBackend(input[i]), ScalarBackend(0.0));
         let bins = butterfly::<_, N, false, N, _>(at);
         for (k, bin) in bins.iter().enumerate() {
             let expected: Complex<f64> = (0..N)

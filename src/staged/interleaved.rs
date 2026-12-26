@@ -1,9 +1,9 @@
 //! One pass column per sample of a register.
-use super::lanes::Lanes;
-use crate::simd::Interleaved;
-use crate::{Complex, FftScalar, SimdBackend};
+use super::lanes::StageVector;
+use crate::simd::interleaved::{self, Interleaved};
+use crate::{Complex, FftScalar, Vector};
 
-impl<T: FftScalar, const W: usize> Lanes<T, W> for Interleaved<T, true> {
+impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T, true> {
     const SPLIT: bool = false;
     const ORDER: [usize; W] = {
         let mut order = [0; W];
@@ -20,15 +20,11 @@ impl<T: FftScalar, const W: usize> Lanes<T, W> for Interleaved<T, true> {
     }
     #[inline(always)]
     fn load(x: &[Complex<T>; W]) -> Self {
-        const { assert!(T::Simd::LANES == 2 * W) }
-        // SAFETY: The array of repr(C) pairs fills one vector.
-        Self(unsafe { T::Simd::load(x.as_ptr().cast()) })
+        Self(interleaved::load::<T, W>(x))
     }
     #[inline(always)]
     fn store(self, out: &mut [Complex<T>; W]) {
-        const { assert!(T::Simd::LANES == 2 * W) }
-        // SAFETY: One vector fills the array of repr(C) pairs.
-        unsafe { T::Simd::store(out.as_mut_ptr().cast(), self.0) }
+        interleaved::store::<T, W, true>(self, out);
     }
     #[inline(always)]
     fn transpose(rows: [&Self; W]) -> [Self; W] {

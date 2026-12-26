@@ -2,7 +2,7 @@
 //!
 //! Arithmetic, transposes and `splat` are intrinsics, because LLVM generates much
 //! slower code for them from plain arrays. Single shuffles go through `pick`.
-use super::SimdBackend;
+use super::Vector;
 use crate::{Complex, FftScalar};
 use core::array::from_fn;
 use core::ops::{Add, Mul, Sub};
@@ -54,7 +54,7 @@ macro_rules! vector {
             }
         }
 
-        impl SimdBackend<$scalar> for $name {
+        impl Vector<$scalar> for $name {
             const LANES: usize = $lanes;
             type Narrow = $narrow;
 
@@ -86,7 +86,7 @@ macro_rules! vector {
             #[inline(always)]
             fn mul_add(self, b: Self, c: Self) -> Self {
                 // SAFETY: The type only exists on targets with its registers,
-                // and USE_FMA requires FMA.
+                // and X86_FMA requires FMA.
                 Self(unsafe { $mul_add(self.0, b.0, c.0) })
             }
             #[inline(always)]
@@ -139,12 +139,12 @@ macro_rules! vector {
 
 // AVX first pairs the 128-bit halves, which leaves one smaller square in each.
 #[inline(always)]
-fn square2<T: FftScalar, V: SimdBackend<T>>([a, b]: [V; 2]) -> [V; 2] {
+fn square2<T: FftScalar, V: Vector<T>>([a, b]: [V; 2]) -> [V; 2] {
     let (a, b) = a.interleave(b);
     [a, b]
 }
 #[inline(always)]
-fn square4<T: FftScalar, V: SimdBackend<T>>([a, b, c, d]: [V; 4]) -> [V; 4] {
+fn square4<T: FftScalar, V: Vector<T>>([a, b, c, d]: [V; 4]) -> [V; 4] {
     let (ac_low, ac_high) = a.interleave(c);
     let (bd_low, bd_high) = b.interleave(d);
     let (a, b) = ac_low.interleave(bd_low);
@@ -153,7 +153,7 @@ fn square4<T: FftScalar, V: SimdBackend<T>>([a, b, c, d]: [V; 4]) -> [V; 4] {
 }
 
 #[inline(always)]
-fn samples2<V: SimdBackend<f32>>([a, b]: [V; 2]) -> [V; 2] {
+fn samples2<V: Vector<f32>>([a, b]: [V; 2]) -> [V; 2] {
     [
         a.pick(
             b,
@@ -169,7 +169,7 @@ fn samples2<V: SimdBackend<f32>>([a, b]: [V; 2]) -> [V; 2] {
 }
 
 #[cfg(target_arch = "aarch64")]
-mod native {
+mod neon {
     use super::*;
     use core::arch::aarch64::*;
 
@@ -197,7 +197,7 @@ mod native {
 macro_rules! x86_mul_add {
     ($add:ident, $mul:ident, $fused:ident) => {
         |a, b, c| {
-            if crate::simd::USE_FMA {
+            if crate::simd::X86_FMA {
                 $fused(a, b, c)
             } else {
                 $add(c, $mul(a, b))
@@ -305,6 +305,6 @@ mod avx {
 #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
 pub(crate) use avx::{F32, F64};
 #[cfg(target_arch = "aarch64")]
-pub(crate) use native::{F32, F64};
+pub(crate) use neon::{F32, F64};
 #[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
 pub(crate) use sse2::{F32, F64};

@@ -5,11 +5,11 @@
 //! first few passes for their length. Longer ones share kernels by radix.
 use crate::factors::largest_factor;
 use crate::roots::{fill_roots, round_all};
-use crate::simd::{Interleaved, Pack};
+use crate::simd::{Interleaved, Split};
 use crate::with_const::with_const;
-use crate::{Complex, FftScalar, SimdBackend};
+use crate::{Complex, FftScalar, Vector};
 use core::marker::PhantomData;
-use lanes::{Lanes, keeps_interleaved};
+use lanes::{StageVector, keeps_interleaved};
 use large::{Schedule, schedule};
 use passes::{
     First, FirstInPlace, first_in_place, fixed_first, later_passes, run_later, solo, solo_in_place,
@@ -84,7 +84,7 @@ type Outer<T, V, const W: usize, const N: usize, const INV: bool> =
 
 impl<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     Next: Columns<T, N>,
     const W: usize,
     const N: usize,
@@ -128,7 +128,7 @@ impl<
 
 impl<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     Next: Columns<T, N>,
     const W: usize,
     const N: usize,
@@ -145,7 +145,7 @@ impl<
 
 impl<
     T: FftScalar,
-    V: Lanes<T, W>,
+    V: StageVector<T, W>,
     Next: Columns<T, N>,
     const W: usize,
     const N: usize,
@@ -164,7 +164,13 @@ const fn roots<T: FftScalar, const N: usize>(n: usize) -> [Complex<T>; N] {
 }
 
 #[inline(never)]
-fn large_first<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, const INV: bool>(
+fn large_first<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const N: usize,
+    const INV: bool,
+>(
     input: &[Complex<T>],
     output: &mut [Complex<T>],
     blocks: &[u32],
@@ -182,7 +188,7 @@ fn large_first<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, con
 }
 
 struct Whole<V, const W: usize>(PhantomData<V>);
-impl<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize> StagedTables<T, N>
+impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> StagedTables<T, N>
     for Whole<V, W>
 {
     const TABLES: Tables<T, N> = Tables::new::<V, W>(N, &roots(N));
@@ -190,7 +196,7 @@ impl<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize> StagedTables<
 }
 
 /// The transform with W samples per value V.
-fn engine<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, const INV: bool>(
+fn engine<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize, const INV: bool>(
     x: &[Complex<T>],
     y: &mut [Complex<T>],
 ) {
@@ -230,9 +236,9 @@ pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
         match (keeps_interleaved(N, size_of::<Complex<T>>()), lanes::<T>(N)) {
             (true, 2) => engine::<T, Interleaved<T, true>, 2, N, INV>,
             (true, 4) => engine::<T, Interleaved<T, true>, 4, N, INV>,
-            (false, 1) => engine::<T, Pack<T, T::Simd>, 1, N, INV>,
-            (false, 2) => engine::<T, Pack<T, T::Simd>, 2, N, INV>,
-            (false, 4) => engine::<T, Pack<T, T::Simd>, 4, N, INV>,
+            (false, 1) => engine::<T, Split<T, T::Simd>, 1, N, INV>,
+            (false, 2) => engine::<T, Split<T, T::Simd>, 2, N, INV>,
+            (false, 4) => engine::<T, Split<T, T::Simd>, 4, N, INV>,
             _ => panic!("unexpected vector width"),
         }
     };
@@ -257,7 +263,7 @@ mod tests {
             transform::<f64, N, INV>(&x, &mut y);
             transform::<f32, N, INV>(&single, &mut y32);
             let mut one_lane = y;
-            engine::<f64, Pack<f64, ScalarBackend<f64>>, 1, N, INV>(&x, &mut one_lane);
+            engine::<f64, Split<f64, ScalarBackend<f64>>, 1, N, INV>(&x, &mut one_lane);
             for k in 0..N {
                 let mut sum = Complex::new(0.0, 0.0);
                 for (i, &z) in x.iter().enumerate() {

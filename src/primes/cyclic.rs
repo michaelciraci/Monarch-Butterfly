@@ -4,7 +4,8 @@
 //! meets bin k at root g^(i + k), which one table of N - 1 roots holds.
 use super::Rader;
 use crate::simd::{gather, scatter};
-use crate::{Complex, FftRoots, FftScalar, MAX_LEN, MAX_SIMD_LANES, SimdBackend};
+use crate::tuning::PRIME_GROUPS as BLOCK;
+use crate::{Complex, FftRoots, FftScalar, MAX_LEN, MAX_SIMD_LANES, Vector};
 use core::mem::MaybeUninit;
 
 /// Cosines and sines at g^i, repeated to fill the last vector. Page aligned,
@@ -23,9 +24,6 @@ pub(crate) const fn roots<T: FftScalar, const N: usize>() -> CyclicRoots<T> {
     }
     CyclicRoots(table)
 }
-
-// Vectors of bins per pass. Each needs four registers.
-const BLOCK: usize = if cfg!(target_arch = "aarch64") { 4 } else { 3 };
 
 /// Bins g^k and -g^k, with real and imaginary parts apart.
 struct Bins<T, const N: usize> {
