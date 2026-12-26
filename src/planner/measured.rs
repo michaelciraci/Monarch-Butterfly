@@ -1,5 +1,5 @@
 //! Choices that follow timings on particular CPUs instead of a general rule.
-use crate::{FftScalar, SimdBackend};
+use crate::FftScalar;
 
 // Standalone schedules only. On SSE2, the unrolled passes improved both
 // directions in every paired f32 trial at these lengths. Keep f64 tiled.
@@ -30,18 +30,6 @@ pub(crate) const fn avx_height(n: usize, lanes: usize) -> Option<usize> {
     }
 }
 
-// SSE2 f64. Pair single columns and unrolled stores with outlined
-// inner FFTs. At 112 the enclosing 113-point transform favors four columns.
-pub(crate) const fn sse2_rader_columns(inner: usize, lanes: usize) -> bool {
-    cfg!(target_arch = "x86_64") && lanes == 2 && matches!(inner, 60 | 70 | 72 | 78 | 88 | 96)
-}
-
-// All AVX f32 Rader plans use pre-rounded spectra. Other backends
-// still convert the normalized f64 coefficients during multiplication.
-pub(crate) const fn precompute_rader_f32(lanes: usize) -> bool {
-    cfg!(target_arch = "x86_64") && lanes == 8
-}
-
 // f32 only, since four lanes of f64 need AVX. This was measured when the
 // scalar tail still called fmaf, and has not been timed against the cheaper
 // tail.
@@ -53,7 +41,7 @@ pub(crate) const fn overlap_prime_tail(lanes: usize) -> bool {
 // NEON varied by CPU and keeps the latter.
 pub(crate) const FUSED_RADIX3: bool = crate::simd::USE_FMA;
 
-/// Inner length of the zero-padded Rader transform for x86 without FMA.
+/// Length of the longer Rader convolution for x86 without FMA.
 #[cfg(target_arch = "x86_64")]
 pub(crate) const PADDED_RADER: usize = 360;
 
@@ -88,21 +76,4 @@ pub(super) const fn direct_row<T: FftScalar>(n: usize, inverse: bool) -> bool {
         || (unfused_x86 && matches!(n, 3 | 5 | 7 | 9))
         || (n == 5 && x86 && T::PREFER_DIRECT_FIVE)
         || (matches!(n, 5 | 7) && T::PREFER_DIRECT_ODD_F64 && (measured || apple))
-}
-
-// `inner` is one less than the outer prime. AVX and AVX+FMA use eight
-// lanes for f32 and four for f64. Select each precision independently.
-pub(super) const fn outline_rader_inner<T: FftScalar>(inner: usize) -> bool {
-    if cfg!(target_arch = "aarch64") {
-        return true;
-    }
-    if !cfg!(target_arch = "x86_64") {
-        return false;
-    }
-    match (T::Simd::LANES, size_of::<T>()) {
-        (2, 8) => sse2_rader_columns(inner, 2),
-        (8, 4) => matches!(inner, 88 | 96 | 112 | 180 | 192),
-        (4, 8) => matches!(inner, 96 | 138 | 162 | 180 | 192),
-        _ => false,
-    }
 }

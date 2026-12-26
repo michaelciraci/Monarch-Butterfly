@@ -133,7 +133,7 @@ supported factor pair exists with at least four columns. The planner
 overrides the factors at the lengths in `avx_height` and enables the kernel
 for the SSE2 f32 lengths in `sse2_short`, both in
 [measured.rs](../../src/planner/measured.rs).
-Rader inner transforms and ARM retain their previous plans.
+ARM retains its previous plans.
 
 The [117-length experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50536227559)
 compared this schedule with the previous planner. To reproduce the paired
@@ -249,11 +249,9 @@ of the first tile and all of the second, so each column is stored once.
 With two scalar lanes per vector, four simultaneous complex columns
 consume four registers per row. The planner uses a single column for
 heights above four when the height exceeds eight or the width exceeds
-sixteen. For standalone SSE2 f64 transforms, it also uses a single column
+sixteen. On SSE2 f64, it also uses a single column
 for ordinary fallback passes with at least three rows. Native tiles and
-Good-Thomas permutations retain priority. SSE2 f64 Rader uses the same
-fallback with unrolled stores and separate inner calls for primes
-61, 71, 73, 79, 89 and 97. Other Rader lengths keep the original pressure rule.
+Good-Thomas permutations retain priority.
 Both schedules use the same butterflies. The single-column
 schedule gives LLVM independent lanes with only lane zero observable.
 The tiled schedule transposes groups of four before the second pass.
@@ -266,35 +264,21 @@ internally.
 
 ### Prime selection
 
-For primes at least 17 with an interleaved inner length `m = N - 1`, the
-planner chooses interleaved Rader when `m / 2 > 2 * S(m) + 1`. The left
-side counts symmetric pairs in the direct odd kernel. The right side
-estimates two FFTs plus a pointwise product per bin. Stable Rust cannot
-pass an expression involving generic `N` as a const array size, so a
-compile-time table maps eligible primes to concrete inner sizes.
-The scalar fallback and generic split Rader retain their original rules.
+Rader's algorithm turns a prime length `N` into a cyclic convolution of
+length `N - 1`. It runs the planner's own kernel for that length twice. The
+second run is a forward transform too, since its results in reverse order are
+those of the inverse. `prefer_rader` picks it from 61 on ARM, 53 with FMA and
+37 on other x86, unless `(N - 1) / 2` is prime. Then `N - 1` has no fast
+transform. The scalar fallback and generic split Rader keep their own rules.
 
 Primes from 37 up that skip Rader use the [compact direct
 kernel](../../src/primes/cyclic.rs). It does the same arithmetic as the
 symmetric butterfly but orders pairs and bins by powers of a primitive
 root. Each coefficient then depends only on the sum of the two indices, so
-`N - 1` cosines and sines replace two square tables that outgrow L1. With
-AVX it also replaces Rader when `H * ceil(H / W) * W < c * m * S(m)`, where
-`H = m / 2` and `W` counts lanes. `c` is 2.4 with FMA and 1.4 without, and
-half as much again in f32 when `m` is not a multiple of four. It was fitted
-to all primes from 37 to 199 on an Intel i7-9750H.
+`N - 1` cosines and sines replace two square tables that outgrow L1.
 
-Primes 167, 173 and 179 have no fast transform of length `m`. On x86-64
-without FMA they use Rader with the convolution zero-padded to 360 points,
-in f32 and in f64 with AVX. The packed kernel below keeps 173 in f64.
-
-On x86-64 and AArch64 SIMD backends, the f64 planner also selects Rader
-when `N` is prime and `N - 1 = 4p` for a prime `p > 31`. Both inner FFTs
-use the packed four-row kernel. Within the supported range this changes
-149 and 173 in both directions, except with AVX+FMA, where the compact
-direct kernel is faster (16 cases across four backends). Compare
-these separately from the unchanged f32 controls in the production sweep.
-The shared convolution never selects Rader recursively.
+Primes 167 and 179 use the direct kernel with FMA. Without it, x86-64 runs
+Rader with the convolution extended to 360 points.
 
 To reproduce the [paired inner FFT experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50572854095),
 use the scripts and instructions at commit `d53b950`.

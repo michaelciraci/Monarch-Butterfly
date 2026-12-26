@@ -7,7 +7,7 @@ use core::array::from_fn;
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
-pub(crate) const fn supports_four(n: usize) -> bool {
+const fn supports_four(n: usize) -> bool {
     n.is_multiple_of(4) && n / 4 > 31 && crate::factors::is_prime(n / 4)
 }
 

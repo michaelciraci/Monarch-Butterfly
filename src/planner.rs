@@ -9,9 +9,9 @@
 //! | composite, P up to 31 | `TwoPass` |
 //! | composite, P from 37 | `Staged` |
 //! | prime, 17 to 31 | `SplitPrime` |
-//! | prime, from 37 | `Cyclic`, or `Rader` if N - 1 has small factors |
+//! | prime, from 37 | `Rader`, or `Cyclic` if (N - 1) / 2 is prime too |
 //!
-//! Rader starts at 61, or at 181 with FMA. `tests.rs` checks this pattern and
+//! Rader starts at 61 on ARM, 53 with FMA and 37 on other x86. `tests.rs` checks this pattern and
 //! lists the exceptions of each backend. Choices that follow timings on
 //! particular CPUs are in [`measured`].
 use crate::factors::{factorize, is_prime, smallest_factor};
@@ -38,7 +38,7 @@ pub(crate) enum Route {
     TwoPass,
     /// Primes as a cyclic convolution of length N - 1.
     Rader,
-    /// The same, padded with zeros to a convenient length.
+    /// The same, at a longer convenient length.
     PaddedRader,
     /// Primes directly, with compact coefficient tables.
     Cyclic,
@@ -81,16 +81,16 @@ pub(crate) const fn route<const N: usize, const INVERSE: bool, T: FftScalar>() -
     if direct_row::<T>(N, INVERSE) {
         return Route::DirectRow;
     }
-    if prefer_padded_rader::<T>(N, lanes) {
+    if prefer_padded_rader(N, lanes) {
         return Route::PaddedRader;
     }
-    if prefer_cyclic::<T>(N, lanes) {
+    if prefer_cyclic(N, lanes) {
         return Route::Cyclic;
     }
     if matches!(lanes, 2 | 4 | 8) && two_pass::supports(N) {
         return Route::TwoPass;
     }
-    if prefer_interleaved_rader::<T>(N, lanes) {
+    if prefer_rader(N, lanes) {
         return Route::Rader;
     }
     if twice_prime(N) {
@@ -120,10 +120,10 @@ pub(crate) const fn route<const N: usize, const INVERSE: bool, T: FftScalar>() -
     Route::CooleyTukey
 }
 
-type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
+pub(crate) type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
 // Choosing the function in const evaluation instantiates that one only.
-const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() -> Kernel<T, N> {
+pub(crate) const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() -> Kernel<T, N> {
     assert!(N >= 1, "FFT length must be at least 1");
     assert!(
         N <= MAX_LEN || is_staged::<T, N>(),
@@ -136,7 +136,7 @@ const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() -> Kernel<T
         #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         Route::Staged => unreachable!(),
         Route::DirectRow => two_pass::direct::<T, N, INVERSE>,
-        Route::TwoPass => two_pass::apply::<T, N, INVERSE, false>,
+        Route::TwoPass => two_pass::apply::<T, N, INVERSE>,
         Route::Rader => Rader::<N, INVERSE>::run::<T>,
         Route::Cyclic => |input, output| cyclic::run::<T, N, INVERSE>(input, output),
         #[cfg(target_arch = "x86_64")]
@@ -282,92 +282,33 @@ const fn prefer_direct_odd(n: usize) -> bool {
     n * n <= n * plan.radix_sum() + 32 * plan.len
 }
 
-// Only non-recursive kernels can serve as inner FFTs. Keep availability
-// separate from the cost model that selects Rader for the outer prime.
-enum RaderInner {
-    Interleaved,
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    Packed,
+/// Whether a prime should use Rader's convolution of length N - 1. That needs
+/// two fast transforms, which twice a prime does not have. The first length
+/// follows timings, since faster direct sums pay off for longer.
+const fn prefer_rader(n: usize, lanes: usize) -> bool {
+    let first = if !cfg!(target_arch = "x86_64") {
+        61
+    } else if crate::simd::USE_FMA {
+        53
+    } else {
+        37
+    };
+    matches!(lanes, 2 | 4 | 8) && n >= first && is_prime(n) && !is_prime(n / 2)
 }
 
-const fn rader_inner(m: usize) -> Option<RaderInner> {
-    if two_pass::supports(m) {
-        return Some(RaderInner::Interleaved);
-    }
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    if two_pass::packed::supports_four(m) {
-        return Some(RaderInner::Packed);
-    }
-    None
-}
-
-/// Whether Rader's algorithm has an inner transform for each prime length.
-pub(crate) const HAS_RADER: [bool; MAX_LEN + 1] = {
-    let mut has = [false; MAX_LEN + 1];
-    let mut n = 17;
-    while n <= MAX_LEN {
-        has[n] = is_prime(n) && rader_inner(n - 1).is_some();
-        n += 2;
-    }
-    has
-};
-
-const fn prefer_interleaved_rader<T: FftScalar>(n: usize, lanes: usize) -> bool {
-    if !matches!(lanes, 2 | 4 | 8) || !HAS_RADER[n] {
-        return false;
-    }
-    // Four packed prime transforms improved both directions consistently
-    // for f64. Keep f32 on the direct butterfly.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    if matches!(rader_inner(n - 1), Some(RaderInner::Packed)) {
-        return T::PREFER_LARGE_RADER;
-    }
-    // The direct odd kernel pairs symmetric
-    // samples. Rader pays for two FFTs and a pointwise product.
-    let m = n - 1;
-    m / 2 > 2 * factorize(m).radix_sum() + 1
-}
-
-/// Whether to use Rader with a zero-padded convolution. FMA makes the direct
-/// kernel as fast. With two f64 lanes it also beats the packed inner transform.
-const fn prefer_padded_rader<T: FftScalar>(n: usize, lanes: usize) -> bool {
+/// Whether to use Rader with a longer convolution. FMA makes the direct kernel
+/// as fast.
+const fn prefer_padded_rader(n: usize, lanes: usize) -> bool {
     cfg!(target_arch = "x86_64")
-        && matches!(n, 167 | 173 | 179)
         && !crate::simd::USE_FMA
-        && (lanes == 2 || matches!(lanes, 4 | 8) && !prefer_interleaved_rader::<T>(n, lanes))
+        && matches!(lanes, 2 | 4 | 8)
+        && matches!(n, 167 | 179)
 }
 
 /// Whether a prime should use the compact direct kernel. It beats the plain
 /// symmetric kernel at every length it supports, so only Rader competes.
-const fn prefer_cyclic<T: FftScalar>(n: usize, lanes: usize) -> bool {
-    if !supports_cyclic(n) || !matches!(lanes, 2 | 4 | 8) {
-        return false;
-    }
-    if !prefer_interleaved_rader::<T>(n, lanes) {
-        return true;
-    }
-    // Packed inner transforms suit AVX without FMA. The rule below overprices
-    // their large prime factor.
-    #[cfg(target_arch = "x86_64")]
-    if matches!(rader_inner(n - 1), Some(RaderInner::Packed)) {
-        return crate::simd::USE_FMA;
-    }
-    // With 128-bit vectors Rader was faster almost everywhere it is offered.
-    // AVX halves the direct sums but not Rader's shuffles, and FMA halves
-    // them again.
-    if lanes * size_of::<T>() < 32 {
-        return false;
-    }
-    let half = n / 2;
-    let direct: usize = half * half.next_multiple_of(lanes);
-    let rader: usize = (n - 1) * factorize(n - 1).radix_sum();
-    // Fitted over all primes. Rader works in rows of four samples. A whole row
-    // fills an f32 vector, so partial rows cost it half as much again.
-    let mut factor: usize = if crate::simd::USE_FMA { 24 } else { 14 };
-    if lanes == 8 && !(n - 1).is_multiple_of(4) {
-        factor += factor / 2;
-    }
-    10 * direct < factor * rader
+const fn prefer_cyclic(n: usize, lanes: usize) -> bool {
+    supports_cyclic(n) && matches!(lanes, 2 | 4 | 8) && !prefer_rader(n, lanes)
 }
 
 // The generic inner FFT handles small-radix factors up to 11.
@@ -384,38 +325,4 @@ pub(crate) const fn supports_rader(n: usize) -> bool {
         inner /= factor;
     }
     true
-}
-
-/// The two transforms of length N - 1 inside Rader's algorithm. They only use
-/// kernels that never lead to another Rader transform.
-pub(crate) struct InnerFft<const N: usize, const INVERSE: bool>;
-
-impl<const N: usize, const INVERSE: bool> InnerFft<N, INVERSE> {
-    #[inline(always)]
-    pub(crate) fn apply<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        if const { outline_rader_inner::<T>(N) } {
-            Self::outlined(input, output)
-        } else {
-            Self::run(input, output)
-        }
-    }
-
-    #[inline(never)]
-    fn outlined<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        Self::run(input, output)
-    }
-
-    #[inline(always)]
-    fn run<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        match const { rader_inner(N) } {
-            Some(RaderInner::Interleaved) => two_pass::apply::<T, N, INVERSE, true>(input, output),
-            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-            Some(RaderInner::Packed) => {
-                let run = const { two_pass::packed::kernel::<T, N, INVERSE>() }
-                    .expect("packed Rader inner");
-                run(input, output);
-            }
-            None => unreachable!("unsupported Rader inner length"),
-        }
-    }
 }

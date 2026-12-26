@@ -425,20 +425,30 @@ pub(crate) fn coprime<
 >(
     at: F,
 ) -> [V; WIDTH] {
-    let seven = |values: [V; 7]| odd::<_, N, INVERSE, 7, 3, _>(|i| values[i]);
     match WIDTH {
-        14 => resize(compose::<_, 14, 2, 7>(at, |[a, b]| [a + b, a - b], seven)),
+        14 => resize(compose::<_, 14, 2, 7>(
+            at,
+            |[a, b]| [a + b, a - b],
+            #[inline(always)]
+            |values| seven::<_, N, INVERSE>(values),
+        )),
         21 => resize(compose::<_, 21, 3, 7>(
             at,
             |[a, b, c]| three::<_, INVERSE>(a, b, c),
-            seven,
+            #[inline(always)]
+            |values| seven::<_, N, INVERSE>(values),
         )),
         24 => resize(compose::<_, 24, 3, 8>(
             at,
             |[a, b, c]| three::<_, INVERSE>(a, b, c),
             eight::<_, INVERSE>,
         )),
-        28 => resize(compose::<_, 28, 4, 7>(at, four::<_, INVERSE>, seven)),
+        28 => resize(compose::<_, 28, 4, 7>(
+            at,
+            four::<_, INVERSE>,
+            #[inline(always)]
+            |values| seven::<_, N, INVERSE>(values),
+        )),
         15 => resize(compose::<_, 15, 3, 5>(
             at,
             |[a, b, c]| three::<_, INVERSE>(a, b, c),
@@ -458,6 +468,13 @@ pub(crate) fn coprime<
         )),
         _ => unreachable!(),
     }
+}
+
+// Marked closures around this keep LLVM from outlining it. It then computes
+// every lane, even for callers that only use the first.
+#[inline(always)]
+fn seven<V: ComplexVector, const N: usize, const INVERSE: bool>(values: [V; 7]) -> [V; 7] {
+    odd::<_, N, INVERSE, 7, 3, _>(|i| values[i])
 }
 
 #[inline(always)]

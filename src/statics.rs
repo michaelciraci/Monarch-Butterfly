@@ -6,15 +6,13 @@
 //! every call. So these borrows are written once for f32 and once for f64.
 //! This is the only code that needs a concrete scalar.
 use crate::primes::cyclic::{self, CyclicRoots};
-#[cfg(target_arch = "x86_64")]
 use crate::primes::Rader;
-#[cfg(target_arch = "x86_64")]
 use crate::roots::round_all;
+use crate::Complex;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use crate::{
     staged::{stage_roots, Convolution, Powers, StagedTables, Tables},
     two_pass::tiled::{split_roots, SplitRoots},
-    Complex,
 };
 
 /// Seals `FftScalar`, since no other crate can name this trait.
@@ -36,9 +34,8 @@ pub trait Statics: Sized + 'static {
     /// Coefficients of a standalone prime transform.
     fn cyclic_roots<const N: usize>() -> &'static CyclicRoots<Self>;
 
-    /// Spectrum for Rader's convolution, padded to length M.
-    #[cfg(target_arch = "x86_64")]
-    fn padded_kernel<const N: usize, const M: usize, const INVERSE: bool>(
+    /// Spectrum for Rader's convolution of length M.
+    fn rader_kernel<const N: usize, const M: usize, const INVERSE: bool>(
     ) -> &'static [Complex<Self>; M];
 
     /// Twiddles and order of a staged transform.
@@ -78,12 +75,11 @@ macro_rules! implement {
                 const { &cyclic::roots::<$t, N>() }
             }
 
-            #[cfg(target_arch = "x86_64")]
             #[inline(always)]
-            fn padded_kernel<const N: usize, const M: usize, const INVERSE: bool>(
+            fn rader_kernel<const N: usize, const M: usize, const INVERSE: bool>(
             ) -> &'static [Complex<Self>; M] {
                 // Round only after normalizing in f64.
-                const { &round_all::<$t, M>(&Rader::<N, INVERSE>::padded_kernel::<M>()) }
+                const { &round_all::<$t, M>(&Rader::<N, INVERSE>::kernel::<M>()) }
             }
 
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]

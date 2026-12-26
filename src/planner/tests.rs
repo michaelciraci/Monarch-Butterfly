@@ -38,11 +38,16 @@ fn pattern(n: usize) -> Route {
             Route::TwoPass
         };
     }
-    // FMA speeds up the direct sums more than Rader.
-    let (first, smooth) = if FMA { (181, 13) } else { (61, 31) };
+    let first = if ARM {
+        61
+    } else if FMA {
+        53
+    } else {
+        37
+    };
     if n < 37 {
         Route::SplitPrime
-    } else if n >= first && largest_factor(n - 1) <= smooth {
+    } else if n >= first && !is_prime((n - 1) / 2) {
         Route::Rader
     } else {
         Route::Cyclic
@@ -53,35 +58,21 @@ fn pattern(n: usize) -> Route {
 fn exceptions() -> [Vec<(Route, &'static [usize])>; 2] {
     use Route::*;
     if ARM {
-        [
-            vec![(Cyclic, &[67]), (Staged, &[145, 155, 174, 186])],
-            vec![(Cyclic, &[67]), (Rader, &[149, 173])],
-        ]
+        [vec![(Staged, &[145, 155, 174, 186])], vec![]]
     } else if FMA {
-        [
-            vec![(Cyclic, &[31, 199]), (Staged, &[128])],
-            vec![(Cyclic, &[31]), (Staged, &[128]), (Rader, &[151, 163])],
-        ]
+        let both = vec![(Cyclic, &[31][..]), (Staged, &[128])];
+        [both.clone(), both]
     } else if AVX {
-        [
-            vec![
-                (Cyclic, &[29, 31, 61, 67, 71, 79, 103, 131, 139, 191]),
-                (PaddedRader, &[167, 173, 179]),
-            ],
-            vec![
-                (Cyclic, &[29, 31, 61, 67, 71, 79, 89, 103, 139]),
-                (PaddedRader, &[167, 179]),
-                (Rader, &[149, 173]),
-            ],
-        ]
+        let both = vec![(Cyclic, &[29, 31][..]), (PaddedRader, &[167, 179])];
+        [both.clone(), both]
     } else {
         let both = vec![
-            (Cyclic, &[29, 31, 67][..]),
-            (PaddedRader, &[167, 173, 179]),
+            (Cyclic, &[29, 31][..]),
+            (PaddedRader, &[167, 179]),
             (Packed, &[111, 123, 129, 141, 159, 177, 188]),
         ];
         let mut double = both.clone();
-        double.extend([(Rader, &[149][..]), (Staged, &[58, 62, 87, 93])]);
+        double.push((Staged, &[58, 62, 87, 93]));
         [both, double]
     }
 }
@@ -166,38 +157,6 @@ fn standalone_schedule_scope() {
 }
 
 #[test]
-fn rader_outline_scope() {
-    let all = cfg!(target_arch = "aarch64");
-    let avx = cfg!(all(target_arch = "x86_64", target_feature = "avx"));
-    assert_eq!(outline_rader_inner::<f32>(88), all || avx);
-    let sse2 = cfg!(target_arch = "x86_64") && !avx;
-    assert_eq!(outline_rader_inner::<f64>(88), all || sse2);
-    for inner in 1..crate::MAX_LEN {
-        assert_eq!(
-            sse2_rader_columns(inner, 2),
-            cfg!(target_arch = "x86_64") && matches!(inner + 1, 61 | 71 | 73 | 79 | 89 | 97)
-        );
-        assert!(!sse2_rader_columns(inner, 4));
-    }
-    assert_eq!(outline_rader_inner::<f32>(112), all || avx);
-    assert_eq!(outline_rader_inner::<f64>(112), all);
-    assert_eq!(outline_rader_inner::<f32>(162), all);
-    assert_eq!(outline_rader_inner::<f64>(162), all || avx);
-    assert_eq!(outline_rader_inner::<f32>(192), all || avx);
-    assert_eq!(outline_rader_inner::<f64>(192), all || avx);
-    assert_eq!(outline_rader_inner::<f32>(190), all);
-    assert_eq!(outline_rader_inner::<f64>(190), all);
-}
-
-#[test]
-fn precomputed_rader_scope() {
-    for lanes in [1, 2, 4, 8] {
-        let avx = cfg!(target_arch = "x86_64") && lanes == 8;
-        assert_eq!(precompute_rader_f32(lanes), avx);
-    }
-}
-
-#[test]
 fn prime_tail_scope() {
     for lanes in [1, 2, 4, 8] {
         let x86 = cfg!(target_arch = "x86_64");
@@ -206,40 +165,23 @@ fn prime_tail_scope() {
 }
 
 #[test]
-fn cyclic_scope() {
+fn prime_scope() {
     for n in 1..=MAX_LEN {
-        for lanes in [1, 2, 4, 8] {
-            for (cyclic, rader) in [
-                (
-                    prefer_cyclic::<f32>(n, lanes),
-                    prefer_interleaved_rader::<f32>(n, lanes),
-                ),
-                (
-                    prefer_cyclic::<f64>(n, lanes),
-                    prefer_interleaved_rader::<f64>(n, lanes),
-                ),
-            ] {
-                if lanes == 1 || !supports_cyclic(n) {
-                    assert!(!cyclic);
-                } else {
-                    assert!(cyclic || rader, "{n} with {lanes} lanes");
-                }
-            }
+        assert!(!prefer_cyclic(n, 1) && !prefer_rader(n, 1) && !prefer_padded_rader(n, 1));
+        for lanes in [2, 4, 8] {
+            let (cyclic, rader) = (prefer_cyclic(n, lanes), prefer_rader(n, lanes));
+            assert!(!(cyclic && rader));
+            assert_eq!(cyclic || rader, supports_cyclic(n), "{n}");
+            let padded = X86 && !FMA && matches!(n, 167 | 179);
+            assert_eq!(prefer_padded_rader(n, lanes), padded);
         }
     }
-    // No fast transform of length N - 1, or a cheap one.
+    // N - 1 is twice a prime, which has no fast transform.
     for n in [83, 107, 167, 179] {
-        assert!(prefer_cyclic::<f32>(n, 8) && prefer_cyclic::<f64>(n, 2));
+        assert!(prefer_cyclic(n, 8));
     }
-    assert!(!prefer_cyclic::<f32>(193, 8) && !prefer_cyclic::<f64>(193, 4));
-    #[cfg(target_arch = "x86_64")]
-    for n in 1..=MAX_LEN {
-        let padded = !crate::simd::USE_FMA && matches!(n, 167 | 173 | 179);
-        assert_eq!(prefer_padded_rader::<f32>(n, 4), padded);
-        assert_eq!(prefer_padded_rader::<f32>(n, 8), padded);
-        // Packed Rader handles 173.
-        assert_eq!(prefer_padded_rader::<f64>(n, 4), padded && n != 173);
-        assert_eq!(prefer_padded_rader::<f64>(n, 2), padded);
+    for n in [61, 67, 149, 173, 199] {
+        assert!(prefer_rader(n, 8));
     }
 }
 
@@ -280,32 +222,6 @@ fn staged_scope() {
 #[cfg(test)]
 mod rader_planner_tests {
     use super::supports_rader;
-
-    #[test]
-    fn interleaved_rader_scope() {
-        for n in 1..=super::MAX_LEN {
-            let packed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
-                && matches!(n, 149 | 173);
-            let eligible =
-                packed || (n >= 17 && super::is_prime(n) && super::two_pass::supports(n - 1));
-            assert_eq!(super::HAS_RADER[n], eligible);
-            for lanes in [1, 2, 4, 8] {
-                let single = super::prefer_interleaved_rader::<f32>(n, lanes);
-                let double = super::prefer_interleaved_rader::<f64>(n, lanes);
-                if lanes == 1 || !eligible {
-                    assert!(!single && !double);
-                } else if packed {
-                    assert!(!single && double);
-                } else {
-                    assert_eq!(single, double);
-                }
-            }
-        }
-        for n in [61, 73, 109, 137, 181, 199] {
-            assert!(super::prefer_interleaved_rader::<f32>(n, 4));
-        }
-        assert!(!super::prefer_interleaved_rader::<f64>(17, 4));
-    }
 
     #[test]
     fn selects_smooth_prime_lengths_only() {

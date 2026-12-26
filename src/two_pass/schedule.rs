@@ -4,8 +4,7 @@ use crate::factors::factorize;
 #[cfg(test)]
 use crate::{FftScalar, SimdBackend};
 
-// Use the new radix only to fill gaps. Replacing an existing pair can
-// also change a Rader caller that uses the same length for convolution.
+// Use this radix only to fill gaps.
 pub(super) const fn allow_pair(h: usize, w: usize) -> bool {
     if h == 25 || w == 25 {
         let n = h * w;
@@ -43,18 +42,17 @@ pub(super) const fn scheduled_radix(n: usize, lanes: usize) -> Option<usize> {
     }
 }
 
-// These short first passes measured faster in standalone transforms.
-// Rader's two inner calls have different register lifetimes. Keep their
-// existing schedule, as well as the separate AVX short-first kernel.
-pub(super) const fn plan_radix(n: usize, lanes: usize, rader_inner: bool) -> Option<usize> {
-    if !rader_inner && cfg!(target_arch = "aarch64") {
+// These short first passes measured faster. AVX has a separate short-first
+// kernel.
+pub(super) const fn plan_radix(n: usize, lanes: usize) -> Option<usize> {
+    if cfg!(target_arch = "aarch64") {
         match (n, lanes) {
             (18, 2) | (42, 4) => return Some(2),
             (24 | 42, 2) => return Some(3),
             _ => {}
         }
     }
-    if !rader_inner && cfg!(all(target_arch = "x86_64", not(target_feature = "avx"))) {
+    if cfg!(all(target_arch = "x86_64", not(target_feature = "avx"))) {
         match (n, lanes) {
             (24 | 42 | 48, 2 | 4) | (30 | 36, 4) => return Some(2),
             (36, 2) | (54, 4) => return Some(3),
@@ -138,7 +136,7 @@ fn every_compatible_pair_has_a_plan() {
 }
 
 #[test]
-fn measured_plans_only_change_standalone_factors() {
+fn measured_plans_only_change_listed_factors() {
     // (length, f32 height, f64 height), with zero keeping the tile estimate.
     let preferences: &[(usize, usize, usize)] = if cfg!(target_arch = "aarch64") {
         &[(18, 0, 2), (24, 0, 3), (42, 2, 3)]
@@ -165,13 +163,8 @@ fn measured_plans_only_change_standalone_factors() {
             (<f64 as FftScalar>::Simd::LANES, double),
         ] {
             let original = scheduled_radix(n, lanes);
-            assert_eq!(plan_radix(n, lanes, true), original);
             let expected = if height == 0 { original } else { Some(height) };
-            assert_eq!(
-                plan_radix(n, lanes, false),
-                expected,
-                "n={n}, lanes={lanes}"
-            );
+            assert_eq!(plan_radix(n, lanes), expected, "n={n}, lanes={lanes}");
         }
     }
 }

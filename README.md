@@ -30,10 +30,11 @@ shape selected for that width.
 For example, the same eight-point first pass works with 17-, 19- and
 23-point second passes. The scalar backend keeps its existing plans.
 
-For a prime length `N`, the planner can use Rader's algorithm when an
-interleaved FFT of length `N - 1` is available. It compares the estimated
-cost of two such transforms and a spectral product with a direct odd
-butterfly. The convolution kernel is precomputed at compile time.
+Primes from about 53 up use Rader's algorithm: two fast transforms of length
+`N - 1` and a product with a spectrum computed at compile time. If `(N - 1) / 2`
+is prime too, as for 83 or 107, those transforms are slow and the planner
+keeps a direct odd butterfly. Shorter primes use that as well, with limits
+that depend on the instruction set.
 The direct butterfly orders the samples by powers of a primitive root, so
 its coefficients fit in two short tables instead of a square matrix.
 

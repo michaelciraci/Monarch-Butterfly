@@ -8,9 +8,8 @@ use crate::butterflies::butterfly;
 use crate::{Complex, FftScalar};
 use row::Row;
 
-pub(crate) mod fused;
 mod mixed;
-#[cfg(any(target_arch = "x86_64", test, target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86_64", test))]
 pub(crate) mod packed;
 mod powers_of_two;
 mod row;
@@ -20,8 +19,6 @@ mod short_first;
 mod single;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) mod tiled;
-
-pub(crate) use row::multiply_spectrum;
 
 // A single transform can reuse a row butterfly. Every lane is identical,
 // so the optimizer can discard all but the first result.
@@ -39,7 +36,7 @@ pub(crate) const fn supports(n: usize) -> bool {
 }
 
 #[inline(always)]
-pub(crate) fn apply<T: FftScalar, const N: usize, const INVERSE: bool, const RADER_INNER: bool>(
+pub(crate) fn apply<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
@@ -54,7 +51,7 @@ pub(crate) fn apply<T: FftScalar, const N: usize, const INVERSE: bool, const RAD
         32 | 128 => powers_of_two::rectangle::<_, N, INVERSE>(input),
         8 => powers_of_two::two_by_four::<_, N, INVERSE>(input),
         _ if const { schedule::supports(N) } => {
-            return mixed::apply::<_, N, INVERSE, RADER_INNER>(input, output)
+            return mixed::apply::<_, N, INVERSE>(input, output)
         }
         _ => unreachable!("unsupported interleaved length"),
     };

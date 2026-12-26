@@ -1,45 +1,33 @@
 //! Prime transforms via cyclic convolution.
-use crate::factors::{factorize, generator, smallest_factor};
+use crate::factors::{factorize, generator, is_prime, smallest_factor};
 use crate::fallback::Split;
 #[cfg(target_arch = "x86_64")]
-use crate::planner::{is_staged, PADDED_RADER};
-use crate::planner::{supports_rader, InnerFft, HAS_RADER};
-use crate::roots::{round_all, Roots};
+use crate::planner::PADDED_RADER;
+use crate::roots::Roots;
 use crate::simd::{gather, mul_add};
 use crate::with_const::with_const;
-use crate::{two_pass, Complex, FftScalar, SimdBackend, MAX_SIMD_LANES};
+use crate::{Complex, FftScalar, SimdBackend, MAX_SIMD_LANES};
 
 // Rader reduces a prime-length transform to a cyclic convolution of length N-1.
-// The inner transform uses fixed N-element storage because stable Rust cannot
-// express N-1 as a generic array length or FFT type.
+// The tables have N elements because stable Rust cannot express N-1 as a
+// generic array length.
 pub(crate) struct Rader<const N: usize, const INVERSE: bool>;
 
-/// Multiplies the inner spectrum by the kernel.
-#[inline(always)]
-fn product<T: FftScalar, const N: usize, const INVERSE: bool>(bins: &mut [Complex<T>]) {
-    let kernel = &Rader::<N, INVERSE>::NORMALIZED;
-    if const { size_of::<T>() == 4 && crate::planner::precompute_rader_f32(T::Simd::LANES) } {
-        // Round only after both the DFT and normalization in double precision.
-        let kernel = const { round_all::<T, N>(&Rader::<N, INVERSE>::NORMALIZED) };
-        two_pass::multiply_spectrum(bins, &kernel[..N - 1], core::convert::identity);
-    } else {
-        two_pass::multiply_spectrum(bins, &kernel[..N - 1], T::from_f64);
-    }
-}
+/// Starts on a cache line, so that vectors never straddle two.
+#[repr(align(64))]
+struct Buffer<T, const M: usize>([Complex<T>; M]);
 
 impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
-    const ACTIVE: bool = HAS_RADER[N] || (N >= 160 && supports_rader(N));
+    const ACTIVE: bool = N > 2 && is_prime(N);
     const LEN: usize = if N > 1 { N - 1 } else { 1 };
 
-    const NEED_POWERS: bool = Self::ACTIVE || crate::planner::supports_cyclic(N);
-
-    const GENERATOR: usize = if Self::NEED_POWERS { generator(N) } else { 0 };
+    const GENERATOR: usize = if Self::ACTIVE { generator(N) } else { 0 };
 
     pub(crate) const POWERS: [usize; N] = {
         let mut values = [0; N];
         let mut value = 1;
         let mut i = 0;
-        while Self::NEED_POWERS && i < Self::LEN {
+        while Self::ACTIVE && i < Self::LEN {
             values[i] = value;
             value = value * Self::GENERATOR % N;
             i += 1;
@@ -62,13 +50,16 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     // once at compile time; only N-1 coefficients are active.
     const KERNEL_FFT: [Complex<f64>; N] = Self::kernel_fft(Self::LEN, &Self::INNER_ROOTS);
 
+    /// Transform of the kernel at `length` points. A length above N - 1 wraps
+    /// a second copy around the end, so that the first N - 1 results of the
+    /// longer convolution are those of the original one.
     const fn kernel_fft<const M: usize>(
         length: usize,
         roots: &[Complex<f64>],
     ) -> [Complex<f64>; M] {
         let mut spectrum = [Complex::new(0.0, 0.0); M];
         let mut k = 0;
-        while Self::NEED_POWERS && k < length {
+        while Self::ACTIVE && k < length {
             let mut re = 0.0;
             let mut im = 0.0;
             let mut t = 0;
@@ -79,6 +70,11 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                 let inner = roots[(k * t) % length];
                 re += outer.re * inner.re + wi * inner.im;
                 im += wi * inner.re - outer.re * inner.im;
+                if length > Self::LEN && t > 0 {
+                    let inner = roots[(k * (length - Self::LEN + t)) % length];
+                    re += outer.re * inner.re + wi * inner.im;
+                    im += wi * inner.re - outer.re * inner.im;
+                }
                 t += 1;
             }
             spectrum[k] = Complex::new(re, im);
@@ -87,15 +83,16 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         spectrum
     }
 
-    /// Normalized spectrum of the kernel at the zero-padded length M.
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) const fn padded_kernel<const M: usize>() -> [Complex<f64>; M] {
+    /// Normalized spectrum of the kernel for a convolution of length M.
+    pub(crate) const fn kernel<const M: usize>() -> [Complex<f64>; M] {
         Self::normalize(Self::kernel_fft::<M>(M, &Roots::<M>::VALUES), M)
     }
 
-    // Fold normalization into the fixed spectrum before rounding.
+    /// The same at length N - 1, for the prime passes of the staged engine.
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     pub(crate) const NORMALIZED: [Complex<f64>; N] = Self::normalize(Self::KERNEL_FFT, Self::LEN);
 
+    // Fold normalization into the spectrum before rounding.
     const fn normalize<const M: usize>(
         mut spectrum: [Complex<f64>; M],
         length: usize,
@@ -117,60 +114,40 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         run(input, output);
     }
 
-    /// The convolution at a longer length with a fast transform.
+    /// The same at a longer length with a fast transform.
     #[cfg(target_arch = "x86_64")]
     pub(crate) fn run_padded<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        let kernel = T::padded_kernel::<N, PADDED_RADER, INVERSE>();
-        Self::padded::<T, PADDED_RADER>(input, output, kernel);
+        Self::convolve::<T, PADDED_RADER>(input, output);
     }
 
-    // Zero-pad both operands to obtain a linear convolution, then fold
-    // its last N-2 samples back into the first period of length N-1.
-    #[cfg(target_arch = "x86_64")]
-    fn padded<T: FftScalar, const M: usize>(
-        input: &[Complex<T>; N],
-        output: &mut [Complex<T>; N],
-        kernel: &[Complex<T>; M],
-    ) {
-        const { assert!(Self::GENERATOR != 0 && M >= 2 * Self::LEN - 1 && is_staged::<T, M>()) }
-        let zero = Complex::new(T::zero(), T::zero());
-        let mut values = [zero; M];
-        let mut spectrum = [zero; M];
-        gather(input, &Self::POWERS[..Self::LEN], &mut values[..Self::LEN]);
-        crate::staged::transform::<T, M, false>(&values, &mut spectrum);
-        output[0] = input[0] + spectrum[0];
-        two_pass::multiply_spectrum(&mut spectrum, kernel, core::convert::identity);
-        crate::staged::transform::<T, M, true>(&spectrum, &mut values);
-        for i in 0..Self::LEN {
-            let tail = if i + 1 < Self::LEN {
-                values[i + Self::LEN]
-            } else {
-                zero
-            };
-            output[Self::POWERS[(Self::LEN - i) % Self::LEN]] = input[0] + (values[i] + tail);
-        }
-    }
-
+    // A second forward transform replaces the inverse. It returns the same
+    // results in reverse order, which is ascending powers of the generator.
     fn convolve<T: FftScalar, const M: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
     ) {
-        assert_eq!(M + 1, N);
-        let mut values = [Complex::new(T::zero(), T::zero()); M];
-        gather(input, &Self::POWERS[..M], &mut values);
-        let mut spectrum = [Complex::new(T::zero(), T::zero()); M];
-        InnerFft::<M, false>::apply::<T>(&values, &mut spectrum);
+        const { assert!(Self::ACTIVE && (M == Self::LEN || M >= 2 * Self::LEN - 1)) }
+        let zero = Complex::new(T::zero(), T::zero());
+        let powers = &Self::POWERS[..Self::LEN];
+        let mut values = Buffer([zero; M]);
+        let mut spectrum = Buffer([zero; M]);
+        gather(input, powers, &mut values.0[..Self::LEN]);
+        forward(&values.0, &mut spectrum.0);
         // The inner DC bin already sums every sample except input[0].
-        output[0] = input[0] + spectrum[0];
-        if let Some(run) = const { two_pass::fused::select::<T, M>() } {
-            run(&spectrum, &mut values, &Self::NORMALIZED[..M]);
-        } else {
-            product::<T, N, INVERSE>(&mut spectrum);
-            InnerFft::<M, true>::apply::<T>(&spectrum, &mut values);
+        output[0] = input[0] + spectrum.0[0];
+        for (x, k) in spectrum
+            .0
+            .iter_mut()
+            .zip(T::rader_kernel::<N, M, INVERSE>())
+        {
+            *x = Complex::new(x.re * k.re - x.im * k.im, x.re * k.im + x.im * k.re);
         }
-        output[1] = input[0] + values[0];
-        for i in 1..M {
-            output[Self::POWERS[M - i]] = input[0] + values[i];
+        // A constant added to the DC bin reaches every result.
+        spectrum.0[0] = spectrum.0[0] + input[0];
+        forward(&spectrum.0, &mut values.0);
+        output[1] = values.0[0];
+        for (&at, &y) in powers[1..].iter().zip(&values.0[M - Self::LEN + 1..]) {
+            output[at] = y;
         }
     }
 
@@ -487,4 +464,12 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             }
         }
     }
+}
+
+// One copy for both calls. Two inlined copies would share their butterfly
+// closures, and LLVM then passes every register of those through memory.
+#[inline(never)]
+fn forward<T: FftScalar, const M: usize>(input: &[Complex<T>; M], output: &mut [Complex<T>; M]) {
+    let run = const { crate::planner::kernel::<M, false, T>() };
+    run(input, output)
 }

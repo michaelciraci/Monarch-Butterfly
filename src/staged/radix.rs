@@ -5,7 +5,6 @@
 use super::lanes::Lanes;
 use crate::butterflies::{has_butterfly, inlined_butterfly as butterfly};
 use crate::factors::is_prime;
-use crate::planner::HAS_RADER;
 use crate::primes::Rader;
 use crate::simd::ComplexVector;
 use crate::statics::Statics;
@@ -32,7 +31,7 @@ const fn split(n: usize) -> Option<(usize, usize)> {
 }
 
 const fn has_rader(r: usize) -> bool {
-    r <= crate::MAX_LEN && HAS_RADER[r] && split(r - 1).is_some()
+    r > 2 && r <= crate::MAX_LEN && is_prime(r) && split(r - 1).is_some()
 }
 
 /// Primes whose length N - 1 has no split. They use the direct kernel.

@@ -37,12 +37,13 @@ impl<T: FftScalar, const N: usize> FftRoots<N> for T {
 
 /// `FftScalar::from_f64` for const evaluation, which cannot call trait methods.
 pub(crate) const fn round<T: FftScalar>(value: f64) -> T {
+    let single = value as f32;
     // SAFETY: `FftScalar` is sealed. Its only types are f32 and f64, so the size
     // identifies T.
     unsafe {
         match size_of::<T>() {
-            4 => core::mem::transmute_copy(&(value as f32)),
-            8 => core::mem::transmute_copy(&value),
+            4 => *(&raw const single).cast::<T>(),
+            8 => *(&raw const value).cast::<T>(),
             _ => unreachable!(),
         }
     }

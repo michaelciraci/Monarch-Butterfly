@@ -49,23 +49,19 @@ fn columns<
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn apply<T: FftScalar, const N: usize, const INVERSE: bool, const RADER_INNER: bool>(
+pub(super) fn apply<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
     let kernel: Kernel<T, N> = const {
         #[cfg(target_arch = "x86_64")]
-        let short = if RADER_INNER {
-            None
-        } else {
-            short_first::select::<T, N, INVERSE>()
-        };
+        let short = short_first::select::<T, N, INVERSE>();
         #[cfg(not(target_arch = "x86_64"))]
         let short: Option<Kernel<T, N>> = None;
-        match (short, plan_radix(N, T::Simd::LANES, RADER_INNER)) {
+        match (short, plan_radix(N, T::Simd::LANES)) {
             (Some(kernel), _) => kernel,
             (None, Some(height)) => {
-                with_const!(height, H => plan::<T, N, INVERSE, RADER_INNER, H, { H.div_ceil(4) }>)
+                with_const!(height, H => plan::<T, N, INVERSE, H, { H.div_ceil(4) }>)
             }
             // The compiler also evaluates this for lengths that never get here.
             (None, None) => |_, _| unreachable!(),
@@ -79,7 +75,6 @@ fn plan<
     T: FftScalar,
     const N: usize,
     const INVERSE: bool,
-    const RADER_INNER: bool,
     const HEIGHT: usize,
     const GROUPS: usize,
 >(
@@ -96,14 +91,12 @@ fn plan<
         }
     }
     let kernel: Kernel<T, N> = const {
-        if !single::preferred(N, T::Simd::LANES, RADER_INNER) {
+        if !single::preferred(N, T::Simd::LANES) {
             with_const!(N / HEIGHT, W => {
                 compose::<T, N, INVERSE, HEIGHT, W, GROUPS, { W.div_ceil(4) }>
             })
-        } else if RADER_INNER && crate::planner::sse2_rader_columns(N, T::Simd::LANES) {
-            with_const!(N / HEIGHT, W => single::apply::<T, N, INVERSE, HEIGHT, W, true>)
         } else {
-            with_const!(N / HEIGHT, W => single::apply::<T, N, INVERSE, HEIGHT, W, false>)
+            with_const!(N / HEIGHT, W => single::apply::<T, N, INVERSE, HEIGHT, W>)
         }
     };
     kernel(input, output)
