@@ -9,10 +9,6 @@ mod schedule;
 mod single;
 mod two_by_four;
 
-pub(crate) const fn supports(n: usize) -> bool {
-    n == 8 || schedule::radix(n).is_some()
-}
-
 #[inline(always)]
 pub(crate) fn apply<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],

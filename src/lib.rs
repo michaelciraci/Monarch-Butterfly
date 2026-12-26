@@ -30,7 +30,6 @@ use simd::SimdBackend;
 
 // The planner tunes each length up to here. Longer ones use the staged engine.
 const MAX_LEN: usize = 200;
-const MAX_FACTORS: usize = 8;
 const MAX_SIMD_LANES: usize = 16;
 
 /// Writes the forward FFT of `input` into `output`.

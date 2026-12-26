@@ -1,6 +1,6 @@
 //! Chooses the first of two radices.
 use crate::butterflies::{RADICES, has_butterfly};
-use crate::factors::factorize;
+use crate::factors::radix_sum;
 
 // Radix 25 only fills gaps.
 pub(super) const fn allow_pair(h: usize, w: usize) -> bool {
@@ -36,8 +36,7 @@ pub(super) const fn radix(n: usize) -> Option<usize> {
         if !n.is_multiple_of(h) || w < 4 || !has_butterfly(w) || !allow_pair(h, w) {
             continue;
         }
-        let score = w.div_ceil(4) * h * factorize(h).radix_sum()
-            + h.div_ceil(4) * w * factorize(w).radix_sum();
+        let score = w.div_ceil(4) * h * radix_sum(h) + h.div_ceil(4) * w * radix_sum(w);
         if score < cost {
             best = Some(h);
             cost = score;

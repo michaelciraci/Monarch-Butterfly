@@ -1,8 +1,8 @@
 //! One pass per radix, for any length.
 //!
 //! The first pass reads the input in digit-reversed order and transposes. Later
-//! passes run in place on W adjacent columns. Only the radix is a const argument,
-//! so lengths share the passes.
+//! passes run in place on W adjacent columns. Short transforms specialize the
+//! first few passes for their length. Longer ones share kernels by radix.
 use crate::factors::largest_factor;
 use crate::roots::{fill_roots, round_all};
 use crate::simd::{Interleaved, Pack};
@@ -207,11 +207,8 @@ fn engine<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, const IN
     };
     let tables = T::tables::<Whole<V, W>, N>();
     let later = const { &later_passes::<T, V, W, INV, N>(N) };
-    first(
-        x,
-        y,
-        &tables.blocks[..const { N / chosen::<T>(N, W).radices[0] }],
-    );
+    let columns = const { chosen::<T>(N, W).columns(N) };
+    first(x, y, &tables.blocks[..columns]);
     run_later(later, tables, y);
 }
 

@@ -16,7 +16,7 @@ fn compare<const N: usize, T: FftScalar + FftNum>(tolerance: f64) {
     let mut impulse = vec![sample(0.0, 0.0); N];
     impulse[N / 4] = sample(0.75, -0.25);
 
-    for input in [noise, impulse] {
+    for (signal, input) in [("noise", noise), ("impulse", impulse)] {
         for direction in [FftDirection::Forward, FftDirection::Inverse] {
             let mut actual = vec![sample(f64::NAN, f64::NAN); N];
             match direction {
@@ -37,7 +37,8 @@ fn compare<const N: usize, T: FftScalar + FftNum>(tolerance: f64) {
             let error = (wrong / total).sqrt();
             assert!(
                 error < tolerance,
-                "{direction:?} length {N}: relative error {error:e}"
+                "{} {direction:?} length {N}, {signal}: relative error {error:e} must be below {tolerance:e}",
+                core::any::type_name::<T>()
             );
         }
     }

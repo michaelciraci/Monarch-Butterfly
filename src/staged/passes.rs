@@ -1,8 +1,8 @@
 //! The first pass, which transposes, and the later ones, which run in place.
 use super::lanes::{Lanes, arrange};
-use super::plan::{FirstPass, MAX_PASSES, chosen, length_before};
+use super::plan::{FirstPass, MAX_PASSES, chosen};
 use super::radix::{Port, Work, run, written};
-use super::tables::Tables;
+use super::tables::{Tables, root_counts};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
 use core::mem::MaybeUninit;
@@ -174,9 +174,9 @@ fn read_rows<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
     out
 }
 
-/// One butterfly on W adjacent columns, whose R inputs are `stride` apart. IN and OUT
-/// say whether values are split in memory before and after. HOLD keeps the results in
-/// `bins` instead of writing them back.
+/// One butterfly on W adjacent columns, whose R inputs are `stride` apart.
+/// SPLIT_IN and SPLIT_OUT describe the memory layout. BUFFER_OUTPUT saves the
+/// overlapping last group in `bins` until the other groups have read their inputs.
 struct Group<
     'a,
     T: FftScalar,
@@ -184,9 +184,9 @@ struct Group<
     const W: usize,
     const R: usize,
     const INV: bool,
-    const IN: bool,
-    const OUT: bool,
-    const HOLD: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+    const BUFFER_OUTPUT: bool,
 > {
     data: *mut Complex<T>,
     stride: usize,
@@ -199,17 +199,21 @@ impl<
     const W: usize,
     const R: usize,
     const INV: bool,
-    const IN: bool,
-    const OUT: bool,
-    const HOLD: bool,
-> Port<V> for Group<'_, T, V, W, R, INV, IN, OUT, HOLD>
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+    const BUFFER_OUTPUT: bool,
+> Port<V> for Group<'_, T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, BUFFER_OUTPUT>
 {
     #[inline(always)]
     fn read(&self, r: usize) -> V {
         debug_assert!(r < R);
         // SAFETY: `pass` checks that all R chunks of W samples are in bounds.
         let x = unsafe { &*self.data.add(r * self.stride).cast::<[Complex<T>; W]>() };
-        let x = if IN { V::load_split(x) } else { V::load(x) };
+        let x = if SPLIT_IN {
+            V::load_split(x)
+        } else {
+            V::load(x)
+        };
         if r == 0 {
             x
         } else {
@@ -222,13 +226,13 @@ impl<
     #[inline(always)]
     fn write(&mut self, k: usize, v: V) {
         debug_assert!(k < R);
-        if HOLD {
+        if BUFFER_OUTPUT {
             self.bins[k].write(v);
             return;
         }
         // SAFETY: As in `read`. The port has exclusive access to the data.
         let out = unsafe { &mut *self.data.add(k * self.stride).cast::<[Complex<T>; W]>() };
-        if OUT {
+        if SPLIT_OUT {
             v.store_split(out);
         } else {
             v.store(out);
@@ -274,8 +278,8 @@ fn pass<
     const W: usize,
     const R: usize,
     const INV: bool,
-    const IN: bool,
-    const OUT: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
 >(
     data: &mut [Complex<T>],
     len: usize,
@@ -287,7 +291,7 @@ fn pass<
     // Roots of one group of columns.
     let group = (R - 1) * V::ROWS * W;
     assert!(len > 0 && twiddles.len() == len / W * group);
-    let partial = !IN && !OUT && !len.is_multiple_of(W);
+    let partial = !SPLIT_IN && !SPLIT_OUT && !len.is_multiple_of(W);
     assert!(!partial || len < W || edges.len() == group);
     // `chunks_exact` divides, which is slow for short transforms.
     let mut rest = data;
@@ -306,7 +310,7 @@ fn pass<
             run::<T, V, W, R, INV, _>(&mut port, &mut work);
         }
         for g in 0..len / W {
-            let mut port = Group::<T, V, W, R, INV, IN, OUT, false> {
+            let mut port = Group::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, false> {
                 // SAFETY: g < len / W, so each chunk stays inside its row.
                 data: unsafe { start.add(g * W) },
                 stride: len,
@@ -336,15 +340,15 @@ fn shared_pass<
     const W: usize,
     const R: usize,
     const INV: bool,
-    const IN: bool,
-    const OUT: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
 >(
     data: &mut [Complex<T>],
     len: usize,
     twiddles: &[Complex<T>],
     edges: &[Complex<T>],
 ) {
-    pass::<T, V, W, R, INV, IN, OUT>(data, len, twiddles, edges);
+    pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>(data, len, twiddles, edges);
 }
 
 /// `pass` compiled for step S of length N, which short transforms need.
@@ -355,8 +359,8 @@ fn fixed_pass<
     const W: usize,
     const R: usize,
     const INV: bool,
-    const IN: bool,
-    const OUT: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
     const N: usize,
     const S: usize,
 >(
@@ -366,8 +370,8 @@ fn fixed_pass<
     edges: &[Complex<T>],
 ) {
     let data: &mut [Complex<T>; N] = data.try_into().unwrap();
-    let len = const { length_before::<T>(N, W, S) };
-    pass::<T, V, W, R, INV, IN, OUT>(data, len, twiddles, edges);
+    let len = const { chosen::<T>(N, W).length_before(S) };
+    pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>(data, len, twiddles, edges);
 }
 
 /// `first` compiled for length N.
@@ -412,18 +416,18 @@ const fn select_pass<
     const W: usize,
     const R: usize,
     const INV: bool,
-    const IN: bool,
-    const OUT: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
     const N: usize,
 >(
     s: usize,
     fixed: bool,
 ) -> Pass<T> {
     match s {
-        1 if fixed => fixed_pass::<T, V, W, R, INV, IN, OUT, N, 1>,
-        2 if fixed => fixed_pass::<T, V, W, R, INV, IN, OUT, N, 2>,
-        3 if fixed => fixed_pass::<T, V, W, R, INV, IN, OUT, N, 3>,
-        _ => shared_pass::<T, V, W, R, INV, IN, OUT>,
+        1 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 1>,
+        2 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 2>,
+        3 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 3>,
+        _ => shared_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>,
     }
 }
 
@@ -459,17 +463,9 @@ pub(super) const fn later_passes<
     while s < plan.passes {
         let out = V::SPLIT && len.is_multiple_of(W) && s + 1 < plan.passes;
         let radix = plan.radices[s];
-        // The first input of a radix has no twiddles.
-        let inputs = radix - 1;
-        let edge_roots = if len.is_multiple_of(W) {
-            0
-        } else if len < W {
-            len
-        } else {
-            W * V::ROWS
-        };
-        let twiddles = at + len / W * W * V::ROWS * inputs;
-        let edges = edge + edge_roots * inputs;
+        let (full, partial) = root_counts(len, radix, W, V::ROWS);
+        let twiddles = at + full;
+        let edges = edge + partial;
         steps[s - 1] = Step {
             pass: with_const!(const R = radix; match (split, out) {
                 (true, true) => select_pass::<T, V, W, R, INV, true, true, N>(s, fixed),

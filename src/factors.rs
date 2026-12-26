@@ -1,5 +1,4 @@
 //! Prime factors, and generators for Rader's algorithm.
-use crate::MAX_FACTORS;
 
 /// An index checked at compile time, so that arrays of N need no bounds checks.
 #[derive(Copy, Clone)]
@@ -19,34 +18,15 @@ impl<const N: usize> Below<N> {
     }
 }
 
-#[derive(Copy, Clone)]
-pub(crate) struct Factorization {
-    pub(crate) factors: [usize; MAX_FACTORS],
-    pub(crate) len: usize,
-}
-
-pub(crate) const fn factorize(mut n: usize) -> Factorization {
-    let mut factors = [0; MAX_FACTORS];
-    let mut len = 0;
+/// Sum of prime factors, counting repetitions.
+pub(crate) const fn radix_sum(mut n: usize) -> usize {
+    let mut sum = 0;
     while n > 1 {
         let factor = smallest_factor(n);
-        factors[len] = factor;
-        len += 1;
+        sum += factor;
         n /= factor;
     }
-    Factorization { factors, len }
-}
-
-impl Factorization {
-    pub(crate) const fn radix_sum(self) -> usize {
-        let mut sum = 0;
-        let mut i = 0;
-        while i < self.len {
-            sum += self.factors[i];
-            i += 1;
-        }
-        sum
-    }
+    sum
 }
 
 pub(crate) const fn smallest_factor(n: usize) -> usize {

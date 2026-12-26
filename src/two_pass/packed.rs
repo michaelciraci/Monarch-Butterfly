@@ -3,34 +3,15 @@ use super::Row;
 use crate::butterflies::{butterfly, odd_pair};
 use crate::planner::Kernel;
 use crate::roots::{directed, spread};
-use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar};
 use core::array::from_fn;
 
-const fn supports_four(n: usize) -> bool {
-    n.is_multiple_of(4) && n / 4 > 31 && crate::factors::is_prime(n / 4)
-}
-
-const fn height(n: usize) -> Option<usize> {
-    if supports_four(n) {
-        Some(4)
-    } else if n.is_multiple_of(3) && n / 3 > 31 && crate::factors::is_prime(n / 3) {
-        Some(3)
-    } else {
-        None
-    }
-}
-
-pub(crate) const fn supports(n: usize) -> bool {
-    height(n).is_some()
-}
-
-pub(crate) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>()
--> Option<Kernel<T, N>> {
-    match height(N) {
-        Some(4) => Some(with_const!(const W = N / 4; transform::<T, N, INVERSE, 4, W, { W / 2 }>)),
-        Some(3) => Some(with_const!(const W = N / 3; transform::<T, N, INVERSE, 3, W, { W / 2 }>)),
-        _ => None,
+pub(crate) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
+    match N {
+        141 => transform::<T, N, INVERSE, 3, 47, 23>,
+        177 => transform::<T, N, INVERSE, 3, 59, 29>,
+        188 => transform::<T, N, INVERSE, 4, 47, 23>,
+        _ => panic!("unexpected packed length"),
     }
 }
 
@@ -101,23 +82,9 @@ fn transform<
 }
 
 #[test]
-fn packed_shapes_match_supported_widths() {
-    for n in 1..=crate::MAX_LEN {
-        let expected = [4, 3].into_iter().find(|&h| {
-            n.is_multiple_of(h)
-                && matches!(
-                    n / h,
-                    37 | 41 | 43 | 47 | 53 | 59 | 61 | 67 | 71 | 73 | 79 | 83
-                )
-        });
-        assert_eq!(height(n), expected, "n={n}");
-    }
-}
-
-#[test]
 fn selected_kernels_preserve_bin_order() {
     fn check<const N: usize, const INVERSE: bool>() {
-        let run = const { kernel::<f64, N, INVERSE>() }.unwrap();
+        let run = const { kernel::<f64, N, INVERSE>() };
         let mut input = [Complex::new(0.0, 0.0); N];
         input[1] = Complex::new(1.0, 0.0);
         let mut output = [Complex::new(0.0, 0.0); N];
@@ -127,8 +94,10 @@ fn selected_kernels_preserve_bin_order() {
             assert!((*value - root).norm_sqr() < 1e-20);
         }
     }
-    check::<148, false>();
+    check::<141, false>();
+    check::<141, true>();
+    check::<177, false>();
+    check::<177, true>();
+    check::<188, false>();
     check::<188, true>();
-    check::<111, false>();
-    check::<183, true>();
 }

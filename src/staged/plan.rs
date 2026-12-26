@@ -1,7 +1,7 @@
 //! Chooses the radix of every pass.
 use super::radix::{has_rader, has_radix};
 use crate::Complex;
-use crate::factors::{factorize, is_prime};
+use crate::factors::{is_prime, radix_sum};
 
 pub(super) const MAX_PASSES: usize = 16;
 
@@ -15,7 +15,23 @@ pub struct Plan {
     pub radices: [usize; MAX_PASSES],
     pub passes: usize,
     pub first: FirstPass,
-    pub cost: usize,
+    cost: usize,
+}
+
+impl Plan {
+    pub(super) const fn columns(&self, n: usize) -> usize {
+        n / self.radices[0]
+    }
+
+    /// Length of the transforms joined by this pass.
+    pub(super) const fn length_before(&self, pass: usize) -> usize {
+        let (mut len, mut i) = (1, 0);
+        while i < pass {
+            len *= self.radices[i];
+            i += 1;
+        }
+        len
+    }
 }
 
 const NO_PASSES: Plan = Plan {
@@ -68,7 +84,7 @@ const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
         280 * (r + 2 - registers) / r
     };
     let short = if lanes > 1 && r == 2 { 10 } else { 0 };
-    20 * factorize(r).radix_sum() + 60 + reloads + short
+    20 * radix_sum(r) + 60 + reloads + short
 }
 
 // Decides between orders of the same radices.
@@ -231,17 +247,6 @@ pub(super) const fn chosen<T>(n: usize, lanes: usize) -> Plan {
         return NO_PASSES;
     }
     plan(n, lanes, size_of::<Complex<T>>()).expect("no radix kernels for this length")
-}
-
-// Length of the transforms that pass s joins.
-pub(super) const fn length_before<T>(n: usize, lanes: usize, s: usize) -> usize {
-    let plan = chosen::<T>(n, lanes);
-    let (mut len, mut i) = (1, 0);
-    while i < s {
-        len *= plan.radices[i];
-        i += 1;
-    }
-    len
 }
 
 #[test]
