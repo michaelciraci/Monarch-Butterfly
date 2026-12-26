@@ -1,4 +1,4 @@
-//! Vectors of complex samples, the values that every butterfly works on.
+//! The values that butterflies work on.
 use super::SimdBackend;
 use crate::FftScalar;
 use core::marker::PhantomData;
@@ -6,14 +6,11 @@ use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
 use num_traits::One;
 
-/// Complex samples with elementwise `+` and `-`. All lanes of a butterfly use
-/// the same coefficients.
 pub(crate) trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     type Scalar: FftScalar;
-    /// Whether butterflies should fold sign changes and scales into fused
-    /// multiply-adds. That takes fewer instructions but more registers.
+    /// Whether to fold signs and scales into FMAs, which needs more registers.
     const FUSED: bool = false;
-    /// Whether a turn costs a sign change that a constant factor can absorb.
+    /// Whether a constant factor can absorb the sign of a turn.
     const SIGNED: bool = false;
 
     /// Multiply by -i, or by i for the inverse.
@@ -89,7 +86,6 @@ impl<T: FftScalar, B: SimdBackend<T>> Sub for Pack<T, B> {
         Self::new(self.re - rhs.re, self.im - rhs.im)
     }
 }
-/// The complex product, lane by lane.
 impl<T: FftScalar, B: SimdBackend<T>> Mul for Pack<T, B> {
     type Output = Self;
     #[inline(always)]
@@ -103,10 +99,9 @@ impl<T: FftScalar, B: SimdBackend<T>> Mul for Pack<T, B> {
 
 impl<T: FftScalar, B: SimdBackend<T>> ComplexVector for Pack<T, B> {
     type Scalar = T;
-    // On x86, with half as many registers, this gained nothing.
+    // No gain on x86, which has half as many registers.
     const FUSED: bool = cfg!(target_arch = "aarch64");
 
-    // A turn only swaps the parts, so a plain sum is as short as a fused one.
     #[inline(always)]
     fn add_turned<const INVERSE: bool>(self, other: Self) -> [Self; 2] {
         let x = other.turn::<INVERSE>();

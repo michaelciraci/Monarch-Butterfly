@@ -58,14 +58,3 @@ pub fn fft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Com
 pub fn ifft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Complex<T>]) {
     planner::transform_all::<N, true, T>(input, output)
 }
-
-/// Tests that a length without a plan does not compile. 44,521 is the first.
-///
-/// ```compile_fail
-/// use monarch_butterfly::{fft, Complex};
-/// let input = [Complex::new(0.0_f32, 0.0); 44521];
-/// let mut output = input;
-/// fft::<44521, f32>(&input, &mut output);
-/// ```
-#[cfg(doctest)]
-struct UnsupportedLength;

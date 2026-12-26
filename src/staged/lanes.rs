@@ -1,24 +1,19 @@
-//! How the staged engine holds W samples in registers and in memory.
-use crate::roots::negated;
+//! W samples in registers and in memory.
+use crate::roots::spread;
 use crate::simd::{ComplexVector, Pack, lane_order, load_samples, store_samples};
 use crate::{Complex, FftScalar, SimdBackend};
 
-/// Whether the staged engine keeps both parts of a sample in one register for
-/// length n. `bytes` is the size of a sample. On AVX this was faster for f32,
-/// where a split pair of vectors needs eight columns. In f64 it needs only two
-/// columns instead of four, which pays off until the input and output fill the
-/// 32 KB of a common L1 cache.
+/// Whether both parts of a sample share a register, for samples of `bytes`. Faster
+/// on AVX, in f64 only while the transform fits in the L1 cache.
 pub(super) const fn keeps_interleaved(n: usize, bytes: usize) -> bool {
     cfg!(all(target_arch = "x86_64", target_feature = "avx")) && (bytes == 8 || n < 1024)
 }
 
-/// W complex samples in the registers of one backend, ready for a butterfly.
 pub(super) trait Lanes<T: FftScalar, const W: usize>:
     ComplexVector<Scalar = T> + 'static
 {
-    /// Real and imaginary parts are in separate registers. Between passes that
-    /// divide into full vectors, W samples are then stored as W real values and
-    /// W imaginary values.
+    /// Real and imaginary parts are in separate registers, and stay apart in memory
+    /// between passes that divide into full vectors.
     const SPLIT: bool;
     /// Rows of a `Rotation` in the tables.
     const ROWS: usize = if Self::SPLIT { 1 } else { 2 };
@@ -38,16 +33,15 @@ pub(super) trait Lanes<T: FftScalar, const W: usize>:
     }
     /// Lane j of row i becomes lane i of row j.
     fn transpose(rows: [&Self; W]) -> [Self; W];
-    /// Multiply by W roots in the layout of `arrange`, or by their conjugates
-    /// unless INV is set.
+    /// Multiply by W roots from `arrange`, or by their conjugates unless INV is set.
+    ///
     /// # Safety
     /// `roots` must point to `ROWS` rows.
     unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<T>; W]) -> Self;
 }
 
-/// Roots for W samples, ready to multiply without a shuffle. Split values use
-/// the first row, as W cosines and then W sines. Interleaved values repeat
-/// each cosine in the first row and each sine in the second, first negated.
+/// Roots for W samples. Split values use one row, of W cosines and then W sines.
+/// Interleaved values use the rows of `spread`.
 pub(super) type Rotation<T, const W: usize> = [[Complex<T>; W]; 2];
 
 pub(super) const fn arrange<T: FftScalar, const W: usize>(
@@ -59,7 +53,6 @@ pub(super) const fn arrange<T: FftScalar, const W: usize>(
     while i < W {
         let w = roots[i];
         if split {
-            // Scalar i of the row is a cosine, and scalar W + i a sine.
             if i % 2 == 0 {
                 out[0][i / 2].re = w.re;
             } else {
@@ -71,11 +64,7 @@ pub(super) const fn arrange<T: FftScalar, const W: usize>(
                 out[0][(W + i) / 2].im = w.im;
             }
         } else {
-            out[0][i] = Complex { re: w.re, im: w.re };
-            out[1][i] = Complex {
-                re: negated(w.im),
-                im: w.im,
-            };
+            [out[0][i], out[1][i]] = spread(w);
         }
         i += 1;
     }

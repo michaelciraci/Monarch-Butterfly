@@ -39,6 +39,26 @@ jobs:
           RUSTFLAGS="-C target-cpu=x86-64 -C target-feature=+avx" cargo test --lib
           RUSTFLAGS="-C target-cpu=x86-64-v3" cargo test --lib --test miri_safety
 
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test with the rust-version of Cargo.toml
+        run: |
+          rustup toolchain install 1.98.0 --profile minimal
+          cargo +1.98.0 test --lib --test api
+
+  no_std:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for a target without std
+        run: |
+          rustup target add thumbv7em-none-eabihf
+          cargo build --target thumbv7em-none-eabihf
+
   # Checks for the benchmark code. Timing runs elsewhere.
   benchmarks:
     strategy:

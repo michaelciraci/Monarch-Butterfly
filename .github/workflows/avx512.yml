@@ -4,7 +4,7 @@ name: AVX-512 benchmarks
 on:
   workflow_dispatch:
   push:
-    branches: [convert-proc-macro-to-const-generics]
+    branches: [main, convert-proc-macro-to-const-generics]
     paths:
       - '.github/workflows/avx512.yml'
       - 'src/**'

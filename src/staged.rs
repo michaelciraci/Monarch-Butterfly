@@ -1,13 +1,8 @@
-//! One pass per radix for any length built from the radix kernels.
+//! One pass per radix, for any length.
 //!
-//! Lengths, strides and factors are values computed from N. Only the radix is
-//! a const argument, so every length shares the same passes. The first pass
-//! reads the input in digit-reversed blocks and transposes. Later passes work
-//! in place, with W adjacent columns per butterfly, and end in natural order.
-//!
-//! [`mod@plan`] picks the radices, [`tables`] holds what a transform reads,
-//! [`passes`] runs them and [`radix`] has the butterflies. [`large`] handles
-//! primes above `MAX_LEN`.
+//! The first pass reads the input in digit-reversed order and transposes. Later
+//! passes run in place on W adjacent columns. Only the radix is a const argument,
+//! so lengths share the passes.
 use crate::factors::largest_factor;
 use crate::roots::{fill_roots, round_all};
 use crate::simd::{Interleaved, Pack};
@@ -32,7 +27,7 @@ pub use plan::{FirstPass, plan};
 pub(crate) use radix::{Powers, stage_roots};
 pub use tables::Tables;
 
-/// The large prime at a level of nesting for length n, or 0.
+/// The large prime at a level of nesting, or 0.
 const fn large_prime(mut n: usize, level: usize) -> usize {
     let mut i = 0;
     loop {
@@ -48,20 +43,19 @@ const fn large_prime(mut n: usize, level: usize) -> usize {
     }
 }
 
-/// The constant tables of one transform, for the `Statics` borrows.
 pub trait StagedTables<T: 'static, const N: usize> {
     const TABLES: Tables<T, N>;
     /// Only for large primes.
     const CONVOLUTION: Convolution<T, N>;
 }
 
-/// A first pass over columns whose length is a prime above `MAX_LEN`.
+/// A first pass over columns of a prime length above `MAX_LEN`.
 trait Columns<T, const N: usize> {
-    /// How many large primes may still follow through P - 1.
+    /// How many levels may follow.
     const DEPTH: usize;
     /// The sample in each position of a column.
     const LOAD: [u32; N];
-    /// Transforms one column after another, each already in load order.
+    /// Transforms columns that are in load order.
     const RUN: Start<T>;
 }
 
@@ -73,13 +67,11 @@ impl<T, const N: usize> Columns<T, N> for NoColumns {
     const RUN: Start<T> = |_| unreachable!();
 }
 
-/// One level of large primes: a convolution of length P - 1, whose own first
-/// pass can use the next level.
+/// A convolution of length P - 1, whose first pass can use the next level.
 struct Large<T, V, Next, const W: usize, const N: usize, const INV: bool>(
     PhantomData<(T, V, Next)>,
 );
 
-// The convolution always runs forward transforms, so inner levels do too.
 type Inner<T, V, Next, const W: usize, const N: usize> = Large<T, V, Next, W, N, false>;
 type Fifth<T, V, const W: usize, const N: usize> = Inner<T, V, NoColumns, W, N>;
 type Fourth<T, V, const W: usize, const N: usize> = Inner<T, V, Fifth<T, V, W, N>, W, N>;
@@ -142,7 +134,6 @@ impl<
     const TABLES: Tables<T, N> = Tables::new::<V, W>(Self::M, &roots(Self::M));
     const CONVOLUTION: Convolution<T, N> = {
         let schedule = &Self::SCHEDULE;
-        // Both directions share the forward inner transform.
         let inner = Large::<T, V, Next, W, N, false>::inner;
         Convolution::new(schedule, round_all(&schedule.factors), inner)
     };
@@ -168,7 +159,6 @@ const fn roots<T: FftScalar, const N: usize>(n: usize) -> [Complex<T>; N] {
     round_all(&roots)
 }
 
-/// A first pass with a prime above `MAX_LEN`.
 #[inline(never)]
 fn large_first<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, const INV: bool>(
     input: &[Complex<T>],
@@ -187,7 +177,6 @@ fn large_first<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, con
     }
 }
 
-/// The tables of the transform of length N itself.
 struct Whole<V, const W: usize>(PhantomData<V>);
 impl<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize> StagedTables<T, N>
     for Whole<V, W>
@@ -196,13 +185,12 @@ impl<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize> StagedTables<
     const CONVOLUTION: Convolution<T, N> = panic!("only large primes have one");
 }
 
-/// The staged transform with W samples per value V.
+/// The transform with W samples per value V.
 fn engine<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, const INV: bool>(
     x: &[Complex<T>],
     y: &mut [Complex<T>],
 ) {
     assert!(x.len() == N && y.len() == N);
-    // Selecting in a const block instantiates one first pass.
     let first: First<T> = const {
         let plan = chosen::<T>(N, W);
         match plan.first {
@@ -232,13 +220,11 @@ pub const fn lanes<T: FftScalar>(n: usize) -> usize {
     }
 }
 
-/// An FFT of any length whose factors all have kernels.
 #[inline(always)]
 pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
     x: &[Complex<T>],
     y: &mut [Complex<T>],
 ) {
-    // Stable Rust needs literal widths.
     let run: fn(&[Complex<T>], &mut [Complex<T>]) = const {
         match (keeps_interleaved(N, size_of::<Complex<T>>()), lanes::<T>(N)) {
             (true, 2) => engine::<T, Interleaved<T, true>, 2, N, INV>,
@@ -257,9 +243,7 @@ mod tests {
     use super::*;
     use crate::{FftRoots, simd::ScalarBackend};
 
-    // Small enough for Miri. 98 and 343 pad with eight lanes, 135 overlaps
-    // its last columns and 64 divides into full vectors throughout. 74 runs
-    // its first pass one column at a time.
+    // Covers padded, overlapping and whole vectors, and is small enough for Miri.
     #[test]
     fn matches_the_definition() {
         fn check<const N: usize, const INV: bool>() {
@@ -271,7 +255,6 @@ mod tests {
             let mut y32 = [Complex::new(f32::NAN, f32::NAN); N];
             transform::<f64, N, INV>(&x, &mut y);
             transform::<f32, N, INV>(&single, &mut y32);
-            // Targets without vectors use one lane.
             let mut one_lane = y;
             engine::<f64, Pack<f64, ScalarBackend<f64>>, 1, N, INV>(&x, &mut one_lane);
             for k in 0..N {
@@ -292,7 +275,7 @@ mod tests {
         check::<135, false>();
         check::<343, true>();
         check::<74, false>();
-        // 211 is a prime above MAX_LEN, and 467 leads to 233.
+        // Large primes, nested for 467.
         check::<211, true>();
         if !cfg!(miri) {
             check::<422, false>();

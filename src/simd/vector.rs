@@ -1,12 +1,7 @@
-//! The native registers. Each type is one register with `+`, `-` and `*`.
+//! The native registers.
 //!
-//! Only arithmetic needs intrinsics. LLVM cannot rebuild vectors from plain
-//! arrays once a butterfly gets deep, and code using them takes about twice as
-//! long. For a single shuffle, `pick` states which lane goes where and LLVM
-//! chooses the instruction. A transpose takes several steps, which LLVM would
-//! merge into slower shuffles of four registers, so its steps are intrinsics.
-//! So is `splat`. LLVM can turn an array of equal values into a call to
-//! `memset_pattern16`, which made some transforms ten times slower.
+//! Arithmetic, transposes and `splat` are intrinsics, because LLVM generates much
+//! slower code for them from plain arrays. Single shuffles go through `pick`.
 use super::SimdBackend;
 use crate::{Complex, FftScalar};
 use core::array::from_fn;
@@ -142,8 +137,7 @@ macro_rules! vector {
     };
 }
 
-// Transposes. `interleave` works within 128-bit halves, so AVX first pairs the
-// halves, which leaves one smaller square in each.
+// AVX first pairs the 128-bit halves, which leaves one smaller square in each.
 #[inline(always)]
 fn square2<T: FftScalar, V: SimdBackend<T>>([a, b]: [V; 2]) -> [V; 2] {
     let (a, b) = a.interleave(b);
@@ -158,7 +152,6 @@ fn square4<T: FftScalar, V: SimdBackend<T>>([a, b, c, d]: [V; 4]) -> [V; 4] {
     [a, b, c, d]
 }
 
-/// Two samples per row, for f32 in 128 bits.
 #[inline(always)]
 fn samples2<V: SimdBackend<f32>>([a, b]: [V; 2]) -> [V; 2] {
     [

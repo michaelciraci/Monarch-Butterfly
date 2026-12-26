@@ -9,7 +9,6 @@ const ARM: bool = cfg!(target_arch = "aarch64");
 const AVX: bool = cfg!(target_feature = "avx");
 const FMA: bool = crate::simd::USE_FMA;
 
-// The routes of lengths 1 to 200.
 macro_rules! routes {
     ($t:ty) => {
         routes!(@tens $t, 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19)
@@ -22,7 +21,7 @@ macro_rules! routes {
     };
 }
 
-/// The pattern described at the top of `planner.rs`.
+/// The table at the top of `planner.rs`.
 fn pattern(n: usize, lanes: usize) -> Route {
     let p = largest_factor(n);
     if n == 1 {
@@ -64,7 +63,7 @@ fn pattern(n: usize, lanes: usize) -> Route {
     }
 }
 
-/// The measured exceptions to `pattern`, for f32 and f64.
+/// Exceptions to `pattern`, for f32 and f64.
 fn exceptions() -> [Vec<(Route, &'static [usize])>; 2] {
     use Route::*;
     if ARM {

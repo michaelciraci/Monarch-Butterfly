@@ -7,7 +7,7 @@ use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
 use core::mem::MaybeUninit;
 
-// Finish the early passes on one block of this size before the next block.
+// Early passes finish one block of this size before the next.
 const CACHE_BYTES: usize = 16 * 1024;
 
 struct Input<'a, T: FftScalar, V, const W: usize, const R: usize> {
@@ -35,8 +35,7 @@ impl<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize> Port<V>
 
 pub(super) type First<T> = fn(&[Complex<T>], &mut [Complex<T>], &[u32]);
 
-// Transpose the bins of W transforms into rows of R samples, one per lane.
-// Values stay split if R divides into full vectors.
+// Transpose the bins of W transforms into rows of R samples.
 #[inline(always)]
 fn write_rows<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
     bins: &[V; R],
@@ -81,7 +80,7 @@ fn first<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize, const INV
         bins: [MaybeUninit::uninit(); R],
     };
     for base in (0..columns).step_by(W) {
-        // The input is immutable, so the last group can repeat columns.
+        // The last group can repeat columns.
         let base = base.min(columns - W);
         port.base = base;
         run::<T, V, W, R, INV, _>(&mut port, &mut work);
@@ -146,7 +145,7 @@ pub(super) fn start<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize
     }
 }
 
-// Rows of R samples, with row i in lane i of every value.
+// Reads rows of R samples, with row i in lane i.
 #[inline(always)]
 fn read_rows<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
     data: &[Complex<T>],
@@ -154,8 +153,7 @@ fn read_rows<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
     let mut out = [V::zero(); R];
     for tile in (0..R).step_by(W) {
         let row = if R < W { 0 } else { tile.min(R - W) };
-        // Loads and transposes each permute lanes. Undo both by reading rows
-        // in the lane order.
+        // Loads and transposes permute lanes. This order undoes both.
         let rows: [V; W] = core::array::from_fn(|i| {
             let block = &data[V::ORDER[i] * R + row..];
             if R < W {
@@ -176,8 +174,8 @@ fn read_rows<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize>(
     out
 }
 
-// One group of W columns, `stride` apart. SPLIT groups hold W real values and
-// then W imaginary values. HOLD keeps the results in `bins` instead.
+// One group of W columns, `stride` apart. IN and OUT say whether values are split in
+// memory. HOLD keeps the results in `bins`.
 struct Group<
     'a,
     T: FftScalar,
@@ -288,10 +286,9 @@ fn pass<
     // Roots of one group of columns.
     let group = (R - 1) * V::ROWS * W;
     assert!(len > 0 && twiddles.len() == len / W * group);
-    // Partial groups are never split, since `len` is not a multiple of W.
     let partial = !IN && !OUT && !len.is_multiple_of(W);
     assert!(!partial || len < W || edges.len() == group);
-    // `chunks_exact` would divide, which short transforms notice.
+    // `chunks_exact` divides, which is slow for short transforms.
     let mut rest = data;
     while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
         rest = after;
@@ -330,7 +327,7 @@ fn pass<
     }
 }
 
-/// `pass` for any length, shared by every transform that uses the radix.
+/// `pass` for any length.
 #[inline(never)]
 fn shared_pass<
     T: FftScalar,
@@ -349,8 +346,7 @@ fn shared_pass<
     pass::<T, V, W, R, INV, IN, OUT>(data, len, twiddles, edges);
 }
 
-/// `pass` compiled for step S of length N. Short transforms spend a third of
-/// their instructions on strides and bounds otherwise.
+/// `pass` compiled for step S of length N, which short transforms need.
 #[inline(never)]
 fn fixed_pass<
     T: FftScalar,
@@ -397,11 +393,10 @@ pub(super) struct Later<T: FftScalar> {
     steps: [Step<T>; MAX_PASSES],
 }
 
-/// One pass, with everything it needs worked out in advance.
 #[derive(Copy, Clone)]
 struct Step<T: FftScalar> {
     pass: Pass<T>,
-    /// Length of the transforms it joins, and of those it makes.
+    /// Lengths before and after the pass.
     len: usize,
     joined: usize,
     /// Ranges of the tables.
@@ -431,9 +426,8 @@ const fn select_pass<
     }
 }
 
-/// Every pass after the first, for length n.
-///
-/// Passes are compiled for their lengths if n is N and fits in the cache.
+/// Every pass after the first, for length n. They are compiled for their lengths if
+/// n is N and fits in the cache.
 pub(super) const fn later<
     T: FftScalar,
     V: Lanes<T, W>,
@@ -443,7 +437,7 @@ pub(super) const fn later<
 >(
     n: usize,
 ) -> Later<T> {
-    // Microcontrollers share them instead, to save flash.
+    // Not on microcontrollers, to save flash.
     let fixed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
         && n == N
         && n * size_of::<Complex<T>>() <= CACHE_BYTES;
@@ -458,8 +452,7 @@ pub(super) const fn later<
         edges: (0, 0),
     }; MAX_PASSES];
     let (mut at, mut edge) = (0, 0);
-    // Values stay split between passes that divide into full vectors. The
-    // standalone kernels always finish interleaved.
+    // Standalone kernels always finish interleaved.
     let mut split = V::SPLIT && matches!(plan.first, FirstPass::Lanes) && len.is_multiple_of(W);
     let mut s = 1;
     while s < plan.passes {
@@ -510,7 +503,7 @@ pub(super) fn join<T: FftScalar, const N: usize>(
         (step.pass)(data, step.len, twiddles, edges);
     };
     let mut steps = &later.steps[..later.count];
-    // Finish the passes that fit in the cache on one block before the next.
+    // Finish these passes on one block before the next.
     let limit = CACHE_BYTES / size_of::<Complex<T>>();
     if y.len() > limit {
         let fit = steps.iter().take_while(|step| step.joined <= limit).count();

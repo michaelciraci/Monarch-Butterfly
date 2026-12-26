@@ -1,18 +1,12 @@
-//! Turns a length into a constant that can be used in const arguments.
-
-/// Evaluates `$body` with `$P` defined as a constant equal to `$value`.
+/// Evaluates `$body` with `$P` as a constant equal to `$value`.
 ///
-/// Stable Rust rejects `{ N - 1 }` as a const argument if N is a generic
-/// parameter, even through an associated const. It accepts `{ P - 1 }` for a
-/// constant P with a literal value, so this has one `match` arm per literal:
+/// Stable Rust rejects `{ N - 1 }` as a const argument if N is generic, but accepts
+/// `{ P - 1 }` for a literal constant P. So this has one `match` arm per literal:
+/// the butterflies and the primes up to `MAX_LEN`.
 ///
 /// ```ignore
 /// const { with_const!(N, P => convolve::<N, { P - 1 }>) }
 /// ```
-///
-/// Use it in a const block or const fn that returns a function pointer. Then
-/// only the chosen function is compiled. The literals are the lengths of all
-/// butterflies and every prime up to `MAX_LEN`. Other values panic.
 macro_rules! with_const {
     ($value:expr, $P:ident => $body:expr) => {
         $crate::with_const::with_const!(@arms $value, $P => $body,

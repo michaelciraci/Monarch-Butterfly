@@ -1,7 +1,4 @@
-//! Radix kernels: one short transform in every SIMD lane.
-//!
-//! Most radices are a single butterfly. Radix 16 runs as 2 x 8 to limit live
-//! registers. Primes beyond the butterfly catalogue use Rader's algorithm.
+//! One short transform in every SIMD lane.
 use super::lanes::Lanes;
 use crate::butterflies::{has_butterfly, inlined_butterfly as butterfly};
 use crate::factors::{Below, is_prime};
@@ -12,8 +9,7 @@ use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar};
 use core::mem::MaybeUninit;
 
-// The most even split into two butterflies, for Rader's inner transform.
-// With 16 registers, the larger one runs first, without twiddles.
+// The most even split into two butterflies. On x86 the larger one runs first.
 const fn split(n: usize) -> Option<(usize, usize)> {
     let mut best = None;
     let mut p = 2;
@@ -34,18 +30,16 @@ pub(super) const fn has_rader(r: usize) -> bool {
     r > 2 && r <= crate::MAX_LEN && is_prime(r) && split(r - 1).is_some()
 }
 
-/// Primes whose length N - 1 has no split. They use the direct kernel.
+/// Primes without a split of N - 1.
 const fn uses_direct(r: usize) -> bool {
     r >= 37 && r <= crate::MAX_LEN && is_prime(r) && !has_rader(r)
 }
 
-/// Whether a pass can use this radix.
 pub(super) const fn has_radix(r: usize) -> bool {
     has_butterfly(r) || has_rader(r) || uses_direct(r)
 }
 
-/// Storage that is written before it is read. Clearing it would cost a call to
-/// `memset` in every pass, which short transforms notice.
+/// Storage that is written before it is read. Clearing it would be slow.
 pub(super) type Work<V, const D: usize> = [MaybeUninit<V>; D];
 
 /// # Safety
@@ -57,8 +51,7 @@ pub(super) unsafe fn written<V, const D: usize>(work: &Work<V, D>) -> &[V; D] {
 }
 
 /// Where a kernel reads its inputs and writes its bins. Kernels finish reading
-/// before they write, so both ends can share storage. Applying the caller's
-/// loads, twiddles and stores here avoids copying each column twice.
+/// before they write, so both can share storage.
 pub(super) trait Port<V> {
     fn read(&self, i: usize) -> V;
     fn write(&mut self, k: usize, v: V);
@@ -75,7 +68,7 @@ impl<V: Copy, const D: usize> Port<V> for [V; D] {
     }
 }
 
-/// Rows u of w^(u * j) for a stage that joins R transforms of length S.
+/// Rows u of w^(u * j), to join R transforms of length S.
 pub(crate) const fn stage_roots<
     T: FftScalar,
     const D: usize,
@@ -98,7 +91,7 @@ pub(crate) const fn stage_roots<
     table
 }
 
-// Join R transforms of length S at bin u. Bin zero needs no twiddles.
+// Join R transforms of length S at bin u.
 #[inline(always)]
 fn join<V: ComplexVector, const D: usize, const INV: bool, const S: usize, const R: usize>(
     u: usize,
@@ -118,8 +111,7 @@ fn join<V: ComplexVector, const D: usize, const INV: bool, const S: usize, const
     )
 }
 
-// Iterate over bins by reference throughout. Consuming a long array by value
-// makes LLVM copy the iterator with overlapping stores, which stalls.
+// Iterates by reference, because LLVM copies long arrays taken by value.
 #[inline(always)]
 fn one<V: ComplexVector, const D: usize, const INV: bool>(io: &mut impl Port<V>) {
     let bins = butterfly::<_, D, INV, D, _>(
@@ -131,8 +123,7 @@ fn one<V: ComplexVector, const D: usize, const INV: bool>(io: &mut impl Port<V>)
     }
 }
 
-// A named function, because LLVM outlines a closure that several lengths share.
-// Every column would then pass through memory.
+// A named function, because LLVM would not inline a closure.
 #[inline(always)]
 fn whole<V: ComplexVector, const D: usize, const INV: bool, IO: Port<V>>(
     io: &mut IO,
@@ -141,7 +132,7 @@ fn whole<V: ComplexVector, const D: usize, const INV: bool, IO: Port<V>>(
     one::<_, D, INV>(io);
 }
 
-/// Decimation in time with D = P * Q.
+/// Two stages, with D = P * Q.
 #[inline(always)]
 fn two<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const Q: usize>(
     io: &mut impl Port<V>,
@@ -155,7 +146,6 @@ fn two<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const 
             |i| io.read(i * Q + j),
         ));
     }
-    // Each bin u takes one value from every row.
     #[allow(clippy::needless_range_loop)]
     for u in 0..P {
         let bins = join::<_, D, INV, P, Q>(
@@ -170,7 +160,7 @@ fn two<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const 
     }
 }
 
-// Read Rader's inputs in the scalar planner's order and keep its bins.
+// Reads the inputs in the order of `Rader::POWERS`.
 struct Permuted<'a, IO, V, const D: usize, const M: usize> {
     outer: &'a IO,
     powers: &'a [Below<D>; M],
@@ -187,7 +177,6 @@ impl<V: Copy, IO: Port<V>, const D: usize, const M: usize> Port<V> for Permuted<
     }
 }
 
-// Reuse the scalar planner's exact permutation and normalized spectrum.
 #[inline(always)]
 fn prime<
     V: ComplexVector,
@@ -244,8 +233,7 @@ impl<T: FftScalar, const D: usize> Powers<T, D> {
     };
 }
 
-/// Symmetric sums over pairs taken in the order of a primitive root, as in
-/// `primes::cyclic`, but with one transform per lane.
+/// `primes::cyclic` with one transform per lane.
 #[inline(always)]
 fn direct<V: ComplexVector, const D: usize, const INV: bool>(
     io: &mut impl Port<V>,
@@ -253,10 +241,9 @@ fn direct<V: ComplexVector, const D: usize, const INV: bool>(
     powers: &[Below<D>],
     roots: &[[V::Scalar; 2]],
 ) {
-    // Bins that share a pass over the samples. Each needs four accumulators.
+    // Bins per pass over the samples. Each needs four registers.
     const BINS: usize = if cfg!(target_arch = "aarch64") { 4 } else { 3 };
     let half = D / 2;
-    // One check here removes those in the loops.
     assert!(powers.len() == D && roots.len() == D);
     let first = io.read(0);
     let mut dc = first;
@@ -292,7 +279,7 @@ fn direct<V: ComplexVector, const D: usize, const INV: bool>(
     }
 }
 
-// The two factors of Rader's inner length. Other lengths never use the result.
+// The two factors of Rader's inner length.
 const fn rader_split(p: usize) -> (usize, usize) {
     match split(p - 1) {
         Some(factors) => factors,
@@ -300,8 +287,8 @@ const fn rader_split(p: usize) -> (usize, usize) {
     }
 }
 
-/// One D-point transform per SIMD lane. `work` holds values between stages.
-/// Every bin from 0 to D - 1 is written at least once.
+/// One D-point transform per SIMD lane, which writes every bin. `work` holds values
+/// between stages.
 #[inline(always)]
 pub(super) fn run<
     T: FftScalar,
@@ -314,10 +301,9 @@ pub(super) fn run<
     io: &mut IO,
     work: &mut Work<V, D>,
 ) {
-    // Selecting in a const block instantiates one kernel.
     let run: fn(&mut IO, &mut Work<V, D>) = const {
         if D == 16 && V::SPLIT {
-            // Split values fill two registers each, so this goes through memory.
+            // Split values take two registers each.
             two::<_, D, INV, 2, 8>
         } else if D == 16 {
             two::<_, D, INV, 4, 4>

@@ -1,11 +1,10 @@
-//! Complex samples next to their imaginary parts, as they are in memory.
+//! Samples as they are in memory, with both parts next to each other.
 use super::{ComplexVector, SimdBackend};
 use crate::FftScalar;
 use core::ops::{Add, Sub};
 use num_complex::Complex;
 
-/// One register, which holds half as many samples as it has lanes. FUSED is
-/// `ComplexVector::FUSED` on targets with FMA.
+/// One register of samples. FUSED asks for `ComplexVector::FUSED`.
 pub(crate) struct Interleaved<T: FftScalar, const FUSED: bool>(pub(crate) T::Simd);
 
 impl<T: FftScalar, const FUSED: bool> Copy for Interleaved<T, FUSED> {}
@@ -16,8 +15,7 @@ impl<T: FftScalar, const FUSED: bool> Clone for Interleaved<T, FUSED> {
 }
 
 impl<T: FftScalar, const FUSED: bool> Interleaved<T, FUSED> {
-    /// Multiply by roots whose parts are repeated across each pair of lanes. The
-    /// signs go into the roots, where they cost nothing if those are constants.
+    /// Multiply by roots whose parts are repeated across each pair of lanes.
     #[inline(always)]
     pub(crate) fn product(self, re: T::Simd, im: T::Simd) -> Self {
         self.signed_product(re, im.negate_alternate::<true>())
@@ -76,7 +74,6 @@ impl<T: FftScalar, const FUSED: bool> ComplexVector for Interleaved<T, FUSED> {
     }
     #[inline(always)]
     fn turned_mul_add<const INVERSE: bool>(self, factor: T, acc: Self) -> [Self; 2] {
-        // The signs of the turn go into the constant.
         let swapped = self.0.swap_parts();
         [factor, -factor].map(
             #[inline(always)]

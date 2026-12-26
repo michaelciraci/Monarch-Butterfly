@@ -1,18 +1,14 @@
-//! Direct prime transforms whose coefficients fit in two short tables.
+//! Direct prime transforms with two short coefficient tables.
 //!
-//! Let g generate the nonzero residues modulo N, and H = (N - 1) / 2. Then
-//! g^(i + H) = -g^i, so i in 0..H picks one sample from every symmetric pair.
-//! Taking bins in the same order, pair i meets bin k at root g^(i + k). One
-//! table of N - 1 roots, read at i + k, replaces an H x H matrix that would
-//! outgrow the L1 cache.
+//! Samples and bins are in the order of powers of a generator g. Then sample i
+//! meets bin k at root g^(i + k), which one table of N - 1 roots holds.
 use super::Rader;
 use crate::simd::{gather, scatter};
 use crate::{Complex, FftRoots, FftScalar, MAX_LEN, MAX_SIMD_LANES, SimdBackend};
 use core::mem::MaybeUninit;
 
-/// Cosines and sines at g^i, repeated far enough to fill the last vector.
-/// Aligned to stay within one page. Every bin slides over the table, and a
-/// page boundary inside it made some builds up to 40% slower.
+/// Cosines and sines at g^i, repeated to fill the last vector. Page aligned,
+/// because crossing a page made some builds up to 40% slower.
 #[repr(align(4096))]
 pub struct CyclicRoots<T>([[T; MAX_LEN + MAX_SIMD_LANES]; 2]);
 
@@ -28,8 +24,7 @@ pub(crate) const fn roots<T: FftScalar, const N: usize>() -> CyclicRoots<T> {
     CyclicRoots(table)
 }
 
-// Four accumulators per vector of bins. Leave registers for the samples and
-// coefficients.
+// Vectors of bins per pass. Each needs four registers.
 const BLOCK: usize = if cfg!(target_arch = "aarch64") { 4 } else { 3 };
 
 /// Bins g^k and -g^k, with real and imaginary parts apart.
@@ -122,7 +117,7 @@ fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
         low: [[T::zero(); N]; 2],
         high: [[T::zero(); N]; 2],
     };
-    // Spread the vectors evenly. A block of one would wait on its own sums.
+    // Spread the vectors evenly, since a block of one is slow.
     let vectors = half.div_ceil(T::Simd::LANES);
     let blocks = vectors.div_ceil(BLOCK);
     let mut k = 0;

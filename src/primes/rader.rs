@@ -1,4 +1,4 @@
-//! Prime transforms via cyclic convolution.
+//! Rader's algorithm: a prime transform as a cyclic convolution of length N - 1.
 use crate::factors::{Below, generator, is_prime};
 use crate::planner::{Kernel, PADDED_RADER};
 use crate::roots::Roots;
@@ -7,12 +7,9 @@ use crate::with_const::with_const;
 use crate::{Complex, FftScalar, SimdBackend};
 use core::mem::MaybeUninit;
 
-// Rader reduces a prime-length transform to a cyclic convolution of length N-1.
-// The table of powers has N elements because stable Rust cannot express N-1 as a
-// generic array length.
 pub(crate) struct Rader<const N: usize, const INVERSE: bool>;
 
-/// Starts on a cache line, so that vectors never straddle two.
+/// Aligned so that vectors never straddle two cache lines.
 #[repr(align(64))]
 struct Buffer<S, const M: usize>([S; M]);
 
@@ -34,10 +31,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         values
     };
 
-    /// Normalized transform of the convolution kernel at M points, computed once
-    /// because it does not depend on the input. If M is above N - 1, a second
-    /// copy of the kernel wraps around the end, so that the first N - 1 results
-    /// of the longer convolution are those of the original one.
+    /// The convolution kernel after an M-point transform, normalized. If M is above
+    /// N - 1, the kernel wraps around the end.
     pub(crate) const fn spectrum<const M: usize>() -> [Complex<f64>; M] {
         let mut spectrum = [Complex::new(0.0, 0.0); M];
         let mut k = 0;
@@ -59,39 +54,36 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                 }
                 t += 1;
             }
-            // Normalize here, before anything is rounded.
             spectrum[k] = Complex::new(re / M as f64, im / M as f64);
             k += 1;
         }
         spectrum
     }
 
-    /// The convolution at length N - 1.
     #[inline(always)]
     pub(crate) fn run<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         let run: Kernel<T, N> = const { with_const!(N, P => Self::convolve::<T, { P - 1 }>) };
         run(input, output);
     }
 
-    /// The same at a longer length with a fast transform.
     pub(crate) fn run_padded<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         Self::convolve::<T, PADDED_RADER>(input, output);
     }
 
-    // A second forward transform replaces the inverse. It returns the same
-    // results in reverse order, which is ascending powers of the generator.
+    // The second transform is forward too. Its results in reverse order are those of
+    // the inverse.
     fn convolve<T: FftScalar, const M: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
     ) {
-        // Registers hold up to four samples, and `multiply` needs one of two to finish.
+        // So that `multiply` leaves no rest.
         const { assert!(M.is_multiple_of(2)) }
         const { assert!(Self::ACTIVE && (M == Self::LEN || M >= 2 * Self::LEN - 1)) }
         let zero = Complex::new(T::zero(), T::zero());
         let powers = &Self::POWERS[..Self::LEN];
         let mut values = Buffer([const { MaybeUninit::uninit() }; M]);
         let mut longer;
-        // The output holds the spectrum, unless padding makes that longer.
+        // The output holds the spectrum if it fits.
         let spectrum = match output.first_chunk_mut::<M>() {
             Some(spectrum) => spectrum,
             None => {
@@ -105,7 +97,6 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         // SAFETY: Both parts are initialized now.
         let values = unsafe { &mut *(&raw mut values.0).cast::<[Complex<T>; M]>() };
         forward(values, spectrum);
-        // The inner DC bin already sums every sample except input[0].
         let dc = input[0] + spectrum[0];
         let kernel = T::rader_kernel::<N, M, INVERSE>();
         let at = multiply::<T, T::Simd>(spectrum, kernel.each_ref().map(|row| &row[..]), 0);
@@ -125,8 +116,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     }
 }
 
-/// Multiplies whole registers of samples from `at` on by the rows of `spread`,
-/// and returns where the rest starts.
+/// Multiplies whole registers of samples from `at` on, and returns where the rest
+/// starts.
 #[inline(always)]
 fn multiply<T: FftScalar, V: SimdBackend<T>>(
     x: &mut [Complex<T>],
@@ -157,8 +148,7 @@ fn multiply<T: FftScalar, V: SimdBackend<T>>(
     at
 }
 
-// One copy for both calls. Two inlined copies would share their butterfly
-// closures, and LLVM then passes every register of those through memory.
+// Not inlined. Two inlined copies are up to twice as slow.
 #[inline(never)]
 fn forward<T: FftScalar, const M: usize>(input: &[Complex<T>; M], output: &mut [Complex<T>; M]) {
     let run = const { crate::planner::kernel::<M, false, T>() };

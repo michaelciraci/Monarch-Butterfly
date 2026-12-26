@@ -1,5 +1,4 @@
-//! One column at a time, for registers that hold one sample. The output holds
-//! the matrix between the passes, and few values are live at once.
+//! One column at a time, with the matrix in the output.
 use super::schedule::radix;
 use crate::butterflies::butterfly;
 use crate::planner::Kernel;
@@ -53,8 +52,6 @@ fn apply<
             output[index] = value.0.first_sample();
         }
     }
-    // Each complete strided transform is read before writing its bins back
-    // to disjoint residues modulo HEIGHT.
     for bin in 0..HEIGHT {
         let bins = butterfly::<_, N, INVERSE, WIDTH, _>(|i| load(&output[i * HEIGHT + bin]));
         for (i, value) in bins.into_iter().enumerate() {

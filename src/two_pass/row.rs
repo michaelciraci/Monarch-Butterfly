@@ -1,5 +1,4 @@
-//! Four interleaved complex numbers: one AVX register for f32 or two for f64.
-//! The same layout works with smaller vector widths.
+//! Four samples, in registers of any width.
 use crate::roots::scalar_twiddle;
 use crate::simd::ComplexVector;
 use crate::{Complex, FftScalar, SimdBackend};

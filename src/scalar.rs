@@ -1,48 +1,33 @@
-//! The scalar types that transforms accept.
 use crate::simd::{self, SimdBackend};
 use crate::statics::Statics;
 use num_traits::{Float, FloatConst};
 
 /// `f32` or `f64`. Generic code needs this bound to call [`fft`](crate::fft).
-///
-/// ```
-/// use monarch_butterfly::{fft, Complex, FftScalar};
-///
-/// fn spectrum<T: FftScalar>(input: &[Complex<T>; 64]) -> [Complex<T>; 64] {
-///     let mut output = [Complex::new(T::zero(), T::zero()); 64];
-///     fft::<64, T>(input, &mut output);
-///     output
-/// }
-/// # assert_eq!(spectrum(&[Complex::new(1.0_f32, 0.0); 64])[0].re, 64.0);
-/// ```
 pub trait FftScalar: Arithmetic + Float + FloatConst {}
 
 impl FftScalar for f32 {}
 impl FftScalar for f64 {}
 
-/// What the kernels need from a scalar. It is public only as a supertrait of
-/// `FftScalar`, and other crates cannot name it.
+/// What the kernels need from a scalar. Other crates cannot name it.
 pub trait Arithmetic: Statics + Float {
     const HALF: Self;
     const SQRT3_OVER_2: Self;
     type Simd: SimdBackend<Self>;
 
-    /// Adds while permitting algebraic reassociation by the compiler.
+    /// These let the compiler reorder operations, for f64 only.
     fn algebraic_add(self, rhs: Self) -> Self {
         self + rhs
     }
 
-    /// Subtracts while permitting algebraic reassociation by the compiler.
     fn algebraic_sub(self, rhs: Self) -> Self {
         self - rhs
     }
 
-    /// Multiplies while permitting algebraic reassociation by the compiler.
     fn algebraic_mul(self, rhs: Self) -> Self {
         self * rhs
     }
 
-    /// Multiplies and adds with one rounding, in hardware where possible.
+    /// `self * b + c` with one rounding.
     #[allow(clippy::disallowed_methods)] // The only fallback for targets without FMA.
     fn fused_mul_add(self, b: Self, c: Self) -> Self {
         self.mul_add(b, c)

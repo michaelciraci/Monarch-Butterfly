@@ -1,13 +1,11 @@
 //! Rader's algorithm for primes above `MAX_LEN`, inside the output buffer.
 //!
-//! A transform of prime length P is a cyclic convolution of length M = P - 1.
-//! Both of its M-point transforms are the same forward staged FFT, run in
-//! place on samples that are already in block order. The permutations between
-//! steps follow their cycles, so nothing needs storage beyond the P output
-//! samples. M can have a large prime factor itself, which nests these steps.
+//! Both transforms of length M = P - 1 are the same forward FFT, run in place. The
+//! permutations follow their cycles, so nothing needs more storage. M can have a
+//! large prime factor itself, which nests these steps.
 //!
-//! Lengths here are values, because stable Rust cannot name P - 1 as a const
-//! argument. Arrays have the length N of the whole transform instead.
+//! Arrays have the length N of the whole transform, because stable Rust cannot name
+//! P - 1 as a const argument.
 use crate::factors::generator;
 use crate::roots::fill_roots;
 use crate::{Complex, FftScalar};
@@ -15,8 +13,8 @@ use crate::{Complex, FftScalar};
 // Marks the last position of each cycle.
 const END: u32 = 1 << 31;
 
-/// Moves samples within a buffer, scaling each one. Every listed position
-/// receives the sample from the next one, and the last closes its cycle.
+/// Moves and scales samples in place. Every position receives the sample from the
+/// next one, and the last closes its cycle.
 struct Moves<T, const N: usize> {
     positions: [u32; N],
     factors: [Complex<T>; N],
@@ -43,7 +41,6 @@ impl<T: FftScalar, const N: usize> Moves<T, N> {
         };
         for (&entry, &w) in moves {
             let at = (entry & !END) as usize;
-            // The first sample of a cycle is overwritten before its use.
             let start = match first {
                 None => data[at],
                 Some(start) => {
@@ -99,15 +96,14 @@ const fn product(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
 
 const ZERO: Complex<f64> = Complex { re: 0.0, im: 0.0 };
 
-// Four rows hold the power of two above 2N.
+// Room for the power of two above 2N.
 type Padded<const N: usize> = [[Complex<f64>; N]; 4];
 
-// The compiler rejects constants that take too many steps, counting calls and
-// loop iterations. So the two transforms below join two radix-2 stages per
-// loop and have no calls inside.
+// The compiler limits the calls and iterations of a constant. So the next two
+// functions join two radix-2 stages per loop, without calls.
 
-/// Transform of `size` samples, a power of two, into bit-reversed order.
-/// `roots` has those of the inverse.
+/// Transform of `size` samples, a power of two, into bit-reversed order. `roots`
+/// are those of the inverse.
 const fn forward(x: &mut [Complex<f64>], roots: &[Complex<f64>], size: usize) {
     let mut len = size;
     while len >= 4 {
@@ -122,7 +118,6 @@ const fn forward(x: &mut [Complex<f64>], roots: &[Complex<f64>], size: usize) {
                 let (sum_re, sum_im) = (a.re + c.re, a.im + c.im);
                 let (diff_re, diff_im) = (a.re - c.re, a.im - c.im);
                 let (other_re, other_im) = (b.re + d.re, b.im + d.im);
-                // The other difference, times -i.
                 let (turn_re, turn_im) = (b.im - d.im, d.re - b.re);
                 x[i] = Complex {
                     re: sum_re + other_re,
@@ -176,7 +171,6 @@ const fn backward(x: &mut [Complex<f64>], roots: &[Complex<f64>], size: usize) {
                 let (sum_re, sum_im) = (a.re + b_re, a.im + b_im);
                 let (diff_re, diff_im) = (a.re - b_re, a.im - b_im);
                 let (other_re, other_im) = (c_re + d_re, c_im + d_im);
-                // The other difference, times i.
                 let (turn_re, turn_im) = (d_im - c_im, c_re - d_re);
                 x[i] = Complex {
                     re: sum_re + other_re,
@@ -219,8 +213,7 @@ const fn pairs(x: &mut [Complex<f64>], size: usize) {
     }
 }
 
-/// Forward transform of the first `len` samples with Bluestein's algorithm,
-/// which takes the compiler about as long for any length.
+/// Forward transform of the first `len` samples with Bluestein's algorithm.
 const fn spectrum<const N: usize>(mut x: [Complex<f64>; N], len: usize) -> [Complex<f64>; N] {
     let size = (2 * len).next_power_of_two();
     let mut roots: Padded<N> = [[ZERO; N]; 4];
@@ -300,8 +293,7 @@ pub(super) const fn schedule<const N: usize>(
     let (mut i, mut value) = (0, 1);
     while i < m {
         powers[i] = value;
-        // The kernel at -i is the root at g^i. Samples are roots over M, which
-        // normalizes the inverse inner transform.
+        // Dividing by M here normalizes the inverse transform.
         let w = roots[value];
         let im = if inverse { w.im } else { -w.im };
         kernel[(m - i) % m] = Complex {
@@ -319,8 +311,7 @@ pub(super) const fn schedule<const N: usize>(
     while i < m {
         load[i + 1] = powers[order[i] as usize] as u32;
         source[i] = order[i] as usize;
-        // A forward transform in place of the inverse reverses the result, so
-        // position i holds the bin at g^i.
+        // The second transform is forward too, which reverses its results.
         finish[powers[i] - 1] = i;
         i += 1;
     }
@@ -347,7 +338,6 @@ pub struct Convolution<T: 'static, const N: usize> {
 }
 
 impl<T: FftScalar, const N: usize> Convolution<T, N> {
-    /// `factors` are those of the schedule, rounded to T.
     pub(super) const fn new(
         schedule: &Schedule<N>,
         factors: [Complex<T>; N],
@@ -366,7 +356,7 @@ impl<T: FftScalar, const N: usize> Convolution<T, N> {
         }
     }
 
-    /// Transform a prime number of samples that are in `Schedule::load` order.
+    /// Transform P samples that are in `Schedule::load` order.
     #[inline(always)]
     pub(super) fn run(&self, data: &mut [Complex<T>]) {
         let (dc, rest) = data.split_first_mut().unwrap();
@@ -374,7 +364,7 @@ impl<T: FftScalar, const N: usize> Convolution<T, N> {
         (self.inner)(rest);
         *dc = first + rest[0];
         self.product.run::<true>(rest);
-        // Position zero always holds bin zero, which reaches every output.
+        // This reaches every output.
         rest[0] = rest[0] + first;
         (self.inner)(rest);
         self.finish.run::<false>(rest);

@@ -1,4 +1,4 @@
-//! Pack three or four independent large prime transforms into SIMD rows.
+//! Three or four times a large prime, with the short transform across lanes.
 use super::Row;
 use crate::butterflies::{butterfly, odd_pair};
 use crate::planner::Kernel;
@@ -48,7 +48,6 @@ fn transform<
     const {
         assert!(N == H * W && W == 2 * HALF + 1);
     }
-    // Twiddles of each column, in the rows of `spread`.
     let twiddles = &const {
         let all = directed::<T, N, INV>(<T as FftRoots<N>>::VALUES);
         let mut table = [[[all[0]; 4]; 2]; W];
@@ -64,7 +63,7 @@ fn transform<
         }
         table
     };
-    // Three rows pad the last lane. Only the live lanes reach the output.
+    // With three rows, the last lane is padding.
     let rows: [Row<T>; W] = from_fn(|c| {
         let bins = butterfly::<_, N, INV, H, _>(|i| Row([input[i * W + c]; 4]));
         let row = Row(from_fn(|lane| bins[lane.min(H - 1)].0[0]));
@@ -77,8 +76,7 @@ fn transform<
     let mut store = |k: usize, row: Row<T>| {
         output[k * H..(k + 1) * H].copy_from_slice(&row.0[..H]);
     };
-    // Symmetric input pairs contribute to both k and W-k. Keep the
-    // frequency loop rolled and read contiguous coefficients per bin.
+    // Symmetric input pairs contribute to both k and W - k.
     let roots = &const {
         let mut table = [[<T as FftRoots<N>>::VALUES[0]; HALF]; HALF];
         let mut i = 0;

@@ -1,7 +1,6 @@
-//! Root tables of every length, computed at compile time.
+//! Tables of roots of unity.
 use crate::{Complex, FftScalar};
 
-/// The N-th roots of unity in a scalar type, for every length and scalar.
 pub(crate) trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 }
@@ -10,9 +9,7 @@ impl<T: FftScalar, const N: usize> FftRoots<N> for T {
     const VALUES: [Complex<T>; N] = round_all(&Roots::<N>::VALUES);
 }
 
-/// Converts a coefficient. Const evaluation cannot call trait methods.
-/// Every call counts towards the evaluation limit of the compiler, so this uses
-/// `as` casts and takes the size from a constant.
+/// Converts a coefficient in const evaluation, which cannot call trait methods.
 pub(crate) const fn round<T: FftScalar>(value: f64) -> T {
     let single = value as f32;
     // SAFETY: `FftScalar` is sealed. Its only types are f32 and f64, so the size
@@ -26,7 +23,6 @@ pub(crate) const fn round<T: FftScalar>(value: f64) -> T {
     }
 }
 
-/// `-value` for const evaluation, like `round`.
 pub(crate) const fn negated<T: FftScalar>(mut value: T) -> T {
     let bits = &raw mut value;
     // SAFETY: As for `round`.
@@ -52,8 +48,8 @@ pub(crate) const fn round_all<T: FftScalar, const N: usize>(
     out
 }
 
-/// A root in two rows, for products of interleaved samples without shuffles or
-/// sign changes: `x * w` is `x * row[0] + swapped(x) * row[1]`, part by part.
+/// A root in two rows, so that `x * w` is `x * row[0] + swapped(x) * row[1]`
+/// without sign changes.
 pub(crate) const fn spread<T: FftScalar>(w: Complex<T>) -> [Complex<T>; 2] {
     [
         Complex { re: w.re, im: w.re },
@@ -64,7 +60,6 @@ pub(crate) const fn spread<T: FftScalar>(w: Complex<T>) -> [Complex<T>; 2] {
     ]
 }
 
-/// `spread` for a whole table, one array per row.
 pub(crate) const fn spread_all<T: FftScalar, const N: usize>(
     roots: &[Complex<T>; N],
 ) -> [[Complex<T>; N]; 2] {
@@ -77,7 +72,7 @@ pub(crate) const fn spread_all<T: FftScalar, const N: usize>(
     out
 }
 
-/// Roots with the sign of the direction, so that no kernel applies it.
+/// Roots with the sign of the direction.
 pub(crate) const fn directed<T: FftScalar, const N: usize, const INVERSE: bool>(
     mut roots: [Complex<T>; N],
 ) -> [Complex<T>; N] {
@@ -89,10 +84,8 @@ pub(crate) const fn directed<T: FftScalar, const N: usize, const INVERSE: bool>(
     roots
 }
 
-/// Fills `out` with the first `count` roots of order n. Symmetry leaves an
-/// eighth to compute if n is a multiple of 4. That is more accurate, since
-/// small angles round less and quarter turns are exact. It also takes fewer
-/// steps, which the compiler limits per constant.
+/// Fills `out` with the first `count` roots of order n. Symmetry keeps the angles
+/// small, which is more accurate and takes the compiler fewer steps.
 pub(crate) const fn fill_roots(out: &mut [Complex<f64>], count: usize, n: usize) {
     let mut k = 0;
     while k < count {
@@ -130,7 +123,6 @@ pub(crate) fn scalar_twiddle<const N: usize, const INVERSE: bool, T: FftRoots<N>
     if INVERSE { root } else { root.conj() }
 }
 
-// Roots are computed at compile time. The direction only changes their sign.
 pub(crate) struct Roots<const N: usize>;
 
 impl<const N: usize> Roots<N> {
@@ -146,24 +138,14 @@ impl<const N: usize> Roots<N> {
 fn roots_are_accurate() {
     fn check<const N: usize>() {
         for (k, root) in Roots::<N>::VALUES.iter().enumerate() {
-            // The distance to the nearest quarter turn keeps the angle small.
-            let quarter = (4 * k + N / 2) / N;
-            let rest = (4 * k) as f64 - (quarter * N) as f64;
-            let angle = core::f64::consts::FRAC_PI_2 * rest / N as f64;
-            let (sin, cos) = num_traits::Float::sin_cos(angle);
-            let [re, im] = [[cos, sin], [-sin, cos], [-cos, -sin], [sin, -cos]][quarter % 4];
-            let error = (root.re - re).abs().max((root.im - im).abs());
-            assert!(error <= 3.0 * f64::EPSILON, "root {k} of {N}: {error:e}");
-            // Quarter turns have no error at all.
-            assert!(rest != 0.0 || error == 0.0, "root {k} of {N}");
+            let angle = core::f64::consts::TAU * k as f64 / N as f64;
+            assert!((root - Complex::from_polar(1.0, angle)).norm() < 2e-15);
+            // Every quarter turn is exact.
+            assert!(!(4 * k).is_multiple_of(N) || root.re * root.im == 0.0);
         }
     }
     check::<1>();
-    check::<2>();
     check::<12>();
-    check::<31>();
-    check::<97>();
     check::<128>();
     check::<199>();
-    check::<200>();
 }

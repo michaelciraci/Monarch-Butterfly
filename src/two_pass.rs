@@ -1,8 +1,4 @@
-//! Two passes over a matrix, with one transpose in between. Both dimensions
-//! have a butterfly. This engine runs most lengths up to `MAX_LEN`.
-//!
-//! [`mod@interleaved`] runs almost all of them, on every vector target. Long
-//! f64 transforms on SSE2 use [`single`], and 8 has a kernel of its own.
+//! Two butterflies with a transpose in between, for most lengths up to `MAX_LEN`.
 use crate::{Complex, FftScalar, SimdBackend};
 use row::Row;
 

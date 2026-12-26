@@ -1,20 +1,17 @@
-//! Compile-time dispatch. [`route`] names the kernel for every length.
+//! Chooses the kernel for every length at compile time.
 //!
-//! The largest prime factor P of the length N decides almost everything up to
-//! 200. The first row that applies wins:
+//! The largest prime factor P decides almost everything up to 200. The first row
+//! that applies wins:
 //!
 //! | N | Route |
 //! |---|---|
 //! | 9, and primes up to 31 | `Broadcast`, if a register holds enough bins |
 //! | 2, 4, 6, and up to 31 if a register holds one sample or less | `Butterfly` |
-//! | other composite, P up to 31 | `TwoPass` |
+//! | other composite, P up to 31 | `TwoPass`, or `Staged` without vectors |
 //! | composite, P from 37 | `Staged` |
 //! | prime, from 37 | `Rader`, or `Cyclic` if (N - 1) / 2 is prime too |
 //!
-//! Rader starts at 53 with FMA, 37 on other x86 and 61 elsewhere. Targets without
-//! vectors use `Staged` in place of `TwoPass`. `tests.rs` checks this pattern and
-//! lists the exceptions of each backend. Choices that follow timings on
-//! particular CPUs are in [`measured`].
+//! [`measured`] and `tests.rs` list the exceptions.
 use crate::butterflies::{self, has_butterfly};
 use crate::factors::{factorize, is_prime};
 use crate::primes::{Rader, broadcast, cyclic};
@@ -26,26 +23,20 @@ mod tests;
 
 pub(crate) use measured::*;
 
-/// The kernel that runs a standalone transform.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
-    /// Length 1.
     Identity,
-    /// 9 and short primes, with several bins in each register.
+    /// Several bins in each register.
     Broadcast,
-    /// One butterfly from the shared catalogue.
     Butterfly,
-    /// Two butterflies with a transpose in between.
     TwoPass,
-    /// One pass per radix, for long transforms and large prime factors.
     Staged,
-    /// Three or four times a prime.
     Packed,
-    /// Primes as a cyclic convolution of length N - 1.
+    /// A cyclic convolution of length N - 1.
     Rader,
-    /// The same, at a longer convenient length.
+    /// The same, padded to a faster length.
     PaddedRader,
-    /// Primes directly, with compact coefficient tables.
+    /// A direct sum with compact tables.
     Cyclic,
 }
 
@@ -55,12 +46,10 @@ pub(crate) const fn is_staged<T: FftScalar, const N: usize>() -> bool {
         && staged::plan(N, staged::lanes::<T>(N), size_of::<Complex<T>>()).is_some()
 }
 
-/// Chooses the kernel. The first rule that applies wins.
 pub(crate) const fn route<const N: usize, T: FftScalar>() -> Route {
     if N == 1 {
         Route::Identity
     } else if (is_prime(N) || N == 9) && broadcast::supports::<T>(N) {
-        // Two passes take longer for 9, and less time for the other odd composites.
         Route::Broadcast
     } else if prefer_butterfly(N, T::Simd::LANES) {
         Route::Butterfly
@@ -83,7 +72,7 @@ pub(crate) const fn route<const N: usize, T: FftScalar>() -> Route {
 
 pub(crate) type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
-// Choosing the function in const evaluation instantiates that one only.
+// Selected in a const block, so that only one function is compiled.
 pub(crate) const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() -> Kernel<T, N> {
     assert!(N >= 1, "FFT length must be at least 1");
     assert!(
@@ -115,7 +104,7 @@ fn staged<const N: usize, const INVERSE: bool, T: FftScalar>(
     staged::transform::<T, N, INVERSE>(input, output)
 }
 
-// A plain function, so that LLVM decides whether to inline the kernel.
+// Not inlined by hand. LLVM decides.
 fn packed<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
@@ -124,7 +113,6 @@ fn packed<const N: usize, const INVERSE: bool, T: FftScalar>(
     run(input, output)
 }
 
-/// Transforms exactly N samples.
 #[inline(always)]
 pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>],
@@ -138,8 +126,7 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftScalar>(
     run(input, output)
 }
 
-/// Transforms every block of N samples. A single block skips the loop, which
-/// takes longer than the shortest transforms.
+/// Transforms every block of N samples. A single one skips the slower loop.
 #[inline(always)]
 pub(crate) fn transform_all<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>],
@@ -152,9 +139,7 @@ pub(crate) fn transform_all<const N: usize, const INVERSE: bool, T: FftScalar>(
     }
 }
 
-/// Checks both lengths before writing. Running one transform per SIMD lane
-/// instead was slower for most lengths, because blocks need a transpose at both
-/// ends.
+/// Not one transform per SIMD lane, which was slower for most lengths.
 #[inline(never)]
 fn blocks<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>],
@@ -175,23 +160,18 @@ fn blocks<const N: usize, const INVERSE: bool, T: FftScalar>(
     }
 }
 
-/// Whether one butterfly runs the whole length. That wastes no lanes if a
-/// register holds one sample, or one part of it.
+/// Whether one butterfly runs the whole length without wasting lanes.
 const fn prefer_butterfly(n: usize, lanes: usize) -> bool {
     matches!(n, 2 | 4 | 6)
         || match lanes {
             1 => has_butterfly(n),
-            // Two passes were faster for 16 and for the longer composites.
             2 => has_butterfly(n) && n >= 10 && n != 16 && (n <= 24 || is_prime(n)),
             _ => false,
         }
 }
 
-/// Whether the staged engine runs this length. Above `MAX_LEN` nothing else
-/// can, and without vectors nothing else joins butterflies. Otherwise, the
-/// engine runs a large prime factor P one column at a time in its own kernel.
-/// That beats vectors of columns once P is large enough.
-/// `lanes` is the number of scalars in a vector, of `scalar` bytes each.
+/// Whether the staged engine runs this length: all above `MAX_LEN`, and those with
+/// a large prime factor. A vector has `lanes` scalars of `scalar` bytes.
 pub(crate) const fn prefer_staged(n: usize, lanes: usize, scalar: usize) -> bool {
     if n > MAX_LEN {
         return true;
@@ -210,14 +190,11 @@ pub(crate) const fn prefer_staged(n: usize, lanes: usize, scalar: usize) -> bool
     if p >= 37 {
         return !(sse2 && sse2_packed(n));
     }
-    // Only few columns gain in f64 on SSE2. In f32 on ARM, the older plans
-    // have to split more than one vector of columns.
+    // From timings.
     p >= 29 && (sse2 && scalar == 8 && columns <= 3 || arm && scalar == 4 && columns > lanes)
 }
 
-/// Whether a prime should use Rader's convolution of length N - 1. That needs
-/// two fast transforms, which twice a prime does not have. The first length
-/// follows timings, since faster direct sums pay off for longer.
+/// Whether a prime uses Rader. Twice a prime has no fast transform for it.
 const fn prefer_rader(n: usize) -> bool {
     let first = if !cfg!(target_arch = "x86_64") {
         61
@@ -229,8 +206,7 @@ const fn prefer_rader(n: usize) -> bool {
     n >= first && is_prime(n) && !is_prime(n / 2)
 }
 
-/// Whether to use Rader with a longer convolution. FMA makes the direct kernel
-/// as fast.
+/// Whether to pad Rader. With FMA, the direct kernel is as fast.
 const fn prefer_padded_rader(n: usize) -> bool {
     cfg!(target_arch = "x86_64") && !crate::simd::USE_FMA && matches!(n, 167 | 179)
 }

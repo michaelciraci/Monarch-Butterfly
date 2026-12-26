@@ -1,11 +1,9 @@
-//! Length 8 in rows of four samples.
+//! Length 8, with both four-point transforms side by side.
 use super::Row;
 use crate::simd::ComplexVector;
 use crate::{Complex, FftScalar};
 use core::array::from_fn;
 
-// The two four-point transforms fit side by side. Pair each even bin
-// with its odd neighbor so the last add/sub produces contiguous outputs.
 #[inline(always)]
 pub(super) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],

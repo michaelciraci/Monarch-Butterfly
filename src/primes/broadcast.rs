@@ -1,8 +1,7 @@
 //! Short odd transforms with several bins in each register.
 //!
-//! Every register of bins needs the same sums: the first sample, plus one
-//! multiple of the sum and the difference of each symmetric pair. So the pairs
-//! are repeated across a register, and only the coefficients differ by lane.
+//! Every bin adds up the same symmetric pairs, so each pair is repeated across a
+//! register and only the coefficients differ by lane.
 use crate::butterflies::unrolled;
 use crate::planner::Kernel;
 use crate::roots::{Roots, round};
@@ -10,7 +9,6 @@ use crate::{Complex, FftScalar, SimdBackend};
 
 const MAX_PAIRS: usize = 15;
 const MAX_LANES: usize = 8;
-/// Enough for every length up to 31, unless registers hold one sample.
 const MAX_REGISTERS: usize = 8;
 
 /// Registers for the bins from 1 to N / 2.
@@ -18,14 +16,12 @@ const fn registers(n: usize, lanes: usize) -> usize {
     (n / 2).div_ceil(lanes / 2)
 }
 
-/// Whether the bins fit into registers with this many lanes. None of them may
-/// reach past the last bin.
+/// Whether the bins fit into registers without reaching past the last one.
 const fn fits(n: usize, lanes: usize) -> bool {
     let count = registers(n, lanes);
     count <= MAX_REGISTERS && count * (lanes / 2) < n
 }
 
-/// Whether this kernel can run length n.
 pub(crate) const fn supports<T: FftScalar>(n: usize) -> bool {
     n % 2 == 1
         && n >= 3
@@ -38,7 +34,7 @@ pub(crate) fn run<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    // Three samples do not fill a register of four.
+    // Length 3 needs the narrow registers.
     let run = const {
         if fits(N, T::Simd::LANES) {
             kernel::<T, T::Simd, N, INVERSE>()
@@ -64,8 +60,7 @@ const fn kernel<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: 
     }
 }
 
-/// Coefficients of a pair for the samples of bins from `bin` on. A turn swaps
-/// the parts of each difference, and the sines include its signs.
+/// Coefficients of a pair for the bins from `bin` on, signed for the direction.
 #[inline(always)]
 fn coefficients<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: bool>(
     pair: usize,
@@ -146,8 +141,7 @@ fn transform<
                 #[inline(always)]
                 |lane| V::LANES - 2 - lane / 2 * 2 + lane % 2,
             );
-            // Lanes past bin N / 2 hold the next bins, so stores that overlap
-            // agree up to rounding.
+            // Stores can overlap, but write the same bins.
             // SAFETY: `fits` keeps 1 + R * samples within N, and Complex<T> is
             // a repr(C) pair.
             unsafe {

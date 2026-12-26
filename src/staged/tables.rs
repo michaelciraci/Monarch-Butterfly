@@ -1,4 +1,4 @@
-//! Twiddles and the input order, computed at compile time.
+//! Twiddles and input order.
 use super::lanes::{Lanes, arrange};
 use super::plan::{FirstPass, chosen};
 use crate::{Complex, FftScalar};
@@ -11,15 +11,12 @@ const fn push<T: Copy, const N: usize>(out: &mut Flat<T, N>, at: &mut usize, val
     *at += 1;
 }
 
-/// Everything a transform reads. Later passes need fewer than N twiddles in
-/// total, in groups of W per radix input.
-/// Interleaved values store both rows of each `Rotation`, and split ones the
-/// first. Blocks shorter than W keep plain roots.
+/// Everything a transform reads. Twiddles are in groups of W per radix input, as
+/// `Rotation` stores them.
 #[repr(C, align(64))]
 pub struct Tables<T, const N: usize> {
     pub(super) twiddles: Flat<T, N>,
-    /// The last W columns of passes that do not divide into full vectors, or
-    /// all of them in natural order if there are fewer than W.
+    /// The last W columns of partial passes, or all if there are fewer.
     pub(super) edges: Flat<T, N>,
     /// Output block for each column of the first pass.
     pub(super) blocks: [u32; N],
@@ -45,7 +42,6 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
             let mut base = 0;
             while base < len {
                 let full = base + W <= len;
-                // An edge repeats earlier columns if there are enough.
                 let first = if full { base } else { len.saturating_sub(W) };
                 let count = if len < W { len } else { W };
                 let mut r = 1;
@@ -99,7 +95,6 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
     }
 
     /// The sample each position starts with when the first pass is in place.
-    /// `load` orders the samples within a column for a nested large prime.
     pub(super) const fn order(&self, n: usize, lanes: usize, load: &[u32; N]) -> [u32; N] {
         let plan = chosen::<T>(n, lanes);
         let mut order = [0; N];

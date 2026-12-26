@@ -1,8 +1,5 @@
-//! Small butterflies shared by every engine. They are written once for any
-//! [`ComplexVector`], so the caller decides what a lane holds.
-//!
-//! `catalogue` has one for every length in [`RADICES`]. `butterfly`
-//! and `inlined_butterfly` run it, and differ only in how LLVM inlines it.
+//! Short transforms shared by every engine, written once for any
+//! [`ComplexVector`].
 use crate::planner::FUSED_RADIX3;
 use crate::roots::scalar_twiddle;
 use crate::scalar::Arithmetic;
@@ -11,7 +8,6 @@ use crate::{Complex, FftScalar};
 use core::array::from_fn;
 use num_traits::FloatConst;
 
-/// The lengths that `catalogue` has a butterfly for.
 pub(crate) const RADICES: &[usize] = &[
     2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 28, 29, 31,
 ];
@@ -55,7 +51,7 @@ pub(crate) fn eight<V: ComplexVector, const INVERSE: bool>(
     let [a, b, c, d] = even;
     let [c, g] = c.add_turned::<INVERSE>(g);
     let (b, f, d, h) = if V::FUSED {
-        // The turns without their scale, which the sums below apply.
+        // Turns without their scale, which the sums below apply.
         let [f, _] = f.add_turned::<INVERSE>(f);
         let [_, h] = h.add_turned::<INVERSE>(h);
         let s = V::Scalar::FRAC_1_SQRT_2();
@@ -73,8 +69,7 @@ pub(crate) fn eight<V: ComplexVector, const INVERSE: bool>(
     [a + e, b, c, d, a - e, f, g, h]
 }
 
-// A 16-point column transform by decimation in frequency. The sums
-// produce even bins and the rotated differences produce odd bins.
+// Decimation in frequency: sums give even bins, differences odd ones.
 #[inline(always)]
 pub(crate) fn sixteen<V: ComplexVector, const N: usize, const INVERSE: bool>(
     [a, b, c, d]: [[V; 4]; 4],
@@ -121,7 +116,6 @@ pub(crate) fn three<V: ComplexVector, const INVERSE: bool>(a: V, b: V, c: V) -> 
     let sum = b + c;
     let even = sum.mul_add(-V::Scalar::HALF, a);
     if FUSED_RADIX3 {
-        // Two independent multiply-adds replace one scale and two dependent adds.
         let [x, y] = (b - c).turned_mul_add::<INVERSE>(V::Scalar::SQRT3_OVER_2, even);
         return [a + sum, x, y];
     }
@@ -129,7 +123,7 @@ pub(crate) fn three<V: ComplexVector, const INVERSE: bool>(a: V, b: V, c: V) -> 
     [a + sum, even + odd, even - odd]
 }
 
-// Good-Thomas with n = 3a + 2b (mod 6) and k indexed by (k mod 2, k mod 3).
+// Good-Thomas, 2 x 3.
 #[inline(always)]
 pub(crate) fn six<V: ComplexVector, const INVERSE: bool>([a, b, c, d, e, f]: [V; 6]) -> [V; 6] {
     let even = three::<_, INVERSE>(a + d, c + f, e + b);
@@ -137,8 +131,7 @@ pub(crate) fn six<V: ComplexVector, const INVERSE: bool>([a, b, c, d, e, f]: [V;
     [even[0], odd[1], even[2], odd[0], even[1], odd[2]]
 }
 
-// Three radix-3 transforms down the columns of a 3×3 matrix, followed by
-// three across the rows. Each lane holds an independent 9-point transform.
+// Two passes of radix 3.
 #[inline(always)]
 pub(crate) fn nine<V: ComplexVector, const N: usize, const INVERSE: bool>(
     [a, b, c, d, e, f, g, h, i]: [V; 9],
@@ -153,8 +146,7 @@ pub(crate) fn nine<V: ComplexVector, const N: usize, const INVERSE: bool>(
     [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]]
 }
 
-// Use a 3×4 Good-Thomas permutation. Read from either the
-// input matrix or the three transposed tiles of the 12×12 transform.
+// Good-Thomas, 3 x 4.
 #[inline(always)]
 pub(crate) fn twelve<V: ComplexVector, const INVERSE: bool>(at: impl Fn(usize) -> V) -> [V; 12] {
     let a = four::<_, INVERSE>([at(0), at(3), at(6), at(9)]);
@@ -175,7 +167,6 @@ pub(crate) fn five<V: ComplexVector, const N: usize, const INVERSE: bool>(
     let w2 = scalar_twiddle::<N, true, V::Scalar>(2 * (N / 5));
     let (s1, s2) = (b + e, c + d);
     let (d1, d2) = (b - e, c - d);
-    // Bins k and 5-k share the cosine sum and have opposite sine terms.
     let cosine = |p, q| s2.mul_add(q, s1.mul_add(p, a));
     let sine = |p, q| turned_sum::<_, INVERSE, 2>(&[d1, d2], [p, q]);
     let (c1, c2) = (cosine(w1.re, w2.re), cosine(w2.re, w1.re));
@@ -189,8 +180,7 @@ pub(crate) fn five<V: ComplexVector, const N: usize, const INVERSE: bool>(
     ]
 }
 
-// Two shared radix-5 passes. The first frequency is the low base-5
-// digit of the final bin. Only the inner 4 by 4 block needs twiddles.
+// Two passes of radix 5.
 #[inline(always)]
 pub(crate) fn twenty_five<V: ComplexVector, const N: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
@@ -226,7 +216,7 @@ pub(crate) fn twenty_five<V: ComplexVector, const N: usize, const INVERSE: bool>
     )
 }
 
-// Good-Thomas with n = 5a + 2b (mod 10). Bin k uses (k mod 2, k mod 5).
+// Good-Thomas, 2 x 5.
 #[inline(always)]
 pub(crate) fn ten<V: ComplexVector, const N: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
@@ -240,8 +230,7 @@ pub(crate) fn ten<V: ComplexVector, const N: usize, const INVERSE: bool>(
     ]
 }
 
-// Odd DFTs share sums and differences of opposite samples. The two
-// outputs of each pair differ only by the sign of the rotated sine sum.
+// Bins k and LEN - k share their sums and differ in one sign.
 #[inline(always)]
 pub(crate) fn odd<
     V: ComplexVector,
@@ -307,7 +296,7 @@ fn turned_sum<V: ComplexVector, const INVERSE: bool, const K: usize>(
     factors: [V::Scalar; K],
 ) -> V {
     if V::SIGNED {
-        // Bins share the turned values, and the signs go into the factors.
+        // The signs go into the factors.
         let mut sum = values[0].turned_scaled::<INVERSE>(factors[0]);
         for j in 1..K {
             sum = values[j].turned_add::<INVERSE>(factors[j], sum);
@@ -321,12 +310,9 @@ fn turned_sum<V: ComplexVector, const INVERSE: bool, const K: usize>(
     sum.turn::<INVERSE>()
 }
 
-/// Selects the butterfly of length LEN, a function that reads its inputs with
-/// `at`. Roots come from the table of the whole transform, so LEN must divide N.
-///
-/// Call this in a const block. Then only the chosen function is compiled, and
-/// LLVM sees a direct call. The arms are named functions, because LLVM does not
-/// always inline closures here.
+/// The butterfly of length LEN, which must divide N. Call this in a const block, so
+/// that only one is compiled. The arms are functions, because LLVM does not always
+/// inline closures here.
 const fn catalogue<
     V: ComplexVector,
     const N: usize,
@@ -356,8 +342,8 @@ const fn catalogue<
     }
 }
 
-/// The lengths with a butterfly of their own. UNROLL reads the inputs with
-/// `unrolled`, because LLVM can outline the library's `from_fn`.
+/// Lengths with a butterfly of their own. UNROLL avoids `from_fn`, which LLVM can
+/// outline.
 #[inline(always)]
 fn short<
     V: ComplexVector,
@@ -400,7 +386,7 @@ fn short<
     }
 }
 
-// Both lengths are equal. The compiler cannot see that LEN is 5 in the arm for 5.
+// Both lengths are equal, which the compiler cannot see.
 #[inline(always)]
 fn resize<V: Copy, const FROM: usize, const TO: usize>(bins: [V; FROM]) -> [V; TO] {
     *bins.first_chunk().unwrap()
@@ -422,7 +408,7 @@ pub(crate) fn butterfly<
 >(
     at: F,
 ) -> [V; LEN] {
-    // A direct call gives LLVM other choices and changed many kernels.
+    // A direct call changed many kernels.
     let run: fn(F) -> [V; LEN] = const {
         |at| {
             let run = const { catalogue::<V, N, INVERSE, LEN, false, F>() };
@@ -432,8 +418,7 @@ pub(crate) fn butterfly<
     run(at)
 }
 
-/// `butterfly` that is always inlined. LLVM outlines one that several lengths
-/// share, and then returns every column through memory.
+/// `butterfly` that is always inlined. LLVM may outline a shared one.
 #[inline(always)]
 pub(crate) fn inlined_butterfly<
     V: ComplexVector,
@@ -448,13 +433,12 @@ pub(crate) fn inlined_butterfly<
     run(at)
 }
 
-/// A whole transform as one butterfly. Every sample in a register is the same.
 #[inline(always)]
 pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    // Registers took longer for the shortest transforms.
+    // Registers are slower for the shortest transforms.
     if T::Simd::LANES == 1 || N == 2 || N == 4 && T::Simd::LANES == 8 {
         let bins = butterfly::<_, N, INVERSE, N, _>(
             #[inline(always)]
@@ -474,10 +458,8 @@ pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     }
 }
 
-/// A Good-Thomas transform composed of butterflies of the coprime lengths A and B.
-///
-/// Mark every closure here. LLVM outlines others, and lengths such as 196 then
-/// take twice as long.
+/// Good-Thomas with coprime factors A and B. Mark every closure as inline: without
+/// that, some lengths take twice as long.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn coprime<
     V: ComplexVector,
@@ -492,15 +474,12 @@ fn coprime<
 ) -> [V; LEN] {
     const {
         assert!(LEN == A * B);
-        // Only coprime factors visit every input and output exactly once.
         let (mut a, mut b) = (A, B);
         while b != 0 {
             (a, b) = (b, a % b);
         }
         assert!(a == 1);
     }
-    // n = B*a + A*b (mod LEN). Each bin k uses (k mod A, k mod B).
-    // Keep the input permutation inline with the first butterfly.
     let rows: [_; B] = unrolled(
         #[inline(always)]
         |b| {
@@ -525,7 +504,6 @@ fn coprime<
     )
 }
 
-/// The butterflies that `coprime` is composed of.
 #[inline(always)]
 fn factor<V: ComplexVector, const N: usize, const INVERSE: bool, const LEN: usize>(
     x: [V; LEN],
@@ -542,8 +520,7 @@ fn factor<V: ComplexVector, const N: usize, const INVERSE: bool, const LEN: usiz
     }
 }
 
-// Expose constant twiddle and tile indices to LLVM in optimized builds.
-// Keep debug builds small and evaluate each element exactly once.
+// An array of f(0), f(1) and so on. Its constant indices let LLVM fold twiddles.
 #[inline(always)]
 pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
     const { assert!(K > 0 && K <= 31) }
@@ -561,7 +538,6 @@ pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -
     out
 }
 
-// `RADICES` and the arms of `catalogue` are separate lists.
 #[test]
 fn every_listed_length_has_a_butterfly() {
     fn check<const N: usize>() {
@@ -575,7 +551,6 @@ fn every_listed_length_has_a_butterfly() {
             assert!((Complex::new(bin.re.0, bin.im.0) - expected).norm() < 1e-11);
         }
     }
-    // Selected in const evaluation, so that no other length is compiled.
     const CHECKS: [fn(); RADICES.len()] = {
         let mut checks: [fn(); RADICES.len()] = [|| (); RADICES.len()];
         let mut i = 0;

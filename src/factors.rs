@@ -1,9 +1,7 @@
-//! Number theory shared by the planner and kernels: prime factors in
-//! ascending order, and generators for Rader's algorithm.
+//! Prime factors, and generators for Rader's algorithm.
 use crate::MAX_FACTORS;
 
-/// An index below N. Tables of them are checked while compiling, so that arrays
-/// of N elements need no bounds checks at run time.
+/// An index checked at compile time, so that arrays of N need no bounds checks.
 #[derive(Copy, Clone)]
 pub(crate) struct Below<const N: usize>(usize);
 
@@ -55,13 +53,7 @@ pub(crate) const fn smallest_factor(n: usize) -> usize {
     if n.is_multiple_of(2) {
         return 2;
     }
-    if n.is_multiple_of(3) {
-        return 3;
-    }
-    if n.is_multiple_of(5) {
-        return 5;
-    }
-    let mut d = 7;
+    let mut d = 3;
     while d * d <= n {
         if n.is_multiple_of(d) {
             return d;
@@ -98,7 +90,7 @@ const fn power(base: usize, mut exponent: usize, modulus: usize) -> usize {
     result as usize
 }
 
-// A generator of the nonzero residues has no smaller order dividing P - 1.
+// The smallest generator of the nonzero residues modulo p.
 pub(crate) const fn generator(p: usize) -> usize {
     let mut g = 2;
     'next: loop {

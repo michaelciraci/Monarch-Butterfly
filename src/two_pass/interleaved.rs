@@ -1,7 +1,4 @@
-//! The two passes, with one register of interleaved samples per value.
-//!
-//! Loads and stores always move full registers. That allows any number of rows
-//! and columns from two up, and keeps few values live at once.
+//! The two passes, with one full register of samples per value.
 use super::schedule::{allow_pair, radix};
 use crate::butterflies::{RADICES, has_butterfly, inlined_butterfly, unrolled};
 use crate::planner::Kernel;
@@ -13,7 +10,6 @@ use core::array::from_fn;
 
 /// Rows of the matrix, for registers of `samples`.
 pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
-    // Tiles of one sample are never partial, so the smaller butterfly can go first.
     if samples == 1 {
         return radix(n);
     }
@@ -30,7 +26,7 @@ pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
         let h = RADICES[i];
         let c = n / h;
         if n.is_multiple_of(h) && h >= c && c >= 2 && has_butterfly(c) && allow_pair(h, c) {
-            // The 25-point butterfly is slow with twiddles behind it.
+            // The 25-point butterfly is slow in the first pass.
             return Some(if h == 25 { c } else { h });
         }
         i += 1;
@@ -38,9 +34,7 @@ pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
     None
 }
 
-/// Whether butterflies fold signs and scales into fused multiply-adds. That needs
-/// more registers. On AVX, f64 has too few of them. On NEON it gained up to 11%
-/// while the matrix is short, and lost as much at f64 96 and f32 192.
+/// Whether to use `ComplexVector::FUSED`, from timings.
 const fn fused<T: FftScalar>(n: usize) -> bool {
     if cfg!(target_arch = "aarch64") {
         n * size_of::<Complex<T>>() <= 1024
@@ -89,7 +83,6 @@ const fn columns<
     }
 }
 
-/// Reads the first samples of `x` into a register.
 #[inline(always)]
 fn load<T: FftScalar, const L: usize>(x: &[Complex<T>]) -> T::Simd {
     const { assert!(T::Simd::LANES == 2 * L) }
@@ -119,11 +112,8 @@ const fn first_row(tile: usize, height: usize, samples: usize) -> usize {
     }
 }
 
-/// Whether the output holds the matrix between the passes.
-///
-/// Only with FMA, long f64 transforms gained, by up to 18%. Tiles must not
-/// overlap, since each is overwritten by its results. Second passes of 11, 13 and
-/// 14 points took longer, 14 up to three times.
+/// Whether the output holds the matrix between the passes. Tiles must not overlap
+/// then. The rest follows timings.
 const fn in_output(height: usize, columns: usize, samples: usize) -> bool {
     crate::simd::USE_FMA
         && samples == 2
@@ -153,8 +143,8 @@ fn apply<
         assert!(H * C == N && H >= 2 && C >= 2 && N >= L);
         assert!(GROUPS == C.div_ceil(L) && TILES == H.div_ceil(L));
     }
-    // Only the first group can be partial. Its spare lanes hold samples of the
-    // next row and are dropped after the transpose.
+    // Only the first group can be partial. Its spare lanes are dropped after the
+    // transpose.
     let head = (C - 1) % L + 1;
     let in_output = const { in_output(H, C, L) };
     let tiles: [[[Interleaved<T, FUSED>; L]; TILES]; GROUPS] = unrolled(
@@ -187,8 +177,7 @@ fn apply<
                     if r == 0 || (group == 0 && head == 1) {
                         return bins[r];
                     }
-                    // `unrolled` starts from an array of equal values, which LLVM
-                    // can fill with a slow library call.
+                    // `unrolled` would become a slow library call.
                     let roots: [Complex<T>; L] = from_fn(
                         #[inline(always)]
                         |i| scalar_twiddle::<N, INVERSE, T>(r * (start + i)),
@@ -249,8 +238,7 @@ fn apply<
                         store::<T, L, FUSED>(bins[k], &mut last);
                         output[k * H..].copy_from_slice(&last[..H]);
                     } else {
-                        // Rows shorter than a register run into the next one,
-                        // which is written afterwards.
+                        // Short rows run into the next one, which is written later.
                         store::<T, L, FUSED>(bins[k], &mut output[k * H + row..]);
                     }
                 },

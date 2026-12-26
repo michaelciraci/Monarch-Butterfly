@@ -1,8 +1,8 @@
-//! Chooses the height of the matrix, which is the radix of the first pass.
+//! Chooses the first of two radices.
 use crate::butterflies::{RADICES, has_butterfly};
 use crate::factors::factorize;
 
-// Use this radix only to fill gaps.
+// Radix 25 only fills gaps.
 pub(super) const fn allow_pair(h: usize, w: usize) -> bool {
     if h == 25 || w == 25 {
         let n = h * w;
@@ -24,9 +24,7 @@ pub(super) const fn allow_pair(h: usize, w: usize) -> bool {
     true
 }
 
-// Estimate work in units of operations on four columns. Each factor contributes a
-// stage, and a partial tile costs as much as a full tile. Break ties by
-// keeping the smaller first pass, reducing the number of live input rows.
+// The cheapest pair, counting partial tiles as full ones.
 pub(super) const fn radix(n: usize) -> Option<usize> {
     let mut best = None;
     let mut cost = usize::MAX;
