@@ -5,9 +5,9 @@ use crate::Complex;
 
 pub(super) const MAX_PASSES: usize = 16;
 
-// Large primes P can lead to other large primes through P - 1. Three levels
-// cover every length up to 1000 and nearly all up to 20000.
-pub(super) const LEVELS: usize = 3;
+// Large primes P can lead to other large primes through P - 1. Five levels
+// cover every length up to 20000, and three every length up to 2878.
+pub(super) const LEVELS: usize = 5;
 
 /// Radices of each pass, in the order they run.
 #[derive(Copy, Clone)]
@@ -207,4 +207,18 @@ pub(super) const fn length_before<T>(n: usize, lanes: usize, s: usize) -> usize 
         i += 1;
     }
     len
+}
+
+// Every scalar and vector width, since any of them can lack columns.
+#[test]
+fn every_length_to_20000_has_a_plan() {
+    let step = if cfg!(debug_assertions) { 97 } else { 1 };
+    for n in (crate::MAX_LEN + 1..=20_000)
+        .step_by(step)
+        .chain([2879, 9839])
+    {
+        for (lanes, bytes) in [(2, 16), (4, 16), (4, 8), (8, 8)] {
+            assert!(plan(n, lanes, bytes).is_some(), "{n} with {lanes} lanes");
+        }
+    }
 }

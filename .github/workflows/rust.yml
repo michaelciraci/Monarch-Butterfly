@@ -61,7 +61,7 @@ jobs:
           cargo test --release --lib
           FFT_SIZES=98,243,343,611,1155,2310,5555,45000 cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin staged --features monarch-butterfly/planner-audit-composite
       - name: Check public lengths above 200
-        run: FFT_SIZES=201,202,210,222,240,256,343,398,611,1000,1155,2048,5555,16384 cargo test --release --test accuracy
+        run: FFT_SIZES=201,202,210,222,240,256,343,398,611,769,1000,2879,4099,1155,2048,5555,16384 cargo test --release --test accuracy
 
   arm:
     runs-on: ubuntu-24.04-arm

@@ -1,4 +1,5 @@
 //! Prime lengths, and small odd ones that share their symmetric pairs.
+pub(crate) mod broadcast;
 pub(crate) mod cyclic;
 pub(crate) mod good_thomas;
 mod odd;

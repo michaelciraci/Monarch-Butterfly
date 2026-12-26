@@ -78,6 +78,39 @@ pub(crate) const fn round_all<T: FftScalar, const N: usize>(
     out
 }
 
+/// Fills `out` with the first `count` roots of order n. Symmetry leaves an
+/// eighth to compute if n is a multiple of 4. Trigonometry takes many steps,
+/// which the compiler limits per constant.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(crate) const fn fill_roots(out: &mut [Complex<f64>], count: usize, n: usize) {
+    let mut k = 0;
+    while k < count {
+        out[k] = if 2 * k > n {
+            let w = out[n - k];
+            Complex {
+                re: w.re,
+                im: -w.im,
+            }
+        } else if n.is_multiple_of(2) && 4 * k > n {
+            let w = out[n / 2 - k];
+            Complex {
+                re: -w.re,
+                im: w.im,
+            }
+        } else if n.is_multiple_of(4) && 8 * k > n {
+            let w = out[n / 4 - k];
+            Complex { re: w.im, im: w.re }
+        } else {
+            let angle = core::f64::consts::TAU * k as f64 / n as f64;
+            Complex {
+                re: trig_const::cos(angle),
+                im: trig_const::sin(angle),
+            }
+        };
+        k += 1;
+    }
+}
+
 #[inline(always)]
 pub(crate) fn scalar_twiddle<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     power: usize,

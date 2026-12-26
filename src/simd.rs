@@ -28,6 +28,16 @@ pub trait SimdBackend<T: FftScalar>:
     /// for `T`. The destination may be uninitialized.
     unsafe fn store(ptr: *mut T, value: Self);
     fn splat(value: T) -> Self;
+    /// Repeats one sample across the register.
+    #[inline(always)]
+    fn splat_sample(_value: &Complex<T>) -> Self {
+        unreachable!("one lane cannot hold a sample")
+    }
+    /// The sample in the first two lanes.
+    #[inline(always)]
+    fn first_sample(self) -> Complex<T> {
+        unreachable!("one lane cannot hold a sample")
+    }
     /// `self * b + c`, fused where the target can.
     fn mul_add(self, b: Self, c: Self) -> Self;
     /// Changes the sign of the even lanes, or of the odd ones.

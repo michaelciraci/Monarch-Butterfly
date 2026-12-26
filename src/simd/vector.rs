@@ -8,7 +8,7 @@
 //! So is `splat`. LLVM can turn an array of equal values into a call to
 //! `memset_pattern16`, which made some transforms ten times slower.
 use super::SimdBackend;
-use crate::FftScalar;
+use crate::{Complex, FftScalar};
 use core::array::from_fn;
 use core::ops::{Add, Mul, Sub};
 
@@ -29,6 +29,7 @@ macro_rules! vector {
     (
         $name:ident: $scalar:ty, $lanes:tt, $register:ty, narrow $narrow:ty,
         $add:ident, $sub:ident, $mul:ident, $splat:ident,
+        splat_sample $splat_sample:expr,
         xor $xor:expr,
         interleave $low:ident $high:ident,
         mul_add $mul_add:expr,
@@ -74,6 +75,16 @@ macro_rules! vector {
             fn splat(value: $scalar) -> Self {
                 // SAFETY: As for `mul_add`.
                 Self(unsafe { $splat(value) })
+            }
+            #[inline(always)]
+            fn splat_sample(value: &Complex<$scalar>) -> Self {
+                // SAFETY: The closures read one sample, at any alignment.
+                Self(unsafe { $splat_sample(core::ptr::from_ref(value)) })
+            }
+            #[inline(always)]
+            fn first_sample(self) -> Complex<$scalar> {
+                let lanes = self.lanes();
+                Complex::new(lanes[0], lanes[1])
             }
             #[inline(always)]
             fn mul_add(self, b: Self, c: Self) -> Self {
@@ -147,12 +158,14 @@ mod native {
 
     vector!(F32: f32, 4, float32x4_t, narrow Self,
         vaddq_f32, vsubq_f32, vmulq_f32, vdupq_n_f32,
+        splat_sample |x: *const Complex<f32>| vreinterpretq_f32_u64(vdupq_n_u64(x.cast::<u64>().read_unaligned())),
         xor |a, b| vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(a), vreinterpretq_u32_f32(b))),
         interleave vzip1q_f32 vzip2q_f32,
         mul_add |a, b, c| vfmaq_f32(c, a, b),
         transpose square4);
     vector!(F64: f64, 2, float64x2_t, narrow Self,
         vaddq_f64, vsubq_f64, vmulq_f64, vdupq_n_f64,
+        splat_sample |x: *const Complex<f64>| vld1q_f64(x.cast()),
         xor |a, b| vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(a), vreinterpretq_u64_f64(b))),
         interleave vzip1q_f64 vzip2q_f64,
         mul_add |a, b, c| vfmaq_f64(c, a, b),
@@ -179,12 +192,14 @@ mod sse2 {
 
     vector!(F32: f32, 4, __m128, narrow Self,
         _mm_add_ps, _mm_sub_ps, _mm_mul_ps, _mm_set1_ps,
+        splat_sample |x: *const Complex<f32>| _mm_castpd_ps(_mm_set1_pd(x.cast::<f64>().read_unaligned())),
         xor _mm_xor_ps,
         interleave _mm_unpacklo_ps _mm_unpackhi_ps,
         mul_add x86_mul_add!(_mm_add_ps, _mm_mul_ps, _mm_fmadd_ps),
         transpose square4);
     vector!(F64: f64, 2, __m128d, narrow Self,
         _mm_add_pd, _mm_sub_pd, _mm_mul_pd, _mm_set1_pd,
+        splat_sample |x: *const Complex<f64>| _mm_loadu_pd(x.cast()),
         xor _mm_xor_pd,
         interleave _mm_unpacklo_pd _mm_unpackhi_pd,
         mul_add x86_mul_add!(_mm_add_pd, _mm_mul_pd, _mm_fmadd_pd),
@@ -198,6 +213,7 @@ mod avx {
 
     vector!(F32: f32, 8, __m256, narrow sse2::F32,
         _mm256_add_ps, _mm256_sub_ps, _mm256_mul_ps, _mm256_set1_ps,
+        splat_sample |x: *const Complex<f32>| _mm256_castpd_ps(_mm256_set1_pd(x.cast::<f64>().read_unaligned())),
         xor _mm256_xor_ps,
         interleave _mm256_unpacklo_ps _mm256_unpackhi_ps,
         mul_add x86_mul_add!(_mm256_add_ps, _mm256_mul_ps, _mm256_fmadd_ps),
@@ -206,6 +222,10 @@ mod avx {
         transpose_samples transpose_samples4);
     vector!(F64: f64, 4, __m256d, narrow sse2::F64,
         _mm256_add_pd, _mm256_sub_pd, _mm256_mul_pd, _mm256_set1_pd,
+        splat_sample |x: *const Complex<f64>| {
+            let pair = _mm_loadu_pd(x.cast());
+            _mm256_set_m128d(pair, pair)
+        },
         xor _mm256_xor_pd,
         interleave _mm256_unpacklo_pd _mm256_unpackhi_pd,
         mul_add x86_mul_add!(_mm256_add_pd, _mm256_mul_pd, _mm256_fmadd_pd),

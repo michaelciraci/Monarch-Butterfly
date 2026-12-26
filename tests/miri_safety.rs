@@ -34,6 +34,10 @@ macro_rules! round_trip {
     };
 }
 
+round_trip!(length_three, 3);
+round_trip!(length_four, 4);
+round_trip!(length_seven, 7);
+round_trip!(prime_several_registers, 23);
 round_trip!(radix_two, 32);
 round_trip!(radix_two_large, 128);
 round_trip!(length_nine, 9);

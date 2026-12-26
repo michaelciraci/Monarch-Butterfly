@@ -9,6 +9,7 @@
 //! Lengths here are values, because stable Rust cannot name P - 1 as a const
 //! argument. Arrays have the length N of the whole transform instead.
 use crate::factors::generator;
+use crate::roots::fill_roots;
 use crate::{Complex, FftScalar};
 
 // Marks the last position of each cycle.
@@ -82,47 +83,139 @@ const fn cycles<const N: usize>(source: &[usize; N], len: usize) -> [u32; N] {
     out
 }
 
-pub(super) const fn root(k: usize, n: usize) -> Complex<f64> {
-    let angle = core::f64::consts::TAU * k as f64 / n as f64;
-    Complex::new(trig_const::cos(angle), trig_const::sin(angle))
+const fn conj(a: Complex<f64>) -> Complex<f64> {
+    Complex {
+        re: a.re,
+        im: -a.im,
+    }
 }
 
 const fn product(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
-    Complex::new(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re)
+    Complex {
+        re: a.re * b.re - a.im * b.im,
+        im: a.re * b.im + a.im * b.re,
+    }
 }
+
+const ZERO: Complex<f64> = Complex { re: 0.0, im: 0.0 };
 
 // Four rows hold the power of two above 2N.
 type Padded<const N: usize> = [[Complex<f64>; N]; 4];
 
-/// Forward radix-2 transform of the first `len` samples, a power of two.
-const fn radix2<const N: usize>(x: &mut Padded<N>, len: usize) {
-    let bits = len.trailing_zeros();
-    let mut i = 0;
-    while i < len {
-        let j = i.reverse_bits() >> (usize::BITS - bits);
-        if i < j {
-            let v = x[i / N][i % N];
-            x[i / N][i % N] = x[j / N][j % N];
-            x[j / N][j % N] = v;
-        }
-        i += 1;
-    }
-    let mut half = 1;
-    while half < len {
+// The compiler rejects constants that take too many steps, counting calls and
+// loop iterations. So the two transforms below join two radix-2 stages per
+// loop and have no calls inside.
+
+/// Transform of `size` samples, a power of two, into bit-reversed order.
+/// `roots` has those of the inverse.
+const fn forward(x: &mut [Complex<f64>], roots: &[Complex<f64>], size: usize) {
+    let mut len = size;
+    while len >= 4 {
+        let (quarter, step) = (len / 4, size / len);
         let mut k = 0;
-        while k < half {
-            let w = root(2 * half - k, 2 * half);
+        while k < quarter {
+            let (u, v, w) = (roots[k * step], roots[2 * k * step], roots[3 * k * step]);
             let mut i = k;
-            while i < len {
-                let j = i + half;
-                let (a, b) = (x[i / N][i % N], product(x[j / N][j % N], w));
-                x[i / N][i % N] = Complex::new(a.re + b.re, a.im + b.im);
-                x[j / N][j % N] = Complex::new(a.re - b.re, a.im - b.im);
-                i += 2 * half;
+            while i < size {
+                let (a, b) = (x[i], x[i + quarter]);
+                let (c, d) = (x[i + 2 * quarter], x[i + 3 * quarter]);
+                let (sum_re, sum_im) = (a.re + c.re, a.im + c.im);
+                let (diff_re, diff_im) = (a.re - c.re, a.im - c.im);
+                let (other_re, other_im) = (b.re + d.re, b.im + d.im);
+                // The other difference, times -i.
+                let (turn_re, turn_im) = (b.im - d.im, d.re - b.re);
+                x[i] = Complex {
+                    re: sum_re + other_re,
+                    im: sum_im + other_im,
+                };
+                let (re, im) = (sum_re - other_re, sum_im - other_im);
+                x[i + quarter] = Complex {
+                    re: re * v.re + im * v.im,
+                    im: im * v.re - re * v.im,
+                };
+                let (re, im) = (diff_re + turn_re, diff_im + turn_im);
+                x[i + 2 * quarter] = Complex {
+                    re: re * u.re + im * u.im,
+                    im: im * u.re - re * u.im,
+                };
+                let (re, im) = (diff_re - turn_re, diff_im - turn_im);
+                x[i + 3 * quarter] = Complex {
+                    re: re * w.re + im * w.im,
+                    im: im * w.re - re * w.im,
+                };
+                i += len;
             }
             k += 1;
         }
-        half *= 2;
+        len /= 4;
+    }
+    if len == 2 {
+        pairs(x, size);
+    }
+}
+
+/// The inverse of `forward`, times `size`.
+const fn backward(x: &mut [Complex<f64>], roots: &[Complex<f64>], size: usize) {
+    let mut len = 4;
+    if !size.trailing_zeros().is_multiple_of(2) {
+        pairs(x, size);
+        len = 8;
+    }
+    while len <= size {
+        let (quarter, step) = (len / 4, size / len);
+        let mut k = 0;
+        while k < quarter {
+            let (u, v, w) = (roots[k * step], roots[2 * k * step], roots[3 * k * step]);
+            let mut i = k;
+            while i < size {
+                let a = x[i];
+                let (b, c, d) = (x[i + quarter], x[i + 2 * quarter], x[i + 3 * quarter]);
+                let (b_re, b_im) = (b.re * v.re - b.im * v.im, b.re * v.im + b.im * v.re);
+                let (c_re, c_im) = (c.re * u.re - c.im * u.im, c.re * u.im + c.im * u.re);
+                let (d_re, d_im) = (d.re * w.re - d.im * w.im, d.re * w.im + d.im * w.re);
+                let (sum_re, sum_im) = (a.re + b_re, a.im + b_im);
+                let (diff_re, diff_im) = (a.re - b_re, a.im - b_im);
+                let (other_re, other_im) = (c_re + d_re, c_im + d_im);
+                // The other difference, times i.
+                let (turn_re, turn_im) = (d_im - c_im, c_re - d_re);
+                x[i] = Complex {
+                    re: sum_re + other_re,
+                    im: sum_im + other_im,
+                };
+                x[i + quarter] = Complex {
+                    re: diff_re + turn_re,
+                    im: diff_im + turn_im,
+                };
+                x[i + 2 * quarter] = Complex {
+                    re: sum_re - other_re,
+                    im: sum_im - other_im,
+                };
+                x[i + 3 * quarter] = Complex {
+                    re: diff_re - turn_re,
+                    im: diff_im - turn_im,
+                };
+                i += len;
+            }
+            k += 1;
+        }
+        len *= 4;
+    }
+}
+
+/// Transforms of two adjacent samples.
+const fn pairs(x: &mut [Complex<f64>], size: usize) {
+    let mut i = 0;
+    while i < size {
+        let (a, b) = (x[i], x[i + 1]);
+        x[i] = Complex {
+            re: a.re + b.re,
+            im: a.im + b.im,
+        };
+        x[i + 1] = Complex {
+            re: a.re - b.re,
+            im: a.im - b.im,
+        };
+        i += 2;
     }
 }
 
@@ -130,36 +223,45 @@ const fn radix2<const N: usize>(x: &mut Padded<N>, len: usize) {
 /// which takes the compiler about as long for any length.
 const fn spectrum<const N: usize>(mut x: [Complex<f64>; N], len: usize) -> [Complex<f64>; N] {
     let size = (2 * len).next_power_of_two();
-    let zero = Complex::new(0.0, 0.0);
-    let mut chirp = [zero; N];
-    let mut a = [[zero; N]; 4];
-    let mut b = [[zero; N]; 4];
-    let mut i = 0;
+    let mut roots: Padded<N> = [[ZERO; N]; 4];
+    let mut a: Padded<N> = [[ZERO; N]; 4];
+    let mut b: Padded<N> = [[ZERO; N]; 4];
+    let (roots, a, b) = (
+        roots.as_flattened_mut(),
+        a.as_flattened_mut(),
+        b.as_flattened_mut(),
+    );
+    // The chirp at i is the root at i^2 over 2 * len.
+    let mut chirp = [ZERO; N];
+    fill_roots(roots, 2 * len, 2 * len);
+    let (mut i, mut square) = (0, 0);
     while i < len {
-        let w = root(i * i % (2 * len), 2 * len);
-        chirp[i] = Complex::new(w.re, -w.im);
-        // Conjugated input and output turn the last transform into an inverse.
-        a[i / N][i % N] = product(x[i], chirp[i]);
-        b[i / N][i % N] = w;
+        let w = roots[square];
+        chirp[i] = conj(w);
+        a[i] = product(x[i], chirp[i]);
+        b[i] = w;
         if i > 0 {
-            let j = size - i;
-            b[j / N][j % N] = w;
+            b[size - i] = w;
         }
+        square = (square + 2 * i + 1) % (2 * len);
         i += 1;
     }
-    radix2(&mut a, size);
-    radix2(&mut b, size);
+    fill_roots(roots, size, size);
+    forward(a, roots, size);
+    forward(b, roots, size);
     let mut i = 0;
     while i < size {
-        let v = product(a[i / N][i % N], b[i / N][i % N]);
-        a[i / N][i % N] = Complex::new(v.re, -v.im);
+        a[i] = product(a[i], b[i]);
         i += 1;
     }
-    radix2(&mut a, size);
+    backward(a, roots, size);
     let mut i = 0;
     while i < len {
-        let v = Complex::new(a[0][i].re / size as f64, -a[0][i].im / size as f64);
-        x[i] = product(v, chirp[i]);
+        let v = product(a[i], chirp[i]);
+        x[i] = Complex {
+            re: v.re / size as f64,
+            im: v.im / size as f64,
+        };
         i += 1;
     }
     x
@@ -185,22 +287,27 @@ pub(super) const fn schedule<const N: usize>(
         return Schedule {
             load: [0; N],
             product: [0; N],
-            factors: [Complex::new(0.0, 0.0); N],
+            factors: [ZERO; N],
             finish: [0; N],
         };
     }
     let m = p - 1;
     let g = generator(p);
     let mut powers = [0; N];
-    let mut kernel = [Complex::new(0.0, 0.0); N];
+    let mut kernel = [ZERO; N];
+    let mut roots = [ZERO; N];
+    fill_roots(&mut roots, p, p);
     let (mut i, mut value) = (0, 1);
     while i < m {
         powers[i] = value;
         // The kernel at -i is the root at g^i. Samples are roots over M, which
         // normalizes the inverse inner transform.
-        let w = root(value, p);
+        let w = roots[value];
         let im = if inverse { w.im } else { -w.im };
-        kernel[(m - i) % m] = Complex::new(w.re / m as f64, im / m as f64);
+        kernel[(m - i) % m] = Complex {
+            re: w.re / m as f64,
+            im: im / m as f64,
+        };
         value = value * g % p;
         i += 1;
     }
@@ -218,7 +325,7 @@ pub(super) const fn schedule<const N: usize>(
         i += 1;
     }
     let product = cycles(&source, m);
-    let mut factors = [Complex::new(0.0, 0.0); N];
+    let mut factors = [ZERO; N];
     let mut i = 0;
     while i < m {
         factors[i] = bins[source[(product[i] & !END) as usize]];

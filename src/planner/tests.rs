@@ -1,4 +1,5 @@
 use super::*;
+use crate::factors::largest_factor;
 extern crate std;
 use std::{vec, vec::Vec};
 
@@ -23,14 +24,18 @@ macro_rules! routes {
     };
 }
 
-fn largest_factor(n: usize) -> usize {
-    let plan = factorize(n);
-    plan.factors[plan.len - 1]
-}
-
 /// The pattern described at the top of `planner.rs`.
-fn pattern(n: usize) -> Route {
+fn pattern(n: usize, lanes: usize) -> Route {
     let p = largest_factor(n);
+    // The longest prime whose bins fit in six registers.
+    let broadcast = match lanes {
+        2 => 13,
+        4 => 23,
+        _ => 31,
+    };
+    if n == 9 || n == p && n <= broadcast {
+        return Route::Broadcast;
+    }
     if n != p {
         return if p >= 37 {
             Route::Staged
@@ -60,11 +65,12 @@ fn exceptions() -> [Vec<(Route, &'static [usize])>; 2] {
     if ARM {
         [vec![(Staged, &[145, 155, 174, 186])], vec![]]
     } else if FMA {
-        let both = vec![(Cyclic, &[31][..])];
-        [both.clone(), both]
+        [vec![], vec![(Cyclic, &[31])]]
     } else if AVX {
-        let both = vec![(Cyclic, &[29, 31][..]), (PaddedRader, &[167, 179])];
-        [both.clone(), both]
+        let single = vec![(PaddedRader, &[167, 179][..])];
+        let mut double = single.clone();
+        double.push((Cyclic, &[29, 31]));
+        [single, double]
     } else {
         let both = vec![
             (Cyclic, &[29, 31][..]),
@@ -82,21 +88,22 @@ fn routes_follow_the_pattern() {
     if !X86 && !ARM {
         return;
     }
-    for (name, routes, exceptions) in [
-        ("f32", routes!(f32), &exceptions()[0]),
-        ("f64", routes!(f64), &exceptions()[1]),
+    let single = <f32 as FftScalar>::Simd::LANES;
+    for (name, routes, exceptions, lanes) in [
+        ("f32", routes!(f32), &exceptions()[0], single),
+        ("f64", routes!(f64), &exceptions()[1], single / 2),
     ] {
         for (i, &[forward, inverse]) in routes.iter().enumerate() {
             let n = i + 1;
-            // `small_butterfly_scope` covers these.
-            if matches!(n, 1..=7 | 9 | 11 | 13) {
+            // `short_lengths` covers these.
+            if n <= 7 {
                 continue;
             }
             let exception = exceptions.iter().find(|(_, lengths)| lengths.contains(&n));
-            let expected = exception.map_or(pattern(n), |&(route, _)| route);
+            let expected = exception.map_or(pattern(n, lanes), |&(route, _)| route);
             assert_eq!([forward, inverse], [expected; 2], "{name} length {n}");
             assert!(
-                exception.is_none() || expected != pattern(n),
+                exception.is_none() || expected != pattern(n, lanes),
                 "{name} length {n} is no longer an exception"
             );
         }
@@ -104,41 +111,29 @@ fn routes_follow_the_pattern() {
 }
 
 #[test]
-fn small_butterfly_scope() {
-    let linux = cfg!(target_os = "linux");
-    let macos = cfg!(target_os = "macos");
-    if !X86 && !(ARM && (linux || macos)) {
+fn short_lengths() {
+    if !X86 && !ARM {
         return;
     }
-    // Lengths of the direct rows forward and inverse, then of the swapped
-    // inverse. The other odd lengths use `SmallOdd`.
-    type Lengths = &'static [usize];
-    let (single, double): ([Lengths; 3], [Lengths; 3]) = if ARM && macos {
-        ([&[6], &[6], &[3, 5, 7, 9]], [&[5, 6, 7], &[5, 6, 7], &[9]])
-    } else if ARM {
-        ([&[6], &[6], &[3, 5, 7, 9]], [&[6, 7], &[5, 6, 7], &[9]])
-    } else if FMA {
-        (
-            [&[5, 6], &[5, 6], &[9, 11, 13]],
-            [&[6], &[5, 6, 7], &[3, 9, 11]],
-        )
-    } else {
-        let rows: Lengths = &[3, 5, 6, 7, 9];
-        ([rows, rows, &[11, 13]], [rows, rows, &[11]])
-    };
-    for (name, routes, [forward, inverse, swapped]) in
-        [("f32", routes!(f32), single), ("f64", routes!(f64), double)]
-    {
-        for n in [1, 2, 3, 4, 5, 6, 7, 9, 11, 13] {
-            let expected = |rows: Lengths, swapped: Lengths| match n {
-                1 => Route::Identity,
-                2 | 4 => Route::CooleyTukey,
-                _ if rows.contains(&n) => Route::DirectRow,
-                _ if swapped.contains(&n) => Route::SwappedOdd,
-                _ => Route::SmallOdd,
-            };
-            let expected = [expected(forward, &[]), expected(inverse, swapped)];
-            assert_eq!(routes[n - 1], expected, "{name} length {n}");
+    for (routes, lanes) in [
+        (routes!(f32), <f32 as FftScalar>::Simd::LANES),
+        (routes!(f64), <f64 as FftScalar>::Simd::LANES),
+    ] {
+        let four = if lanes == 8 {
+            Route::CooleyTukey
+        } else {
+            Route::DirectRow
+        };
+        for (n, route) in [
+            (1, Route::Identity),
+            (2, Route::CooleyTukey),
+            (3, Route::Broadcast),
+            (4, four),
+            (5, Route::Broadcast),
+            (6, Route::DirectRow),
+            (7, Route::Broadcast),
+        ] {
+            assert_eq!(routes[n - 1], [route; 2], "length {n}");
         }
     }
 }

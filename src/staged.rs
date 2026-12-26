@@ -8,8 +8,8 @@
 //! [`mod@plan`] picks the radices, [`tables`] holds what a transform reads,
 //! [`passes`] runs them and [`radix`] has the butterflies. [`large`] handles
 //! primes above `MAX_LEN`.
-use crate::factors::factorize;
-use crate::roots::round_all;
+use crate::factors::largest_factor;
+use crate::roots::{fill_roots, round_all};
 use crate::simd::{Interleaved, Pack};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, SimdBackend};
@@ -36,12 +36,7 @@ pub use tables::Tables;
 const fn large_prime(mut n: usize, level: usize) -> usize {
     let mut i = 0;
     loop {
-        let factors = factorize(n);
-        let p = if factors.len == 0 {
-            0
-        } else {
-            factors.factors[factors.len - 1]
-        };
+        let p = largest_factor(n);
         if p <= crate::MAX_LEN {
             return 0;
         }
@@ -85,8 +80,11 @@ struct Large<T, V, Next, const W: usize, const N: usize, const INV: bool>(
 );
 
 // The convolution always runs forward transforms, so inner levels do too.
-type Third<T, V, const W: usize, const N: usize> = Large<T, V, NoColumns, W, N, false>;
-type Second<T, V, const W: usize, const N: usize> = Large<T, V, Third<T, V, W, N>, W, N, false>;
+type Inner<T, V, Next, const W: usize, const N: usize> = Large<T, V, Next, W, N, false>;
+type Fifth<T, V, const W: usize, const N: usize> = Inner<T, V, NoColumns, W, N>;
+type Fourth<T, V, const W: usize, const N: usize> = Inner<T, V, Fifth<T, V, W, N>, W, N>;
+type Third<T, V, const W: usize, const N: usize> = Inner<T, V, Fourth<T, V, W, N>, W, N>;
+type Second<T, V, const W: usize, const N: usize> = Inner<T, V, Third<T, V, W, N>, W, N>;
 type Outer<T, V, const W: usize, const N: usize, const INV: bool> =
     Large<T, V, Second<T, V, W, N>, W, N, INV>;
 
@@ -166,11 +164,7 @@ impl<
 
 const fn roots<T: FftScalar, const N: usize>(n: usize) -> [Complex<T>; N] {
     let mut roots = [Complex::new(0.0, 0.0); N];
-    let mut i = 0;
-    while i < n {
-        roots[i] = large::root(i, n);
-        i += 1;
-    }
+    fill_roots(&mut roots, n, n);
     round_all(&roots)
 }
 

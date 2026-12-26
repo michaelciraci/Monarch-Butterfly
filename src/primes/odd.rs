@@ -1,4 +1,5 @@
-//! Small odd transforms with up to seven symmetric input pairs.
+//! Small odd transforms with up to seven symmetric input pairs, for targets
+//! without vectors.
 //! Larger standalone transforms and large prime stages use PrimeButterfly.
 use crate::butterflies::unrolled;
 use crate::fallback::Split;
@@ -11,21 +12,10 @@ const MAX_PAIRS: usize = 7;
 
 // Odd-length butterflies use fixed-capacity pair storage so `N / 2` never needs
 // to be expressed as an array length or another const generic parameter.
-pub(crate) struct OddButterfly<const N: usize, const SWAP: bool = false>;
+pub(crate) struct OddButterfly<const N: usize>;
 
-impl<const N: usize, const SWAP: bool> OddButterfly<N, SWAP> {
+impl<const N: usize> OddButterfly<N> {
     pub(crate) const SUPPORTED: bool = N % 2 == 1 && N / 2 <= MAX_PAIRS;
-
-    // Reversing all non-DC inputs exchanges the two members of each pair.
-    #[inline(always)]
-    fn pair(r: usize) -> (usize, usize) {
-        let (a, b) = (r + 1, N - 1 - r);
-        if SWAP {
-            (b, a)
-        } else {
-            (a, b)
-        }
-    }
 
     #[inline(always)]
     pub(crate) fn apply<const INVERSE: bool, T: FftScalar>(
@@ -41,7 +31,7 @@ impl<const N: usize, const SWAP: bool> OddButterfly<N, SWAP> {
         let mut dc = input[0];
         let mut r = 0;
         while r < half {
-            let (a, b) = Self::pair(r);
+            let (a, b) = (r + 1, N - 1 - r);
             dc.re = dc.re + (input[a].re + input[b].re);
             dc.im = dc.im + (input[a].im + input[b].im);
             r += 1;
@@ -56,7 +46,7 @@ impl<const N: usize, const SWAP: bool> OddButterfly<N, SWAP> {
             let mut odd_im = zero;
             let mut r = 0;
             while r < half {
-                let (a, b) = Self::pair(r);
+                let (a, b) = (r + 1, N - 1 - r);
                 let sum_re = input[a].re + input[b].re;
                 let sum_im = input[a].im + input[b].im;
                 let diff_re = input[a].re - input[b].re;
@@ -93,7 +83,7 @@ impl<const N: usize, const SWAP: bool> OddButterfly<N, SWAP> {
             #[inline(always)]
             |r| {
                 if r < half {
-                    let (a, b) = Self::pair(r);
+                    let (a, b) = (r + 1, N - 1 - r);
                     sums_re[r] = input.re[a] + input.re[b];
                     sums_im[r] = input.im[a] + input.im[b];
                     diffs_re[r] = input.re[a] - input.re[b];

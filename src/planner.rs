@@ -5,10 +5,11 @@
 //!
 //! | N | Route |
 //! |---|---|
-//! | up to 7, and 9, 11, 13 | a small butterfly |
+//! | 1, 2, 4, 6 | a small butterfly |
 //! | composite, P up to 31 | `TwoPass` |
 //! | composite, P from 37 | `Staged` |
-//! | prime, 17 to 31 | `SplitPrime` |
+//! | 9, and primes up to 31 | `Broadcast` if its bins fit in six registers |
+//! | other primes, 17 to 31 | `SplitPrime`, or `Cyclic` for the last on x86 |
 //! | prime, from 37 | `Rader`, or `Cyclic` if (N - 1) / 2 is prime too |
 //!
 //! Rader starts at 61 on ARM, 53 with FMA and 37 on other x86. `tests.rs` checks this pattern and
@@ -17,7 +18,7 @@
 use crate::factors::{factorize, is_prime, smallest_factor};
 use crate::fallback::{CooleyTukey, Split};
 use crate::primes::good_thomas::{good_thomas_pair, twice_prime};
-use crate::primes::{cyclic, OddButterfly, PrimeButterfly, Rader};
+use crate::primes::{broadcast, cyclic, OddButterfly, PrimeButterfly, Rader};
 use crate::{two_pass, Complex, FftScalar, SimdBackend, MAX_LEN};
 
 mod measured;
@@ -32,7 +33,7 @@ pub(crate) use measured::*;
 pub(crate) enum Route {
     /// One pass per radix, for long transforms and large prime factors.
     Staged,
-    /// One butterfly from the shared catalogue.
+    /// One butterfly from the shared catalogue, for lengths 4 and 6.
     DirectRow,
     /// Two butterflies with a transpose in between.
     TwoPass,
@@ -46,10 +47,10 @@ pub(crate) enum Route {
     GoodThomas,
     /// Three or four times a prime.
     Packed,
-    /// Odd lengths with a few symmetric pairs.
+    /// Odd lengths with a few symmetric pairs, for targets without vectors.
     SmallOdd,
-    /// The inverse of `SmallOdd`, as a forward transform of swapped pairs.
-    SwappedOdd,
+    /// 9 and short primes, with several bins in each register.
+    Broadcast,
     /// Length 1.
     Identity,
     /// Primes with real and imaginary samples in separate arrays.
@@ -78,7 +79,12 @@ pub(crate) const fn route<const N: usize, const INVERSE: bool, T: FftScalar>() -
     if is_staged::<T, N>() {
         return Route::Staged;
     }
-    if direct_row::<T>(N, INVERSE) {
+    // Two passes take longer for 9, and less time for the other odd composites.
+    if (is_prime(N) || N == 9) && broadcast::supports::<T>(N) {
+        return Route::Broadcast;
+    }
+    // Eight lanes took longer than the scalar code for 4.
+    if N == 6 || N == 4 && matches!(lanes, 2 | 4) {
         return Route::DirectRow;
     }
     if prefer_padded_rader(N, lanes) {
@@ -107,8 +113,6 @@ pub(crate) const fn route<const N: usize, const INVERSE: bool, T: FftScalar>() -
     if N % 2 == 1 && (is_prime(N) || prefer_direct_odd(N)) {
         return if !OddButterfly::<N>::SUPPORTED {
             Route::SplitPrime
-        } else if INVERSE && swap_inverse_pairs(N, size_of::<T>()) {
-            Route::SwappedOdd
         } else {
             Route::SmallOdd
         };
@@ -147,7 +151,7 @@ pub(crate) const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() 
         #[cfg(not(target_arch = "x86_64"))]
         Route::PaddedRader | Route::Packed => unreachable!(),
         Route::SmallOdd => small_odd::<N, INVERSE, T>,
-        Route::SwappedOdd => swapped_odd::<N, T>,
+        Route::Broadcast => broadcast::run::<T, N, INVERSE>,
         Route::Identity => identity::<N, T>,
         Route::SplitPrime => split_prime::<N, INVERSE, T>,
         Route::SplitRader => split_rader::<N, INVERSE, T>,
@@ -187,13 +191,6 @@ fn small_odd<const N: usize, const INVERSE: bool, T: FftScalar>(
     output: &mut [Complex<T>; N],
 ) {
     OddButterfly::<N>::apply::<INVERSE, T>(input, output)
-}
-
-fn swapped_odd<const N: usize, T: FftScalar>(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-) {
-    OddButterfly::<N, true>::apply::<false, T>(input, output)
 }
 
 fn identity<const N: usize, T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {

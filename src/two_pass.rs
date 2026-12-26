@@ -22,15 +22,29 @@ mod single;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) mod tiled;
 
-// A single transform can reuse a row butterfly. Every lane is identical,
-// so the optimizer can discard all but the first result.
+// A single transform can use a butterfly for whole registers. Every sample in
+// a register is the same.
 #[inline(always)]
 pub(crate) fn direct<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    let bins = butterfly::<_, N, INVERSE, N, _>(|i| Row([input[i]; 4]));
-    *output = bins.map(|row| row.0[0]);
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    {
+        use crate::simd::{Interleaved, SimdBackend};
+        let bins = butterfly::<_, N, INVERSE, N, _>(
+            #[inline(always)]
+            |i| Interleaved::<T, false>(T::Simd::splat_sample(&input[i])),
+        );
+        for (out, bin) in output.iter_mut().zip(bins) {
+            *out = bin.0.first_sample();
+        }
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        let bins = butterfly::<_, N, INVERSE, N, _>(|i| Row([input[i]; 4]));
+        *output = bins.map(|row| row.0[0]);
+    }
 }
 
 pub(crate) const fn supports(n: usize) -> bool {

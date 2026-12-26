@@ -106,7 +106,7 @@ def collect(directory, revision, baseline, extra_sizes=()):
         check_revision_build(meta)
         old = meta['regression']
         config = (old['declared_sizes'], meta['trials'], meta['rounds'],
-                  meta['budget_ms'], meta['harness_lock_sha256'], meta['rustflags'])
+                  meta['budget_ms'], meta['harness_lock_sha256'])
         if settings is not None and config != settings:
             raise ValueError(f'{path}: inconsistent benchmark settings or length groups')
         settings = config

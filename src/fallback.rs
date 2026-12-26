@@ -108,7 +108,7 @@ impl<T: Float + Copy, const N: usize> Split<T, N> {
 }
 
 /// Mixed-radix transforms, one sample at a time. Vector targets only use this
-/// for lengths 2 and 4, which are too short to fill a vector. Other targets
+/// for length 2, and for 4 with eight lanes, which are too short to fill a vector. Other targets
 /// use it for every length that is not prime or twice a large prime.
 pub(crate) struct CooleyTukey<const N: usize, const INVERSE: bool>;
 

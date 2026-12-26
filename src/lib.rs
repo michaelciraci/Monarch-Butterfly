@@ -3,8 +3,8 @@
 //! Fixed-size FFTs. The planner selects a kernel at compile time.
 //!
 //! Lengths from 1 to 200 are always supported. Above 200, `f32` and `f64`
-//! transforms on AArch64 and x86-64 support every length up to 1,000 and nearly
-//! all longer ones. Any other length is a compile error.
+//! transforms on AArch64 and x86-64 support every length up to 20,000 and most
+//! longer ones. Any other length is a compile error.
 //!
 //! Three engines do the work: `two_pass` for most lengths up to 200, `staged`
 //! for longer ones and large prime factors, and `primes`. `fallback` covers
@@ -64,9 +64,9 @@ const MAX_SIMD_LANES: usize = 16;
 /// ```compile_fail
 /// # use num_complex::Complex;
 /// // The first length without a plan.
-/// let input = [Complex::new(0.0_f32, 0.0); 2879];
+/// let input = [Complex::new(0.0_f32, 0.0); 44521];
 /// let mut output = input;
-/// monarch_butterfly::fft::<2879, _>(&input, &mut output);
+/// monarch_butterfly::fft::<44521, _>(&input, &mut output);
 /// ```
 ///
 /// # Panics

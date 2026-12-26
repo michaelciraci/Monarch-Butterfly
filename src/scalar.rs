@@ -12,10 +12,6 @@ pub trait FftScalar: Statics + Float + FloatConst {
     /// Whether measured large-prime Rader dispatch is suitable for this scalar.
     #[doc(hidden)]
     const PREFER_LARGE_RADER: bool = false;
-    #[doc(hidden)]
-    const PREFER_DIRECT_FIVE: bool = false;
-    #[doc(hidden)]
-    const PREFER_DIRECT_ODD_F64: bool = false;
     type Simd: SimdBackend<Self>;
 
     /// Converts a compile-time f64 coefficient to this scalar type.
@@ -46,7 +42,6 @@ pub trait FftScalar: Statics + Float + FloatConst {
 impl FftScalar for f32 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = (trig_const::sqrt(3.0) / 2.0) as f32;
-    const PREFER_DIRECT_FIVE: bool = true;
     type Simd = simd::F32;
 
     #[inline(always)]
@@ -67,7 +62,6 @@ impl FftScalar for f64 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = trig_const::sqrt(3.0) / 2.0;
     const PREFER_LARGE_RADER: bool = true;
-    const PREFER_DIRECT_ODD_F64: bool = true;
     type Simd = simd::F64;
 
     #[inline(always)]
