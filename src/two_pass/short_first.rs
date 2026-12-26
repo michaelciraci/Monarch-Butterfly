@@ -1,8 +1,6 @@
-//! Standalone interleaved schedule with statically selected butterflies.
+//! Standalone interleaved schedule for SSE2, with the smaller butterfly first.
 use super::schedule::allow_pair;
 use super::Row;
-#[cfg(test)]
-use crate::butterflies::has_butterfly;
 use crate::butterflies::{array_butterfly, unrolled, RADICES};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, SimdBackend};
@@ -31,26 +29,14 @@ const fn height(n: usize) -> Option<usize> {
     None
 }
 
-const AVX: bool = cfg!(all(target_arch = "x86_64", target_feature = "avx"));
-
-// Measured AVX heights override the closest supported pair.
-const fn selected_height(n: usize, lanes: usize) -> Option<usize> {
-    if AVX {
-        if let Some(h) = crate::planner::avx_height(n, lanes) {
-            return Some(h);
-        }
-    }
-    height(n)
-}
-
 // Resolve both dimensions in const evaluation. Only the selected pair
 // reaches the runtime kernel, even in a build using just one length.
 pub(super) const fn select<T: FftScalar, const N: usize, const INVERSE: bool>(
 ) -> Option<Kernel<T, N>> {
-    if !AVX && !crate::planner::sse2_short(N, T::Simd::LANES) {
+    if !crate::planner::sse2_short(N, T::Simd::LANES) {
         return None;
     }
-    match selected_height(N, T::Simd::LANES) {
+    match height(N) {
         Some(height) => {
             Some(with_const!(height, H => select_width::<T, N, INVERSE, H, { H.div_ceil(4) }>()))
         }
@@ -72,12 +58,6 @@ const fn select_width<
 fn covers_every_mixed_shape() {
     let mut count = 0;
     for n in 1..=crate::MAX_LEN {
-        for lanes in [2, 4, 8] {
-            if let Some(h) = selected_height(n, lanes) {
-                assert!(n.is_multiple_of(h) && n / h >= 4);
-                assert!(has_butterfly(h) && has_butterfly(n / h));
-            }
-        }
         let chosen = height(n);
         assert_eq!(chosen.is_some(), super::schedule::supports(n), "{n}");
         if let Some(h) = chosen {

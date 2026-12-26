@@ -60,7 +60,7 @@ fn exceptions() -> [Vec<(Route, &'static [usize])>; 2] {
     if ARM {
         [vec![(Staged, &[145, 155, 174, 186])], vec![]]
     } else if FMA {
-        let both = vec![(Cyclic, &[31][..]), (Staged, &[128])];
+        let both = vec![(Cyclic, &[31][..])];
         [both.clone(), both]
     } else if AVX {
         let both = vec![(Cyclic, &[29, 31][..]), (PaddedRader, &[167, 179])];
@@ -147,13 +147,9 @@ fn small_butterfly_scope() {
 fn standalone_schedule_scope() {
     for n in 1..=MAX_LEN {
         assert!(!sse2_short(n, 2));
-        assert_eq!(avx_height(n, 8).is_some(), matches!(n, 36 | 48 | 72));
-        assert_eq!(avx_height(n, 4).is_some(), matches!(n, 12 | 48 | 72));
     }
     assert_eq!((1..=MAX_LEN).filter(|&n| sse2_short(n, 4)).count(), 17);
     assert!(!sse2_short(72, 4));
-    assert_eq!(avx_height(72, 8), Some(4));
-    assert_eq!(avx_height(72, 4), Some(12));
 }
 
 #[test]
@@ -197,7 +193,7 @@ fn staged_scope() {
     let x86 = cfg!(target_arch = "x86_64");
     let arm = cfg!(target_arch = "aarch64");
     assert!(prefer_staged(201, 1, 4));
-    assert_eq!(prefer_staged(128, 4, 8), x86 && crate::simd::USE_FMA);
+    assert!(!prefer_staged(128, 4, 8));
     for n in [74, 148, 185] {
         assert_eq!(prefer_staged(n, 2, 8), x86 || arm);
         assert_eq!(prefer_staged(n, 8, 4), x86 || arm);

@@ -32,8 +32,8 @@ pub(crate) fn four<V: ComplexVector, const INVERSE: bool>([a, b, c, d]: [V; 4]) 
     let even = a + c;
     let odd = b + d;
     let diff = a - c;
-    let rotated = (b - d).turn::<INVERSE>();
-    [even + odd, diff + rotated, even - odd, diff - rotated]
+    let [x, y] = diff.add_turned::<INVERSE>(b - d);
+    [even + odd, x, even - odd, y]
 }
 
 /// Multiply by the eighth root of unity, where `turn` is a quarter.
@@ -53,10 +53,24 @@ pub(crate) fn eight<V: ComplexVector, const INVERSE: bool>(
     let even = four::<_, INVERSE>([a, c, e, g]);
     let [e, f, g, h] = four::<_, INVERSE>([b, d, f, h]);
     let [a, b, c, d] = even;
-    let f = eighth_turn::<_, INVERSE>(f);
-    let g = g.turn::<INVERSE>();
-    let h = three_eighths_turn::<_, INVERSE>(h);
-    [a + e, b + f, c + g, d + h, a - e, b - f, c - g, d - h]
+    let [c, g] = c.add_turned::<INVERSE>(g);
+    let (b, f, d, h) = if V::FUSED {
+        // The turns without their scale, which the sums below apply.
+        let [f, _] = f.add_turned::<INVERSE>(f);
+        let [_, h] = h.add_turned::<INVERSE>(h);
+        let s = V::Scalar::FRAC_1_SQRT_2();
+        (
+            f.mul_add(s, b),
+            f.mul_add(-s, b),
+            h.mul_add(-s, d),
+            h.mul_add(s, d),
+        )
+    } else {
+        let f = eighth_turn::<_, INVERSE>(f);
+        let h = three_eighths_turn::<_, INVERSE>(h);
+        (b + f, b - f, d + h, d - h)
+    };
+    [a + e, b, c, d, a - e, f, g, h]
 }
 
 // A 16-point column transform by decimation in frequency. The sums
@@ -106,16 +120,12 @@ pub(crate) fn sixteen<V: ComplexVector, const N: usize, const INVERSE: bool>(
 pub(crate) fn three<V: ComplexVector, const INVERSE: bool>(a: V, b: V, c: V) -> [V; 3] {
     let sum = b + c;
     let even = sum.mul_add(-V::Scalar::HALF, a);
-    let diff = (b - c).turn::<INVERSE>();
     if FUSED_RADIX3 {
         // Two independent multiply-adds replace one scale and two dependent adds.
-        let scale = V::Scalar::SQRT3_OVER_2;
-        return [
-            a + sum,
-            diff.mul_add(scale, even),
-            diff.mul_add(-scale, even),
-        ];
+        let [x, y] = (b - c).turned_mul_add::<INVERSE>(V::Scalar::SQRT3_OVER_2, even);
+        return [a + sum, x, y];
     }
+    let diff = (b - c).turn::<INVERSE>();
     let odd = diff.scaled(V::Scalar::SQRT3_OVER_2);
     [a + sum, even + odd, even - odd]
 }
@@ -229,8 +239,14 @@ pub(crate) fn odd<
 ) -> [V; LEN] {
     const { assert!(LEN == 2 * PAIRS + 1) }
     let x0 = at(0);
-    let sums: [_; PAIRS] = unrolled(|i| at(i + 1) + at(LEN - i - 1));
-    let diffs: [_; PAIRS] = unrolled(|i| at(i + 1) - at(LEN - i - 1));
+    let sums: [_; PAIRS] = unrolled(
+        #[inline(always)]
+        |i| at(i + 1) + at(LEN - i - 1),
+    );
+    let diffs: [_; PAIRS] = unrolled(
+        #[inline(always)]
+        |i| at(i + 1) - at(LEN - i - 1),
+    );
     let dc = sums.into_iter().fold(x0, |sum, x| sum + x);
     let bins: [_; PAIRS] = unrolled(
         #[inline(always)]
@@ -322,7 +338,15 @@ fn short<
         10 => resize(ten::<_, N, INVERSE>(at)),
         12 => resize(twelve::<_, INVERSE>(at)),
         16 => {
-            let rows = collect::<_, _, UNROLL>(|i| collect::<_, _, UNROLL>(|j| at(4 * i + j)));
+            let rows = collect::<_, _, UNROLL>(
+                #[inline(always)]
+                |i| {
+                    collect::<_, _, UNROLL>(
+                        #[inline(always)]
+                        |j| at(4 * i + j),
+                    )
+                },
+            );
             let bins = sixteen::<_, N, INVERSE>(rows);
             resize(collect::<_, 16, UNROLL>(|k| bins[k % 2][k / 2]))
         }

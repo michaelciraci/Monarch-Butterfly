@@ -1,6 +1,5 @@
 //! Chooses the radix of every pass from the length alone.
-use super::lanes::keeps_interleaved;
-use super::radix::has_radix;
+use super::radix::{has_rader, has_radix};
 use crate::factors::{factorize, is_prime};
 use crate::Complex;
 
@@ -42,17 +41,44 @@ const fn solo_cost(r: usize) -> usize {
     560 + 12 * r
 }
 
+/// Whether one register holds both parts of its samples. See `keeps_interleaved`.
+const fn interleaved(lanes: usize, bytes: usize) -> bool {
+    cfg!(all(target_arch = "x86_64", target_feature = "avx")) && lanes * bytes == 32
+}
+
 // Work per point: arithmetic, a twiddle, a load and a store, and reloads for
 // values that do not fit in registers. Relative units, the same for every N.
-// Split values take two registers each.
-const fn cost(r: usize, bytes: usize) -> usize {
+// Split values take two registers each, and each one that does not fit adds to
+// the work. Interleaved values fit up to radix 14. Above that, a fixed charge
+// matched the timings of even radices and Rader's algorithm, just enough for
+// radix 16 to lose to two smaller passes. Other odd radices (21, 25) hold many
+// constants too, and got slower with every value. So did 47, where Rader's
+// algorithm needs a butterfly of length 23.
+const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
     let registers = if cfg!(target_arch = "aarch64") {
         32
     } else {
         16
     };
-    let live = if keeps_interleaved(bytes) { r } else { 2 * r } + 2;
-    20 * factorize(r).radix_sum() + 60 + 40 * live.saturating_sub(registers) / r
+    let reloads = if !interleaved(lanes, bytes) {
+        40 * (2 * r + 2).saturating_sub(registers) / r
+    } else if r + 2 <= registers {
+        0
+    } else if r.is_multiple_of(2) || has_rader(r) && !is_prime(r / 2) {
+        32
+    } else {
+        280 * (r + 2 - registers) / r
+    };
+    20 * factorize(r).radix_sum() + 60 + reloads
+}
+
+// Starting the loop over the columns, per point. Measured on AVX only.
+const fn loop_cost(columns: usize, lanes: usize, bytes: usize) -> usize {
+    if interleaved(lanes, bytes) {
+        30 / columns
+    } else {
+        0
+    }
 }
 
 // Work per point for a pass that joins transforms of length `len`.
@@ -60,10 +86,11 @@ const fn pass_cost(r: usize, len: usize, lanes: usize, bytes: usize) -> usize {
     // Fewer columns than lanes need padded copies, which stall. Only lengths
     // such as 7^3 have no other choice.
     if len < lanes {
-        return 5 * cost(r, bytes);
+        return 5 * cost(r, lanes, bytes);
     }
     // Whole vectors, including repeated lanes.
-    let work = cost(r, bytes) * len.next_multiple_of(lanes) / len;
+    let work =
+        cost(r, lanes, bytes) * len.next_multiple_of(lanes) / len + loop_cost(len, lanes, bytes);
     // Rows a multiple of 4 KiB apart share cache sets, usually 8 ways each.
     if (len * bytes).is_multiple_of(4096) && r > 8 {
         return work * 3 / 2;
@@ -95,8 +122,9 @@ const fn nested_plan(n: usize, lanes: usize, bytes: usize, levels: usize) -> Opt
             if len * lanes <= n && has_radix(len) {
                 // Partial groups repeat columns.
                 let columns = n / len;
-                costs[count] = cost(len, bytes) * columns.next_multiple_of(lanes) / columns
-                    + 30 * (len.next_multiple_of(lanes) - len) / len;
+                costs[count] = cost(len, lanes, bytes) * columns.next_multiple_of(lanes) / columns
+                    + 30 * (len.next_multiple_of(lanes) - len) / len
+                    + loop_cost(columns, lanes, bytes);
                 radices[count] = len;
             }
             if has_solo(len) && solo_cost(len) < costs[count] {

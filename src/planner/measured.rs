@@ -19,13 +19,20 @@ pub(super) const fn sse2_packed(n: usize) -> bool {
     n == 188 || (n.is_multiple_of(3) && n / 3 < 61)
 }
 
-// The AVX and AVX+FMA schedules agree on the first butterfly length.
-#[cfg(any(target_arch = "x86_64", test))]
-pub(crate) const fn avx_height(n: usize, lanes: usize) -> Option<usize> {
-    match (lanes, n) {
-        (8, 36 | 48 | 72) | (4, 48) => Some(4),
-        (4, 12) => Some(2),
-        (4, 72) => Some(12),
+/// Rows of the two-pass kernel on AVX where the general rule is not the best.
+/// Registers hold `samples` each.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+pub(crate) const fn avx_rows(n: usize, samples: usize) -> Option<usize> {
+    match (n, samples) {
+        // One register of rows leaves no lanes unused.
+        (12 | 16 | 20 | 24 | 28, 2) => Some(2),
+        (20 | 24 | 28 | 32, 4) => Some(4),
+        (32, 2) => Some(4),
+        (38 | 46 | 58 | 62, 2) => Some(2),
+        (10, _) => Some(2),
+        (30, 2) => Some(15),
+        (36 | 42, 2) => Some(6),
+        (192, _) => Some(24),
         _ => None,
     }
 }

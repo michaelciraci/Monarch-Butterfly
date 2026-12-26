@@ -64,7 +64,7 @@ pub(crate) enum Route {
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) const fn is_staged<T: FftScalar, const N: usize>() -> bool {
     prefer_staged(N, T::Simd::LANES, size_of::<T>())
-        && crate::staged::plan(N, crate::staged::lanes::<T>(), size_of::<Complex<T>>()).is_some()
+        && crate::staged::plan(N, crate::staged::lanes::<T>(N), size_of::<Complex<T>>()).is_some()
 }
 
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -254,9 +254,6 @@ pub(crate) const fn supports_cyclic(n: usize) -> bool {
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64", test))]
 pub(crate) const fn prefer_staged(n: usize, lanes: usize, scalar: usize) -> bool {
     if n > MAX_LEN {
-        return true;
-    }
-    if cfg!(target_arch = "x86_64") && crate::simd::USE_FMA && n == 128 {
         return true;
     }
     let plan = factorize(n);

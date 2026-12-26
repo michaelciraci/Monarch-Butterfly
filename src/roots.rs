@@ -36,17 +36,34 @@ impl<T: FftScalar, const N: usize> FftRoots<N> for T {
 }
 
 /// `FftScalar::from_f64` for const evaluation, which cannot call trait methods.
+/// Every call counts towards the evaluation limit of the compiler, so this uses
+/// `as` casts and takes the size from a constant.
 pub(crate) const fn round<T: FftScalar>(value: f64) -> T {
     let single = value as f32;
     // SAFETY: `FftScalar` is sealed. Its only types are f32 and f64, so the size
     // identifies T.
     unsafe {
-        match size_of::<T>() {
-            4 => *(&raw const single).cast::<T>(),
-            8 => *(&raw const value).cast::<T>(),
+        match const { size_of::<T>() } {
+            4 => *(&raw const single as *const T),
+            8 => *(&raw const value as *const T),
             _ => unreachable!(),
         }
     }
+}
+
+/// `-value` for const evaluation, like `round`.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(crate) const fn negated<T: FftScalar>(mut value: T) -> T {
+    let bits = &raw mut value;
+    // SAFETY: As for `round`.
+    unsafe {
+        match const { size_of::<T>() } {
+            4 => *(bits as *mut f32) *= -1.0,
+            8 => *(bits as *mut f64) *= -1.0,
+            _ => unreachable!(),
+        }
+    }
+    value
 }
 
 pub(crate) const fn round_all<T: FftScalar, const N: usize>(

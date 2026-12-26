@@ -10,11 +10,10 @@
 //! primes above `MAX_LEN`.
 use crate::factors::factorize;
 use crate::roots::round_all;
-use crate::simd::Pack;
+use crate::simd::{Interleaved, Pack};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, SimdBackend};
 use core::marker::PhantomData;
-use interleaved::Interleaved;
 use lanes::{keeps_interleaved, Lanes};
 use large::{schedule, Schedule};
 use passes::{fixed_first, join, later, solo, solo_in_place, start, First, Start};
@@ -230,9 +229,9 @@ fn engine<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, const IN
     join(later, tables, y);
 }
 
-/// Columns per butterfly.
-pub const fn lanes<T: FftScalar>() -> usize {
-    if keeps_interleaved(size_of::<Complex<T>>()) {
+/// Columns per butterfly for length n.
+pub const fn lanes<T: FftScalar>(n: usize) -> usize {
+    if keeps_interleaved(n, size_of::<Complex<T>>()) {
         T::Simd::LANES / 2
     } else {
         T::Simd::LANES
@@ -247,8 +246,9 @@ pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
 ) {
     // Stable Rust needs literal widths.
     let run: fn(&[Complex<T>], &mut [Complex<T>]) = const {
-        match (keeps_interleaved(size_of::<Complex<T>>()), lanes::<T>()) {
-            (true, 4) => engine::<T, Interleaved<T>, 4, N, INV>,
+        match (keeps_interleaved(N, size_of::<Complex<T>>()), lanes::<T>(N)) {
+            (true, 2) => engine::<T, Interleaved<T, true>, 2, N, INV>,
+            (true, 4) => engine::<T, Interleaved<T, true>, 4, N, INV>,
             (false, 2) => engine::<T, Pack<T, T::Simd>, 2, N, INV>,
             (false, 4) => engine::<T, Pack<T, T::Simd>, 4, N, INV>,
             _ => panic!("unexpected vector width"),

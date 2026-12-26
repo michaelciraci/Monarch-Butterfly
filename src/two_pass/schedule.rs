@@ -42,8 +42,7 @@ pub(super) const fn scheduled_radix(n: usize, lanes: usize) -> Option<usize> {
     }
 }
 
-// These short first passes measured faster. AVX has a separate short-first
-// kernel.
+// These short first passes measured faster. AVX has a separate kernel.
 pub(super) const fn plan_radix(n: usize, lanes: usize) -> Option<usize> {
     if cfg!(target_arch = "aarch64") {
         match (n, lanes) {

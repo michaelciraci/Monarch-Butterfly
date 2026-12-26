@@ -4,11 +4,15 @@ use crate::FftScalar;
 use core::marker::PhantomData;
 use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
+use num_traits::One;
 
 /// Complex samples with elementwise `+` and `-`. All lanes of a butterfly use
 /// the same coefficients.
 pub(crate) trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     type Scalar: FftScalar;
+    /// Whether butterflies should fold sign changes and scales into fused
+    /// multiply-adds. That takes fewer instructions but more registers.
+    const FUSED: bool = false;
 
     /// Multiply by -i, or by i for the inverse.
     fn turn<const INVERSE: bool>(self) -> Self;
@@ -16,6 +20,21 @@ pub(crate) trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     /// `self * factor + acc`.
     fn mul_add(self, factor: Self::Scalar, acc: Self) -> Self;
     fn mul_root(self, root: Complex<Self::Scalar>) -> Self;
+    /// `self + x` and `self - x`, where x is `other.turn()`.
+    #[inline(always)]
+    fn add_turned<const INVERSE: bool>(self, other: Self) -> [Self; 2] {
+        if Self::FUSED {
+            return other.turned_mul_add::<INVERSE>(Self::Scalar::one(), self);
+        }
+        let x = other.turn::<INVERSE>();
+        [self + x, self - x]
+    }
+    /// `acc + x` and `acc - x`, where x is `self.turn() * factor`.
+    #[inline(always)]
+    fn turned_mul_add<const INVERSE: bool>(self, factor: Self::Scalar, acc: Self) -> [Self; 2] {
+        let turned = self.turn::<INVERSE>();
+        [turned.mul_add(factor, acc), turned.mul_add(-factor, acc)]
+    }
 }
 
 /// Real and imaginary parts in separate registers.

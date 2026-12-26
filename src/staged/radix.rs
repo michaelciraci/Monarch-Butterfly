@@ -30,7 +30,7 @@ const fn split(n: usize) -> Option<(usize, usize)> {
     best
 }
 
-const fn has_rader(r: usize) -> bool {
+pub(super) const fn has_rader(r: usize) -> bool {
     r > 2 && r <= crate::MAX_LEN && is_prime(r) && split(r - 1).is_some()
 }
 

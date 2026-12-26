@@ -8,6 +8,8 @@ use crate::butterflies::butterfly;
 use crate::{Complex, FftScalar};
 use row::Row;
 
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+mod interleaved;
 mod mixed;
 #[cfg(any(target_arch = "x86_64", test))]
 pub(crate) mod packed;
@@ -40,6 +42,11 @@ pub(crate) fn apply<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    if N != 8 {
+        let run = const { interleaved::kernel::<T, N, INVERSE>() };
+        return run(input, output);
+    }
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     if (N == 16 && tiled::try_transform::<T, N, INVERSE, 4, 4>(input, output))
         || (N == 64 && tiled::try_transform::<T, N, INVERSE, 8, 8>(input, output))

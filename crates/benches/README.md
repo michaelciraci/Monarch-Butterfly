@@ -127,11 +127,11 @@ alignment in the timed batch.
 
 ### Const-generic mixed-radix schedule
 
-Standalone AVX and AVX+FMA mixed transforms use the
-[short-first kernel](../../src/two_pass/short_first.rs) when a
-supported factor pair exists with at least four columns. The planner
-overrides the factors at the lengths in `avx_height` and enables the kernel
-for the SSE2 f32 lengths in `sse2_short`, both in
+AVX and AVX+FMA run every two-pass length except 8 in the
+[interleaved kernel](../../src/two_pass/interleaved.rs). Its `height` picks
+the factors, and `avx_rows` lists the exceptions. SSE2 uses the
+[short-first kernel](../../src/two_pass/short_first.rs) for the f32 lengths
+in `sse2_short`. Both lists are in
 [measured.rs](../../src/planner/measured.rs).
 ARM retains its previous plans.
 

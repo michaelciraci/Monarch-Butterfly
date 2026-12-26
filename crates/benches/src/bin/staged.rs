@@ -13,8 +13,6 @@ use std::{
 #[path = "../../../../benches/support/mod.rs"]
 mod support;
 
-const F32: usize = staged_lanes::<f32>();
-const F64: usize = staged_lanes::<f64>();
 type Kernel<T> = fn(&[Complex<T>], &mut [Complex<T>]);
 
 fn measure(mut run: impl FnMut()) -> f64 {
@@ -32,16 +30,13 @@ fn measure(mut run: impl FnMut()) -> f64 {
     }
 }
 
-fn study<T: FftNum + FftScalar, const W: usize>(
-    n: usize,
-    direction: FftDirection,
-    run: Kernel<T>,
-    trials: usize,
-) {
+fn study<T: FftNum + FftScalar>(n: usize, direction: FftDirection, run: Kernel<T>, trials: usize) {
     let precision = std::any::type_name::<T>();
     let zero = Complex::new(T::zero(), T::zero());
     let nan = Complex::new(T::nan(), T::nan());
-    let first = plan(n, W, size_of::<Complex<T>>()).unwrap().radices[0];
+    let first = plan(n, staged_lanes::<T>(n), size_of::<Complex<T>>())
+        .unwrap()
+        .radices[0];
     let rest = n / first;
     let reference = FftPlanner::<T>::new().plan_fft(n, direction);
     let mut scratch = vec![zero; reference.get_immutable_scratch_len()];
@@ -88,25 +83,25 @@ fn study<T: FftNum + FftScalar, const W: usize>(
 fn length<const N: usize>(trials: usize) {
     use FftDirection::{Forward, Inverse};
     macro_rules! run {
-        ($t:ty, $w:ident, $direction:ident, $inv:literal) => {
+        ($t:ty, $direction:ident, $inv:literal) => {
             // Unused FFT_SIZES slots hold length 1, and some lengths have no
             // plan. Skip both, so that a build can cover a whole range.
             let kernel = const {
-                if plan(N, $w, size_of::<Complex<$t>>()).is_some() {
+                if plan(N, staged_lanes::<$t>(N), size_of::<Complex<$t>>()).is_some() {
                     Some(staged_transform::<$t, N, $inv> as Kernel<$t>)
                 } else {
                     None
                 }
             };
             if let Some(kernel) = kernel {
-                study::<$t, $w>(N, $direction, kernel, trials);
+                study::<$t>(N, $direction, kernel, trials);
             }
         };
     }
-    run!(f32, F32, Forward, false);
-    run!(f32, F32, Inverse, true);
-    run!(f64, F64, Forward, false);
-    run!(f64, F64, Inverse, true);
+    run!(f32, Forward, false);
+    run!(f32, Inverse, true);
+    run!(f64, Forward, false);
+    run!(f64, Inverse, true);
 }
 
 fn suite(trials: usize) {

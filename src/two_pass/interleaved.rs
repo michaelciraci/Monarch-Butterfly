@@ -1,0 +1,222 @@
+//! The two passes on AVX, with one register of interleaved samples per value.
+//!
+//! Loads and stores always move full registers. That allows any number of rows
+//! and columns from two up, and keeps few values live at once.
+use super::schedule::allow_pair;
+use crate::butterflies::{has_butterfly, inlined_butterfly, unrolled, RADICES};
+use crate::roots::scalar_twiddle;
+use crate::simd::Interleaved;
+use crate::with_const::with_const;
+use crate::{Complex, FftScalar, SimdBackend};
+use core::array::from_fn;
+
+type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
+
+/// Rows of the matrix, for registers of `samples`.
+pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
+    if let Some(h) = crate::planner::avx_rows(n, samples) {
+        return Some(h);
+    }
+    // Four columns leave the second pass almost free.
+    if n >= 16 && n <= 80 && n.is_multiple_of(4) && has_butterfly(n / 4) {
+        return Some(n / 4);
+    }
+    // Otherwise the closest pair, with the longer butterfly first.
+    let mut i = 0;
+    while i < RADICES.len() {
+        let h = RADICES[i];
+        let c = n / h;
+        if n.is_multiple_of(h) && h >= c && c >= 2 && has_butterfly(c) && allow_pair(h, c) {
+            // The 25-point butterfly is slow with twiddles behind it.
+            return Some(if h == 25 { c } else { h });
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
+    let samples = T::Simd::LANES / 2;
+    let height = height(N, samples).expect("a length with two butterflies");
+    // With twice the registers' worth of f64 columns, the fused forms spill more
+    // than they save.
+    if samples == 4 {
+        with_const!(height, H => columns::<T, N, INVERSE, H, 4, { H.div_ceil(4) }, true>())
+    } else {
+        with_const!(height, H => columns::<T, N, INVERSE, H, 2, { H.div_ceil(2) }, false>())
+    }
+}
+
+const fn columns<
+    T: FftScalar,
+    const N: usize,
+    const INVERSE: bool,
+    const H: usize,
+    const L: usize,
+    const TILES: usize,
+    const FUSED: bool,
+>() -> Kernel<T, N> {
+    if L == 4 {
+        with_const!(N / H, C => apply::<T, N, INVERSE, H, C, L, { C.div_ceil(4) }, TILES, FUSED>)
+    } else {
+        with_const!(N / H, C => apply::<T, N, INVERSE, H, C, L, { C.div_ceil(2) }, TILES, FUSED>)
+    }
+}
+
+/// Reads the first samples of `x` into a register.
+#[inline(always)]
+fn load<T: FftScalar, const L: usize>(x: &[Complex<T>]) -> T::Simd {
+    const { assert!(T::Simd::LANES == 2 * L) }
+    let x: &[_; L] = x.first_chunk().unwrap();
+    // SAFETY: The array of repr(C) pairs fills one register.
+    unsafe { T::Simd::load(x.as_ptr().cast()) }
+}
+
+#[inline(always)]
+fn store<T: FftScalar, const L: usize, const FUSED: bool>(
+    value: Interleaved<T, FUSED>,
+    out: &mut [Complex<T>],
+) {
+    const { assert!(T::Simd::LANES == 2 * L) }
+    let out: &mut [_; L] = out.first_chunk_mut().unwrap();
+    // SAFETY: As above.
+    unsafe { T::Simd::store(out.as_mut_ptr().cast(), value.0) }
+}
+
+/// First row of a tile. The last tile overlaps the one before it.
+const fn first_row(tile: usize, height: usize, samples: usize) -> usize {
+    let row = tile * samples;
+    if height >= samples && row + samples > height {
+        height - samples
+    } else {
+        row
+    }
+}
+
+/// H rows and C columns, in GROUPS registers of L columns and TILES of L rows.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn apply<
+    T: FftScalar,
+    const N: usize,
+    const INVERSE: bool,
+    const H: usize,
+    const C: usize,
+    const L: usize,
+    const GROUPS: usize,
+    const TILES: usize,
+    const FUSED: bool,
+>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    const {
+        assert!(H * C == N && H >= 2 && C >= 2 && N >= L);
+        assert!(GROUPS == C.div_ceil(L) && TILES == H.div_ceil(L));
+    }
+    // Only the first group can be partial. Its spare lanes hold samples of the
+    // next row and are dropped after the transpose.
+    let head = (C - 1) % L + 1;
+    let tiles: [[[Interleaved<T, FUSED>; L]; TILES]; GROUPS] = unrolled(
+        #[inline(always)]
+        |group| {
+            let start = if group == 0 {
+                0
+            } else {
+                head + L * (group - 1)
+            };
+            let bins: [_; H] = inlined_butterfly::<_, N, INVERSE, H, _>(
+                #[inline(always)]
+                |r| {
+                    if C < L && r == H - 1 {
+                        // No row follows this one, so read back from its end.
+                        let end = load::<T, L>(&input[N - L..]);
+                        return Interleaved::<T, FUSED>(end.pick(
+                            end,
+                            #[inline(always)]
+                            |i| (i + 2 * (L - C)) % (2 * L),
+                        ));
+                    }
+                    Interleaved(load::<T, L>(&input[r * C + start..]))
+                },
+            );
+            let bins: [_; H] = unrolled(
+                #[inline(always)]
+                |r| {
+                    // A single leading column has only unity twiddles.
+                    if r == 0 || (group == 0 && head == 1) {
+                        return bins[r];
+                    }
+                    // `unrolled` starts from an array of equal values, which LLVM
+                    // can fill with a slow library call.
+                    let roots: [Complex<T>; L] = from_fn(
+                        #[inline(always)]
+                        |i| scalar_twiddle::<N, INVERSE, T>(r * (start + i)),
+                    );
+                    let roots = load::<T, L>(&roots);
+                    let re = roots.pick(
+                        roots,
+                        #[inline(always)]
+                        |i| i & !1,
+                    );
+                    let im = roots.pick(
+                        roots,
+                        #[inline(always)]
+                        |i| i | 1,
+                    );
+                    bins[r].product(re, im)
+                },
+            );
+            unrolled(
+                #[inline(always)]
+                |tile| {
+                    let row = first_row(tile, H, L);
+                    let rows: [_; L] = unrolled(|i| bins[(row + i).min(H - 1)].0);
+                    T::Simd::transpose_samples(rows).map(Interleaved)
+                },
+            )
+        },
+    );
+    unrolled::<(), TILES>(
+        #[inline(always)]
+        |tile| {
+            let row = first_row(tile, H, L);
+            let bins: [_; C] = inlined_butterfly::<_, N, INVERSE, C, _>(
+                #[inline(always)]
+                |c| {
+                    if c < head {
+                        tiles[0][tile][c]
+                    } else {
+                        tiles[1 + (c - head) / L][tile][(c - head) % L]
+                    }
+                },
+            );
+            unrolled::<(), C>(
+                #[inline(always)]
+                |k| {
+                    if H < L && k == C - 1 {
+                        let mut last = [Complex::new(T::zero(), T::zero()); L];
+                        store::<T, L, FUSED>(bins[k], &mut last);
+                        output[k * H..].copy_from_slice(&last[..H]);
+                    } else {
+                        // Rows shorter than a register run into the next one,
+                        // which is written afterwards.
+                        store::<T, L, FUSED>(bins[k], &mut output[k * H + row..]);
+                    }
+                },
+            );
+        },
+    );
+}
+
+#[test]
+fn every_two_pass_length_has_a_shape() {
+    for n in 1..=crate::MAX_LEN {
+        for samples in [2, 4] {
+            let Some(h) = height(n, samples) else {
+                assert!(!super::schedule::supports(n), "{n}");
+                continue;
+            };
+            assert!(n.is_multiple_of(h) && has_butterfly(h) && has_butterfly(n / h));
+        }
+    }
+}

@@ -1,12 +1,15 @@
 //! How the staged engine holds W samples in registers and in memory.
+use crate::roots::negated;
 use crate::simd::{lane_order, load_samples, store_samples, ComplexVector, Pack};
 use crate::{Complex, FftScalar, SimdBackend};
 
-/// Whether the staged engine keeps both parts of a sample in one register.
-/// `bytes` is the size of a sample. On AVX this was faster for f32, where a
-/// split pair of vectors needs eight columns. f64 lost to the extra shuffles.
-pub(super) const fn keeps_interleaved(bytes: usize) -> bool {
-    cfg!(all(target_arch = "x86_64", target_feature = "avx")) && bytes == 8
+/// Whether the staged engine keeps both parts of a sample in one register for
+/// length n. `bytes` is the size of a sample. On AVX this was faster for f32,
+/// where a split pair of vectors needs eight columns. In f64 it needs only two
+/// columns instead of four, which pays off until the input and output fill the
+/// 32 KB of a common L1 cache.
+pub(super) const fn keeps_interleaved(n: usize, bytes: usize) -> bool {
+    cfg!(all(target_arch = "x86_64", target_feature = "avx")) && (bytes == 8 || n < 1024)
 }
 
 /// W complex samples in the registers of one backend, ready for a butterfly.
@@ -44,7 +47,7 @@ pub(super) trait Lanes<T: FftScalar, const W: usize>:
 
 /// Roots for W samples, ready to multiply without a shuffle. Split values use
 /// the first row, as W cosines and then W sines. Interleaved values repeat
-/// each cosine in the first row and each sine in the second.
+/// each cosine in the first row and each sine in the second, first negated.
 pub(super) type Rotation<T, const W: usize> = [[Complex<T>; W]; 2];
 
 pub(super) const fn arrange<T: FftScalar, const W: usize>(
@@ -69,7 +72,10 @@ pub(super) const fn arrange<T: FftScalar, const W: usize>(
             }
         } else {
             out[0][i] = Complex { re: w.re, im: w.re };
-            out[1][i] = Complex { re: w.im, im: w.im };
+            out[1][i] = Complex {
+                re: negated(w.im),
+                im: w.im,
+            };
         }
         i += 1;
     }

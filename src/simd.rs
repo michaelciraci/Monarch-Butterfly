@@ -325,6 +325,11 @@ mod complex;
 pub(crate) use complex::{ComplexVector, Pack};
 
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+mod interleaved;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(crate) use interleaved::Interleaved;
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 mod vector;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) use vector::{F32, F64};
