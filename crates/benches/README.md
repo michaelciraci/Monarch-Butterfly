@@ -1,220 +1,48 @@
-# Benchmarking
+# Benchmarks
 
-Run `cargo bench` from the repository root. Use `FFT_SIZES=21,33 cargo bench`
-to compare specific lengths. Run `FFT_SIZES=21,33 cargo test --test accuracy`
-to check the same transforms against RustFFT.
+Run everything from the repository root. The Python scripts need no packages,
+and `--help` lists their options.
 
-[The Rust benchmark](../../benches/fft.rs) checks each output against RustFFT
-and reports the median of three rounds, calibrated to at least 5 ms each.
-Both libraries reuse the same 64-byte-aligned input and output buffers.
-RustFFT uses automatic planning and `process_immutable_with_scratch`.
-Planning, allocation and output checks are outside the timer. A ratio of
-0.80 means Monarch took 20% less time. Local timings are a quick check.
-
-## Lengths above 200
-
-The [staged benchmark](src/bin/staged.rs) times the public transforms at
-lengths above 200, which the [staged engine](../../src/staged.rs) runs.
-`FFT_SIZES` selects up to 20 lengths when compiling. The test checks them
-against RustFFT on a 256 KiB stack.
+## Quick checks
 
 ```sh
-FFT_SIZES=300,611,720 cargo test --locked --release --manifest-path crates/benches/Cargo.toml --bin staged
-FFT_SIZES=300,611,720 cargo run --locked --release --manifest-path crates/benches/Cargo.toml --bin staged > crates/benches/target/staged.csv
+cargo bench                                 # 8, 21, 33, 64 and 192 against RustFFT
+FFT_SIZES=21,33 cargo bench                 # up to 20 lengths of your choice
+FFT_SIZES=21,33 cargo test --test accuracy  # compare their output with RustFFT
+./scripts/all-sizes.sh test                 # accuracy of lengths 1 to 200, or `bench`
+python3 -B crates/benches/quick.py --sizes 27,54,190-195
 ```
 
-Set `FFT_TRIALS` to an even count (default 12, zero for validation only).
-Trials alternate which library runs first. Setup is outside the timer. Each
-measurement doubles the iteration count until a batch takes at least 3 ms.
+Ratios are Monarch time divided by RustFFT time, so below 1 Monarch is faster.
 
-[AVX-512 benchmarks](../../.github/workflows/avx512.yml) runs this benchmark
-on hosted CPUs. The earlier comparison with two-pass kernels at these lengths
-is in the `composite` benchmark at commit `977dfaa`.
-
-## Measuring whole plans
-
-On x86 the sweep builds each backend with its own compiler flags, added after
-`RUSTFLAGS`, and checks that they select it.
-
-| Backend | Added flags |
-|---|---|
-| SSE2 | `-C target-cpu=x86-64` |
-| AVX | `-C target-cpu=x86-64 -C target-feature=+avx` |
-| AVX+FMA | none, so `RUSTFLAGS` must enable AVX and FMA |
-
-The primary score compares Monarch SSE2 with RustFFT SSE4.1, both 128-bit.
-Other backends use automatic RustFFT planning. Each x86 shard times both references
-on the same SSE2 binary, keeping each Monarch timing paired with the
-RustFFT timing from that launch. The paired revision comparison continues
-to use the automatic runs for both revisions.
-
-Use `scorecard.py --auto` for historical comparisons and shards without
-SSE samples. Use `--sse` for the isolated SSE row.
-
-## Focused checks
-
-Run [quick.py](quick.py) on each machine. It measures the production planner against RustFFT.
-Older experiments are gone from the code. Check out `d4c1102` (power-of-two
-plans), `3b96639` or `ea7d039` to replay one, or `8315776` for Plan Lab. It needs Python 3.9 or later.
+For lengths above 200, use the `staged` benchmark. It prints CSV:
 
 ```sh
-python3 -B crates/benches/quick.py
-python3 -B crates/benches/quick.py --sizes 27,54,190,191
+FFT_SIZES=300,611,720 cargo run --release --manifest-path crates/benches/Cargo.toml --bin staged
 ```
 
-Each build covers up to 20 lengths. The default is four trials.
+## Compare two commits
 
-To time another x86 backend, set `RUSTFLAGS` to the flags [listed
-above](#measuring-whole-plans). RustFFT selects its own backend at run time.
-For SSE2 against SSE4.1 use
-`RUSTFLAGS="-C target-cpu=x86-64" FFT_REFERENCE=sse cargo bench`.
-
-RustFFT turns on `num-traits/std` in every benchmark and test, so these
-never time a `no_std` build.
-
-### Replay a regression
-
-[replay.py](replay.py) times two checkouts in the original 20-length batch.
-
-```sh
-export RUSTFLAGS="-C target-cpu=native" CARGO_BUILD_JOBS=1
-python3 -B crates/benches/replay.py "$CURRENT" "$BASELINE" \
-  --backend avx_backend --sizes 121-140 --output target/replay-139
-```
-
-Compare current/previous with RustFFT drift and the count of trials over
-5% slower. Inspect the binaries with `objdump -Cd` to check the code and
-alignment in the timed batch.
-
-### Const-generic mixed-radix schedule
-
-Every vector target runs two passes in the
-[interleaved kernel](../../src/two_pass/interleaved.rs), except length 8 and
-long f64 transforms on SSE2. Its `height` picks the factors. `avx_rows` lists
-the exceptions on AVX and `sse2_single` the SSE2 lengths, both in
-[measured.rs](../../src/planner/measured.rs).
-
-The [117-length experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50536227559)
-compared this schedule with the previous planner. To reproduce the paired
-analysis, use the scripts and instructions at commit `b85b2c6`.
-
-### Large prime factors
-
-The [staged engine](../../src/staged.rs) runs most composites with a prime
-factor `p > 31`. On SSE2 the [packed kernel](../../src/two_pass/packed.rs)
-handles `3 × p` with `p < 61`, and 188.
-
-x86-64 used a Good-Thomas kernel at `N = 2p` before the staged engine. To reproduce the [paired experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50567120099),
-use the scripts and instructions at commit `60ec484`. Use `ae19414` for
-the previous composite and SSE2 validation study.
-
-## Full sweeps
-
-[sweep.py](sweep.py) compares two checkouts at all 200 lengths. Run it on
-an idle machine for each architecture of interest.
+[sweep.py](sweep.py) times this checkout against an earlier one. Use an idle
+machine and commit your changes first.
 
 ```sh
 export CARGO_BUILD_JOBS=1 RUSTFLAGS='-C target-cpu=native'
 git worktree add --detach target/previous HEAD^1
 python3 -B crates/benches/sweep.py --baseline target/previous --sizes 1-200 --output target/sweep/host
 cd target/sweep
-python3 -B ../../crates/benches/scorecard.py . --revision "$(git rev-parse HEAD)" --csv scores.csv --cases-csv score-cases.csv
+python3 -B ../../crates/benches/scorecard.py . --revision "$(git rev-parse HEAD)" --csv scores.csv
 python3 -B ../../crates/benches/regressions.py . --revision "$(git rev-parse HEAD)" --baseline "$(git rev-parse HEAD^1)"
 ```
 
-Reports need clean checkouts and all 200 lengths. To combine machines, put
-each `results.json` in its own directory under `target/sweep`. On x86, use
-`--backends` to measure a subset of `sse2,avx,fma`.
+`scorecard.py` counts wins against RustFFT and `regressions.py` lists the lengths
+that got slower. On x86 the sweep measures SSE2, AVX and AVX+FMA. Choose with
+`--backends`. SSE2 is scored against RustFFT limited to SSE4.1.
 
-To compile on one machine and time on another, name the target and the CPU
-of the machine that will run it. Copy the output directory there with
-`sweep.py`, `regressions.py` and `scorecard.py`. It needs only Python.
+To time on another machine, build with `--build TRIPLE` and that machine's CPU in
+`RUSTFLAGS`. Copy the output there with `sweep.py`, `regressions.py` and
+`scorecard.py`, and run `sweep.py --run`.
 
-```sh
-RUSTFLAGS='-C target-cpu=skylake' python3 -B crates/benches/sweep.py --baseline target/previous \
-  --sizes 1-200 --build x86_64-apple-darwin --output target/built
-python3 -B sweep.py --run built --output .
-```
-
-### AVX-512
-
-[AVX-512 benchmarks](../../.github/workflows/avx512.yml) runs on pushes to
-`convert-proc-macro-to-const-generics` that change the library or benchmarks.
-Each of three hosted x86 runners measures lengths above 200, then sweeps
-AVX+FMA against the previous push if the library changed. Native compiler
-flags let LLVM use AVX-512 in that backend. Runners without AVX-512 stop with
-a warning and measure nothing. Each runner reports on its own. Check
-`cpu.txt` before comparing them.
-
-### Reports
-
-| File | Contents |
-| --- | --- |
-| `scores.csv` | Wins, losses and ties over 800 cases per backend |
-| `score-cases.csv` | Median Monarch/RustFFT ratio for each case |
-| `auto.csv`, `auto-cases.csv` | Same reports using unrestricted RustFFT throughout, from `scorecard.py --auto` |
-| `regressions.csv` | Geometric mean time change against the control build |
-| `regression-cases.csv` | Paired ratios and repeated slowdowns by case |
-
-Each measured backend gets a row and needs all 800 cases.
-The sweep compares the same backend in both builds using the current benchmark and lockfile.
-It alternates launch order and pairs each trial before taking the median.
-Paired builds cover up to 20 lengths at a time to limit compiler memory.
-
-To mark the lengths that a commit is meant to change, add a trailer such as
-`FFT-Sizes: 18,27,45`. All sizes remain in the report.
-
-The Python utilities here only run benchmarks and report results.
-Run their tests with `python3 -B -m unittest discover -s crates/benches`.
-
-## Public interleaved plans
-
-### Factor selection
-
-Both passes use the butterflies in `RADICES`: 2 through 21, plus 23, 24, 25, 28,
-29 and 31. Radix 25 only fills gaps. Length 8 has a 2×4 kernel of its own.
-
-For a candidate height `h` and width `w`, let `S(k)` be the sum of the
-prime factors of `k`, counted with multiplicity. The factorization `radix` minimizes
-
-```
-ceil(w / 4) * h * S(h) + ceil(h / 4) * w * S(w)
-```
-
-This estimates row operations for each pass, charging partial tiles as
-full tiles. Ties favor fewer first-pass rows. It applies when a register holds
-one sample, which is f64 on ARM and SSE2. Wider registers use the closest pair
-with the longer butterfly first, or `N / 4` by 4 for lengths up to 80.
-
-### Column schedule and layouts
-
-Each register holds whole samples, with real and imaginary parts next to each
-other. The first pass transforms one register of columns at a time and
-transposes the results in tiles. The second pass reads those tiles.
-
-On SSE2, f64 lengths above 64 other than 128 use the
-[single-column kernel](../../src/two_pass/single.rs). It keeps the matrix in the
-output and few values live, which suits 16 registers of one sample each.
-Composite f64 lengths from 10 to 24 on ARM and SSE2, other than 16 and 22, run
-as one butterfly without a second pass, and so do the primes from 19 to 31. Widths 14, 15, 18, 20, 21, 24 and 28 use
-shared Good-Thomas butterflies internally.
-
-### Prime selection
-
-Rader's algorithm turns a prime length `N` into a cyclic convolution of
-length `N - 1`. It runs the planner's own kernel for that length twice. The
-second run is a forward transform too, since its results in reverse order are
-those of the inverse. `prefer_rader` picks it from 61 on ARM, 53 with FMA and
-37 on other x86, unless `(N - 1) / 2` is prime. Then `N - 1` has no fast
-transform. Targets without vectors start at 61 too.
-
-Primes from 37 up that skip Rader use the [compact direct
-kernel](../../src/primes/cyclic.rs). It sums over symmetric pairs of samples
-and orders pairs and bins by powers of a primitive root. Each coefficient then depends only on the sum of the two indices, so
-`N - 1` cosines and sines replace two square tables that outgrow L1.
-
-Primes 167 and 179 use the direct kernel with FMA. Without it, x86-64 runs
-Rader with the convolution extended to 360 points.
-
-To reproduce the [paired inner FFT experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50572854095),
-use the scripts and instructions at commit `d53b950`.
+[replay.py](replay.py) repeats one batch of a sweep on x86 and keeps both
+executables for inspection. [CI](../../.github/workflows/avx512.yml) runs the sweep
+on hosted CPUs with AVX-512.

@@ -1,4 +1,4 @@
-//! Lengths above 200, which the staged engine runs. See crates/benches/README.md.
+//! Lengths above 200, which the staged engine runs.
 //!
 //! FFT_SIZES picks up to 20 lengths when compiling, and FFT_TRIALS the
 //! number of paired trials against RustFFT when running.

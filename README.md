@@ -4,12 +4,12 @@
 [![](https://img.shields.io/crates/v/monarch-butterfly)](https://crates.io/crates/monarch-butterfly)
 [![](https://docs.rs/monarch-butterfly/badge.svg)](https://docs.rs/monarch-butterfly/)
 
-FFT library that uses Rust const generics. Since the length is known at compile time, we can pre-compute the twiddles inline the function calls through the stack because we know what function we're going to call for the different precision/lengths.
+An FFT library built on Rust const generics. Because the length is known at compile time, the twiddle factors are precomputed and each call goes straight to the code for that length and precision.
 
 ## Usage
 
 ```rust
-use monarch_butterfly::{fft, ifft, Complex};
+use monarch_butterfly::{fft, Complex};
 
 let input = [Complex::new(1.0_f32, 0.0); 8];
 let mut output = [Complex::ZERO; 8];
@@ -17,7 +17,7 @@ let mut output = [Complex::ZERO; 8];
 fft::<8, f32>(&input, &mut output);
 ```
 
-Batched FFTs are supported (for an FFT length of 40, passing in a input and output slice of length 160 will do 4 FFTs).
+Batched FFTs are supported (for an FFT length of 40, passing in an input and output slice of length 160 will do 4 FFTs).
 
 ## Enabling AVX and FMA
 

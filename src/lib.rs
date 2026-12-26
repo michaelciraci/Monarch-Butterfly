@@ -1,14 +1,17 @@
 #![no_std]
 
-//! Fixed-size FFTs. The planner selects a kernel at compile time.
+//! FFTs whose length is a const generic, planned at compile time.
+//!
+//! ```
+//! use monarch_butterfly::{fft, Complex};
+//!
+//! let input = [Complex::new(1.0_f32, 0.0); 8];
+//! let mut output = [Complex::ZERO; 8];
+//! fft::<8, f32>(&input, &mut output);
+//! ```
 //!
 //! Every length up to 20,000 is supported, and most longer ones. Any other
 //! length is a compile error.
-//!
-//! Three engines do the work: `two_pass` for most lengths up to 200, `staged`
-//! for longer ones and large prime factors, and `primes`. They share the short
-//! transforms in `butterflies`. Targets without vectors use `staged` instead of
-//! `two_pass`.
 
 mod butterflies;
 mod factors;
@@ -22,7 +25,6 @@ mod statics;
 mod two_pass;
 mod with_const;
 
-/// A sample. This is the type of the `num-complex` crate, version 0.4.
 pub use num_complex::Complex;
 pub use scalar::FftScalar;
 
@@ -34,29 +36,9 @@ const MAX_LEN: usize = 200;
 const MAX_FACTORS: usize = 8;
 const MAX_SIMD_LANES: usize = 16;
 
-/// Writes the forward FFT of `input` into `output`, leaving `input` unchanged.
+/// Writes the forward FFT of `input` into `output`.
 ///
-/// Longer slices hold several transforms, one after another. Each block of `N`
-/// input samples becomes the same block of the output. Empty slices hold none.
-///
-/// ```
-/// # use monarch_butterfly::Complex;
-/// // Ten transforms of length 40.
-/// let input = [Complex::new(1.0_f32, 0.0); 400];
-/// let mut output = [Complex::ZERO; 400];
-/// monarch_butterfly::fft::<40, _>(&input, &mut output);
-/// ```
-///
-/// Every output sample is overwritten. An unsupported `N` does not compile.
-/// The [crate documentation](crate) lists the supported lengths.
-///
-/// ```compile_fail
-/// # use monarch_butterfly::Complex;
-/// // The first length without a plan.
-/// let input = [Complex::new(0.0_f32, 0.0); 44521];
-/// let mut output = input;
-/// monarch_butterfly::fft::<44521, _>(&input, &mut output);
-/// ```
+/// Longer slices run one transform per block of `N` samples.
 ///
 /// # Panics
 /// Panics if the slices differ in length, or if `N` does not divide it.
@@ -65,11 +47,10 @@ pub fn fft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Com
     planner::transform_all::<N, false, T>(input, output)
 }
 
-/// Writes the unnormalized inverse FFT of `input` into `output`.
+/// Writes the inverse FFT of `input` into `output`.
 ///
-/// A forward transform followed by this inverse scales each input sample by
-/// `N`. Longer slices hold several transforms, as for [`fft`]. The
-/// [crate documentation](crate) lists the supported lengths.
+/// The result is not normalized: `ifft` after [`fft`] scales every sample by `N`.
+/// Longer slices run one transform per block of `N` samples.
 ///
 /// # Panics
 /// Panics if the slices differ in length, or if `N` does not divide it.
@@ -77,3 +58,14 @@ pub fn fft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Com
 pub fn ifft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Complex<T>]) {
     planner::transform_all::<N, true, T>(input, output)
 }
+
+/// Tests that a length without a plan does not compile. 44,521 is the first.
+///
+/// ```compile_fail
+/// use monarch_butterfly::{fft, Complex};
+/// let input = [Complex::new(0.0_f32, 0.0); 44521];
+/// let mut output = input;
+/// fft::<44521, f32>(&input, &mut output);
+/// ```
+#[cfg(doctest)]
+struct UnsupportedLength;

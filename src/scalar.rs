@@ -3,21 +3,17 @@ use crate::simd::{self, SimdBackend};
 use crate::statics::Statics;
 use num_traits::{Float, FloatConst};
 
-/// The precision of a transform: `f32` or `f64`.
-///
-/// Generic code needs this bound to call [`fft`](crate::fft) and
-/// [`ifft`](crate::ifft). Other crates cannot implement it.
+/// `f32` or `f64`. Generic code needs this bound to call [`fft`](crate::fft).
 ///
 /// ```
 /// use monarch_butterfly::{fft, Complex, FftScalar};
 ///
-/// /// The energy in each bin.
-/// fn power<T: FftScalar>(input: &[Complex<T>; 64]) -> [T; 64] {
-///     let mut spectrum = [Complex::new(T::zero(), T::zero()); 64];
-///     fft::<64, T>(input, &mut spectrum);
-///     spectrum.map(|bin| bin.norm_sqr())
+/// fn spectrum<T: FftScalar>(input: &[Complex<T>; 64]) -> [Complex<T>; 64] {
+///     let mut output = [Complex::new(T::zero(), T::zero()); 64];
+///     fft::<64, T>(input, &mut output);
+///     output
 /// }
-/// assert_eq!(power(&[Complex::new(1.0_f32, 0.0); 64])[0], 4096.0);
+/// # assert_eq!(spectrum(&[Complex::new(1.0_f32, 0.0); 64])[0].re, 64.0);
 /// ```
 pub trait FftScalar: Arithmetic + Float + FloatConst {}
 
