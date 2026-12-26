@@ -1,10 +1,21 @@
-//! Compile-time dispatch. Standalone transforms can use direct rows or
-//! Rader. Inner transforms only use non-recursive kernels.
+//! Compile-time dispatch. [`route`] names the kernel for every length.
 //!
-//! Exceptions for particular CPUs are in [`measured`].
+//! With vectors, the largest prime factor P of the length N decides almost
+//! everything up to 200:
+//!
+//! | N | Route |
+//! |---|---|
+//! | up to 7, and 9, 11, 13 | a small butterfly |
+//! | composite, P up to 31 | `TwoPass` |
+//! | composite, P from 37 | `Staged` |
+//! | prime, 17 to 31 | `SplitPrime` |
+//! | prime, from 37 | `Cyclic`, or `Rader` if N - 1 has small factors |
+//!
+//! Rader starts at 61, or at 181 with FMA. `tests.rs` checks this pattern and
+//! lists the exceptions of each backend. Choices that follow timings on
+//! particular CPUs are in [`measured`].
 use crate::factors::{factorize, is_prime, smallest_factor};
 use crate::fallback::{CooleyTukey, Split};
-#[cfg(target_arch = "x86_64")]
 use crate::primes::good_thomas::{good_thomas_pair, twice_prime};
 use crate::primes::{OddButterfly, PrimeButterfly, Rader};
 use crate::{two_pass, Complex, FftRoots, FftScalar, SimdBackend, MAX_LEN};
@@ -14,6 +25,190 @@ mod measured;
 mod tests;
 
 pub(crate) use measured::*;
+
+/// The kernel that runs a standalone transform.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub(crate) enum Route {
+    /// One pass per radix, for long transforms and large prime factors.
+    Staged,
+    /// One butterfly from the shared catalogue.
+    DirectRow,
+    /// Two butterflies with a transpose in between.
+    TwoPass,
+    /// Primes as a cyclic convolution of length N - 1.
+    Rader,
+    /// The same, padded with zeros to a convenient length.
+    PaddedRader,
+    /// Primes directly, with compact coefficient tables.
+    Cyclic,
+    /// Twice a prime, for targets without vectors.
+    GoodThomas,
+    /// Three or four times a prime.
+    Packed,
+    /// Odd lengths with a few symmetric pairs.
+    SmallOdd,
+    /// The inverse of `SmallOdd`, as a forward transform of swapped pairs.
+    SwappedOdd,
+    /// Length 1.
+    Identity,
+    /// Primes with real and imaginary samples in separate arrays.
+    SplitPrime,
+    /// Rader in separate arrays. Only for targets without vectors.
+    SplitRader,
+    /// Everything else.
+    CooleyTukey,
+}
+
+/// Chooses the kernel. The first rule that applies wins.
+pub(crate) const fn route<const N: usize, const INVERSE: bool, T: FftRoots<N>>() -> Route {
+    let lanes = T::Simd::LANES;
+    if T::STAGED {
+        return Route::Staged;
+    }
+    if direct_row::<T>(N, INVERSE) {
+        return Route::DirectRow;
+    }
+    if T::CONCRETE && prefer_padded_rader::<T>(N, lanes) {
+        return Route::PaddedRader;
+    }
+    if T::CONCRETE && prefer_cyclic::<T>(N, lanes) {
+        return Route::Cyclic;
+    }
+    if matches!(lanes, 2 | 4 | 8) && two_pass::supports(N) {
+        return Route::TwoPass;
+    }
+    if T::CONCRETE && prefer_interleaved_rader::<T>(N, lanes) {
+        return Route::Rader;
+    }
+    if twice_prime(N) {
+        return Route::GoodThomas;
+    }
+    // The tested scalar, NEON, and SSE2 backends favored Rader for this large
+    // f64 family; smaller lengths and f32 did not consistently benefit.
+    if T::PREFER_LARGE_RADER && N >= 160 && supports_rader(N) {
+        return Route::SplitRader;
+    }
+    if N == 1 {
+        return Route::Identity;
+    }
+    if N % 2 == 1 && (is_prime(N) || prefer_direct_odd(N)) {
+        return if !OddButterfly::<N>::SUPPORTED {
+            Route::SplitPrime
+        } else if INVERSE && swap_inverse_pairs(N, size_of::<T>()) {
+            Route::SwappedOdd
+        } else {
+            Route::SmallOdd
+        };
+    }
+    #[cfg(target_arch = "x86_64")]
+    if two_pass::packed::supports(N) {
+        return Route::Packed;
+    }
+    Route::CooleyTukey
+}
+
+type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
+
+// Choosing the function in const evaluation instantiates that one only.
+const fn kernel<const N: usize, const INVERSE: bool, T: FftRoots<N>>() -> Kernel<T, N> {
+    assert!(N >= 1, "FFT length must be at least 1");
+    assert!(
+        N <= MAX_LEN || T::STAGED,
+        "unsupported FFT length: above 200, only f32 and f64 on AArch64 and x86-64, \
+         and a few lengths with large prime factors are missing"
+    );
+    match route::<N, INVERSE, T>() {
+        Route::Staged => T::run_staged::<INVERSE>,
+        Route::DirectRow => two_pass::direct::<T, N, INVERSE>,
+        Route::TwoPass => two_pass::apply::<T, N, INVERSE, false>,
+        Route::Rader => T::run_rader::<INVERSE>,
+        Route::Cyclic => |input, output| T::run_cyclic::<INVERSE>(input, output),
+        #[cfg(target_arch = "x86_64")]
+        Route::PaddedRader => T::run_padded_rader::<INVERSE>,
+        Route::GoodThomas => good_thomas::<N, INVERSE, T>,
+        #[cfg(target_arch = "x86_64")]
+        Route::Packed => packed::<N, INVERSE, T>,
+        #[cfg(not(target_arch = "x86_64"))]
+        Route::PaddedRader | Route::Packed => unreachable!(),
+        Route::SmallOdd => small_odd::<N, INVERSE, T>,
+        Route::SwappedOdd => swapped_odd::<N, T>,
+        Route::Identity => identity::<N, T>,
+        Route::SplitPrime => split_prime::<N, INVERSE, T>,
+        Route::SplitRader => split_rader::<N, INVERSE, T>,
+        Route::CooleyTukey => cooley_tukey::<N, INVERSE, T>,
+    }
+}
+
+// Plain functions, so that LLVM decides whether to inline these kernels.
+// Always inlining them, or naming them directly above, changed their code.
+fn good_thomas<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    good_thomas_pair::<T, N, INVERSE>(input, output)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn packed<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    let run = const { two_pass::packed::kernel::<T, N, INVERSE>().expect("a packed length") };
+    run(input, output)
+}
+
+fn small_odd<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    OddButterfly::<N>::apply::<INVERSE, T>(input, output)
+}
+
+fn swapped_odd<const N: usize, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    OddButterfly::<N, true>::apply::<false, T>(input, output)
+}
+
+fn identity<const N: usize, T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+    *output = *input;
+}
+
+fn split_prime<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    PrimeButterfly::<T, N, INVERSE>::split(Split::from_complex(input)).write_complex(output)
+}
+
+fn split_rader<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    Rader::<N, INVERSE>::split(Split::from_complex(input)).write_complex(output)
+}
+
+fn cooley_tukey<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    CooleyTukey::<N, INVERSE>::split(Split::from_complex(input)).write_complex(output)
+}
+
+#[inline(always)]
+pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+    input: &[Complex<T>],
+    output: &mut [Complex<T>],
+) {
+    let run = const { kernel::<N, INVERSE, T>() };
+    let input: &[_; N] = input.try_into().expect("input length must match FFT size");
+    let output: &mut [_; N] = output
+        .try_into()
+        .expect("output length must match FFT size");
+    run(input, output)
+}
 
 /// Primes that can use the compact direct kernel. Smaller ones have their own
 /// butterflies, which were faster below these measured limits.
@@ -32,6 +227,7 @@ pub(crate) const fn supports_cyclic(n: usize) -> bool {
 /// can. Below it, the engine runs a large prime factor P one column at a time
 /// in its own kernel. That beats vectors of columns once P is large enough.
 /// `lanes` is the number of scalars in a vector.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64", test))]
 pub(crate) const fn prefer_staged(n: usize, lanes: usize, scalar: usize) -> bool {
     if n > MAX_LEN {
         return true;
@@ -45,121 +241,21 @@ pub(crate) const fn prefer_staged(n: usize, lanes: usize, scalar: usize) -> bool
     }
     let p = plan.factors[plan.len - 1];
     let columns = n / p;
-    if p >= 37 && (cfg!(target_arch = "aarch64") || lanes * scalar >= 32) {
-        return true;
+    let arm = cfg!(target_arch = "aarch64");
+    let sse2 = cfg!(target_arch = "x86_64") && lanes * scalar == 16;
+    if p >= 37 {
+        return arm || lanes * scalar >= 32 || (sse2 && !sse2_packed(n));
     }
-    if cfg!(target_arch = "aarch64") {
-        // Here the older plans have to split the columns into two vectors.
-        return p >= 29 && scalar == 4 && columns > lanes;
-    }
-    if !cfg!(target_arch = "x86_64") || lanes * scalar != 16 || p < 29 {
-        return false;
-    }
-    // SSE2. Rader works in rows of four samples, so partial rows cost it more.
-    let whole_rows = p >= 37 && (p - 1).is_multiple_of(4);
-    if scalar == 4 {
-        return whole_rows;
-    }
-    match columns {
-        // Rader needs a fast transform of length P - 1.
-        2 => {
-            let inner = factorize(p - 1);
-            inner.factors[inner.len - 1] <= 13
-        }
-        3 => p < 37,
-        _ => whole_rows && !columns.is_multiple_of(3),
-    }
+    // Only few columns gain in f64 on SSE2. In f32 on ARM, the older plans
+    // have to split more than one vector of columns.
+    p >= 29 && (sse2 && scalar == 8 && columns <= 3 || arm && scalar == 4 && columns > lanes)
 }
 
-#[inline(always)]
-pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-) {
-    const {
-        assert!(N >= 1, "FFT length must be at least 1");
-        assert!(
-            N <= MAX_LEN || T::STAGED,
-            "unsupported FFT length: above 200, only f32 and f64 on AArch64 and x86-64, \
-             and a few lengths with large prime factors are missing"
-        );
-    }
-    let input: &[_; N] = input.try_into().expect("input length must match FFT size");
-    let output: &mut [_; N] = output
-        .try_into()
-        .expect("output length must match FFT size");
-
-    // Select before instantiation. The small-plan factor and prime tables
-    // end at MAX_LEN.
-    type Run<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
-    let run = const {
-        if T::STAGED {
-            large::<N, INVERSE, T> as Run<T, N>
-        } else {
-            small::<N, INVERSE, T> as Run<T, N>
-        }
-    };
-    run(input, output)
-}
-
-#[inline(always)]
-fn large<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-) {
-    let done = T::try_staged::<INVERSE>(input, output);
-    debug_assert!(done, "transform checks for a staged plan");
-}
-
-#[inline(always)]
-fn small<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-) {
-    if let Some(run) = const {
-        if FftPlan::<N, INVERSE>::direct_row::<T>() {
-            type Kernel<S, const M: usize> = fn(&[Complex<S>; M], &mut [Complex<S>; M]);
-            Some(two_pass::direct::<T, N, INVERSE> as Kernel<T, N>)
-        } else {
-            None
-        }
-    } {
-        return run(input, output);
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    if const { prefer_padded_rader::<T>(N, T::Simd::LANES) }
-        && T::try_padded_rader::<INVERSE>(input, output)
-    {
-        return;
-    }
-    if const { prefer_cyclic::<T>(N, T::Simd::LANES) } && T::try_cyclic::<INVERSE>(input, output) {
-        return;
-    }
-
-    // Keep interleaved passes inlined through the caller's final stores.
-    if const {
-        matches!(
-            FftPlan::<N, INVERSE>::algorithm::<T>(),
-            Algorithm::Interleaved
-        )
-    } {
-        two_pass::apply::<T, N, INVERSE, false>(input, output);
-        return;
-    }
-    if const { prefer_interleaved_rader::<T>(N, T::Simd::LANES) }
-        && T::try_interleaved_rader::<INVERSE>(input, output)
-    {
-        return;
-    }
-    FftPlan::<N, INVERSE>::apply_complex(input, output)
-}
-
-const fn prefer_direct_odd<const N: usize>() -> bool {
-    let plan = factorize(N);
+const fn prefer_direct_odd(n: usize) -> bool {
+    let plan = factorize(n);
     // Account for the fixed recursive and scratch-buffer overhead in the
     // mixed-radix path when comparing it with the direct symmetric kernel.
-    N * N <= N * plan.radix_sum() + 32 * plan.len
+    n * n <= n * plan.radix_sum() + 32 * plan.len
 }
 
 // Only non-recursive kernels can serve as inner FFTs. Keep availability
@@ -224,9 +320,9 @@ const fn prefer_interleaved_rader<T: FftScalar>(n: usize, lanes: usize) -> bool 
 
 /// Whether to use Rader with a zero-padded convolution. FMA makes the direct
 /// kernel as fast. With two f64 lanes it also beats the packed inner transform.
-#[cfg(target_arch = "x86_64")]
 const fn prefer_padded_rader<T: FftScalar>(n: usize, lanes: usize) -> bool {
-    padded_rader(n)
+    cfg!(target_arch = "x86_64")
+        && matches!(n, 167 | 173 | 179)
         && !crate::simd::USE_FMA
         && (lanes == 2 || matches!(lanes, 4 | 8) && !prefer_interleaved_rader::<T>(n, lanes))
 }
@@ -280,116 +376,27 @@ pub(crate) const fn supports_rader(n: usize) -> bool {
     true
 }
 
-#[derive(Copy, Clone)]
-pub(crate) enum Algorithm {
-    Identity,
-    Rader,
-    Interleaved,
-    OddButterfly,
-    Composite,
-}
+/// The two transforms of length N - 1 inside Rader's algorithm. They only use
+/// kernels that never lead to another Rader transform.
+pub(crate) struct InnerFft<const N: usize, const INVERSE: bool>;
 
-// The size is decomposed once as const data. The selected branch and each
-// factor slot are then specialized independently for every `N`.
-pub(crate) struct FftPlan<const N: usize, const INVERSE: bool>;
-
-impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
-    // Standalone odd transforms only. Swapping each non-DC input pair
-    // lets the inverse reuse the forward arithmetic and output order.
-    const fn swap_inverse_pairs<T: FftScalar>() -> bool {
-        if !INVERSE {
-            return false;
-        }
-        let single = core::mem::size_of::<T>() == core::mem::size_of::<f32>();
-        if cfg!(target_arch = "x86_64") {
-            matches!(N, 9 | 11) || (single && N == 13) || (!single && N == 3)
-        } else if cfg!(all(
-            target_arch = "aarch64",
-            any(target_os = "macos", target_os = "linux")
-        )) {
-            N == 9 || (single && matches!(N, 3 | 5 | 7))
-        } else {
-            false
-        }
-    }
-
-    const fn direct_row<T: FftScalar>() -> bool {
-        // The direct f64 row was consistently faster for inverse 5 and 7.
-        // Forward 7 was also faster on Linux ARM, but varied across x86 CPUs.
-        let x86 = cfg!(target_arch = "x86_64");
-        let arm = cfg!(all(target_arch = "aarch64", target_os = "linux"));
-        let apple = cfg!(all(target_arch = "aarch64", target_os = "macos"));
-        let measured = (INVERSE && (x86 || arm)) || (N == 7 && arm);
-        // Without hardware FMA, the shared rows beat the scalar odd butterfly
-        // through 9 points. From 11 the scalar loop wins, by half in f64.
-        let unfused_x86 = x86 && !cfg!(target_feature = "fma");
-        N == 6
-            || (unfused_x86 && matches!(N, 3 | 5 | 7 | 9))
-            || (N == 5 && x86 && T::PREFER_DIRECT_FIVE)
-            || (matches!(N, 5 | 7) && T::PREFER_DIRECT_ODD_F64 && (measured || apple))
-    }
-
-    const ALGORITHM: Algorithm = if N == 1 {
-        Algorithm::Identity
-    } else if N % 2 == 1 && (is_prime(N) || prefer_direct_odd::<N>()) {
-        Algorithm::OddButterfly
-    } else {
-        Algorithm::Composite
-    };
-
-    // The tested scalar, NEON, and SSE2 backends favored Rader for this large
-    // f64 family; smaller lengths and f32 did not consistently benefit.
-    const fn measured_rader<T: FftScalar>() -> bool {
-        T::PREFER_LARGE_RADER && N >= 160 && supports_rader(N)
-    }
-
-    pub(crate) const fn algorithm<T: FftScalar>() -> Algorithm {
-        if matches!(T::Simd::LANES, 2 | 4 | 8) && two_pass::supports(N) {
-            return Algorithm::Interleaved;
-        }
-        if Self::measured_rader::<T>() {
-            Algorithm::Rader
-        } else {
-            Self::ALGORITHM
-        }
-    }
-
-    // N is one less than the outer prime. AVX and AVX+FMA use eight
-    // lanes for f32 and four for f64. Select each precision independently.
-    const fn outline_rader_inner<T: FftScalar>() -> bool {
-        if cfg!(target_arch = "aarch64") {
-            return true;
-        }
-        if !cfg!(target_arch = "x86_64") {
-            return false;
-        }
-        match (T::Simd::LANES, core::mem::size_of::<T>()) {
-            (2, 8) => sse2_rader_columns(N, 2),
-            (8, 4) => matches!(N, 88 | 96 | 112 | 180 | 192),
-            (4, 8) => matches!(N, 96 | 138 | 162 | 180 | 192),
-            _ => false,
-        }
-    }
-
+impl<const N: usize, const INVERSE: bool> InnerFft<N, INVERSE> {
     #[inline(always)]
-    pub(crate) fn apply_rader_inner<T: FftRoots<N>>(
-        input: &[Complex<T>; N],
-        output: &mut [Complex<T>; N],
-    ) {
-        if const { Self::outline_rader_inner::<T>() } {
-            Self::outlined_rader_inner(input, output)
+    pub(crate) fn apply<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+        if const { outline_rader_inner::<T>(N) } {
+            Self::outlined(input, output)
         } else {
-            Self::run_rader_inner(input, output)
+            Self::run(input, output)
         }
     }
 
     #[inline(never)]
-    fn outlined_rader_inner<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        Self::run_rader_inner(input, output)
+    fn outlined<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+        Self::run(input, output)
     }
 
     #[inline(always)]
-    fn run_rader_inner<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+    fn run<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         match const { rader_inner(N) } {
             Some(RaderInner::Interleaved) => two_pass::apply::<T, N, INVERSE, true>(input, output),
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -400,40 +407,5 @@ impl<const N: usize, const INVERSE: bool> FftPlan<N, INVERSE> {
             }
             None => unreachable!("unsupported Rader inner length"),
         }
-    }
-
-    fn apply_complex<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        #[cfg(target_arch = "x86_64")]
-        if const { twice_prime(N) } {
-            return good_thomas_pair::<T, N, INVERSE>(input, output);
-        }
-        #[cfg(target_arch = "x86_64")]
-        if let Some(run) = const {
-            if matches!(Self::algorithm::<T>(), Algorithm::Composite) {
-                two_pass::packed::kernel::<T, N, INVERSE>()
-            } else {
-                None
-            }
-        } {
-            return run(input, output);
-        }
-        // Small odd transforms can read complex pairs directly. All other
-        // remaining kernels operate on split real and imaginary arrays.
-        let algorithm = const { Self::algorithm::<T>() };
-        if matches!(algorithm, Algorithm::OddButterfly) && OddButterfly::<N>::SUPPORTED {
-            if const { Self::swap_inverse_pairs::<T>() } {
-                return OddButterfly::<N, true>::apply::<false, T>(input, output);
-            }
-            return OddButterfly::<N>::apply::<INVERSE, T>(input, output);
-        }
-        let input = Split::from_complex(input);
-        match algorithm {
-            Algorithm::Interleaved => unreachable!("interleaved input handled by transform"),
-            Algorithm::Identity => input,
-            Algorithm::Rader => Rader::<N, INVERSE>::split(input),
-            Algorithm::OddButterfly => PrimeButterfly::<T, N, INVERSE>::split(input),
-            Algorithm::Composite => CooleyTukey::<N, INVERSE>::split(input),
-        }
-        .write_complex(output)
     }
 }

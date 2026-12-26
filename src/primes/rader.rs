@@ -1,7 +1,7 @@
 //! Prime transforms via cyclic convolution.
 use crate::factors::{factorize, generator, smallest_factor};
 use crate::fallback::Split;
-use crate::planner::{supports_rader, FftPlan, RADER_PLANS};
+use crate::planner::{supports_rader, InnerFft, RADER_PLANS};
 use crate::roots::Roots;
 use crate::simd::{gather, mul_add};
 use crate::{two_pass, Complex, FftRoots, FftScalar, SimdBackend, MAX_SIMD_LANES};
@@ -145,10 +145,10 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         let mut values = [zero; M];
         let mut spectrum = [zero; M];
         gather(input, &Self::POWERS[..Self::LEN], &mut values[..Self::LEN]);
-        T::try_staged::<false>(&values, &mut spectrum);
+        T::run_staged::<false>(&values, &mut spectrum);
         output[0] = input[0] + spectrum[0];
         two_pass::multiply_spectrum(&mut spectrum, kernel, core::convert::identity);
-        T::try_staged::<true>(&spectrum, &mut values);
+        T::run_staged::<true>(&spectrum, &mut values);
         for i in 0..Self::LEN {
             let tail = if i + 1 < Self::LEN {
                 values[i + Self::LEN]
@@ -167,14 +167,14 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         let mut values = [Complex::new(T::zero(), T::zero()); M];
         gather(input, &Self::POWERS[..M], &mut values);
         let mut spectrum = [Complex::new(T::zero(), T::zero()); M];
-        FftPlan::<M, false>::apply_rader_inner::<T>(&values, &mut spectrum);
+        InnerFft::<M, false>::apply::<T>(&values, &mut spectrum);
         // The inner DC bin already sums every sample except input[0].
         output[0] = input[0] + spectrum[0];
         if let Some(run) = const { two_pass::fused::select::<T, M>() } {
             run(&spectrum, &mut values, &Self::NORMALIZED[..M]);
         } else {
             T::product::<N, INVERSE>(&mut spectrum);
-            FftPlan::<M, true>::apply_rader_inner::<T>(&spectrum, &mut values);
+            InnerFft::<M, true>::apply::<T>(&spectrum, &mut values);
         }
         output[1] = input[0] + values[0];
         for i in 1..M {

@@ -1,4 +1,5 @@
-//! Coprime 2 × prime transforms.
+//! Coprime 2 × prime transforms, for targets without vectors. They took 2 to
+//! 20% less time than `CooleyTukey` there. The staged engine runs the rest.
 use super::PrimeButterfly;
 use crate::fallback::CooleyBuffer;
 #[cfg(test)]

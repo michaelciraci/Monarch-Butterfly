@@ -6,8 +6,6 @@
 //! [`Row`] of four interleaved samples.
 use crate::butterflies::butterfly;
 use crate::{Complex, FftRoots};
-#[cfg(test)]
-use crate::{FftScalar, SimdBackend};
 use row::Row;
 
 pub(crate) mod fused;
@@ -65,47 +63,4 @@ pub(crate) fn apply<
         }
         _ => unreachable!("unsupported interleaved length"),
     };
-}
-
-#[cfg(test)]
-#[test]
-fn public_dispatch() {
-    use crate::planner::{Algorithm, FftPlan};
-    fn check<T: FftScalar, const N: usize, const INVERSE: bool>() {
-        let plan = FftPlan::<N, INVERSE>::algorithm::<T>();
-        assert_eq!(
-            matches!(plan, Algorithm::Interleaved),
-            T::Simd::LANES > 1,
-            "unexpected plan for size {N}, {}, inverse={INVERSE}",
-            core::any::type_name::<T>()
-        );
-    }
-    fn check_size<const N: usize>() {
-        check::<f32, N, false>();
-        check::<f32, N, true>();
-        check::<f64, N, false>();
-        check::<f64, N, true>();
-    }
-    check_size::<8>();
-    check_size::<16>();
-    check_size::<32>();
-    check_size::<64>();
-    check_size::<128>();
-
-    for n in 1..=crate::MAX_LEN {
-        if let Some(height) = schedule::radix(n) {
-            assert!(n.is_multiple_of(height) && n / height >= 4);
-        }
-    }
-    check_size::<{ 8 * 17 }>();
-    check_size::<{ 8 * 19 }>();
-    check_size::<{ 8 * 23 }>();
-    assert!(matches!(
-        FftPlan::<6, false>::algorithm::<f32>(),
-        Algorithm::Composite
-    ));
-    assert!(!matches!(
-        FftPlan::<17, true>::algorithm::<f64>(),
-        Algorithm::Interleaved
-    ));
 }

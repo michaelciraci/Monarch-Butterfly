@@ -2,8 +2,10 @@
 //!
 //! Some kernels use roots of another length, such as N - 1 for Rader. Stable
 //! Rust only allows that where the scalar is concrete, so [`FftRoots`] is
-//! implemented per scalar and the `try_` methods select those kernels here.
-use crate::planner::{self, RADER_PLANS};
+//! implemented per scalar and the `run_` methods start those kernels here.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+use crate::planner;
+use crate::planner::RADER_PLANS;
 use crate::primes::{cyclic, Rader};
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use crate::{staged, two_pass, SimdBackend};
@@ -14,15 +16,18 @@ use crate::{Complex, FftScalar};
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 
+    /// Whether the `run_` methods are implemented.
+    const CONCRETE: bool = false;
+
     /// Whether the staged engine runs this length.
     const STAGED: bool = false;
 
     /// One pass per radix, for lengths beyond the tuned planner.
-    fn try_staged<const INVERSE: bool>(
+    fn run_staged<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
-    ) -> bool {
-        false
+    ) {
+        unreachable!()
     }
 
     /// Optional native tiled kernel. Other scalar types retain their usual plan.
@@ -36,27 +41,27 @@ pub trait FftRoots<const N: usize>: FftScalar {
 
     /// Rader with a zero-padded convolution, for x86 without FMA.
     #[cfg(target_arch = "x86_64")]
-    fn try_padded_rader<const INVERSE: bool>(
+    fn run_padded_rader<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
-    ) -> bool {
-        false
+    ) {
+        unreachable!()
     }
 
     /// Direct prime transform with compact coefficient tables.
-    fn try_cyclic<const INVERSE: bool>(
+    fn run_cyclic<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
-    ) -> bool {
-        false
+    ) {
+        unreachable!()
     }
 
     // The concrete scalar impls also have roots for the inner length.
-    fn try_interleaved_rader<const INVERSE: bool>(
+    fn run_rader<const INVERSE: bool>(
         _input: &[Complex<Self>; N],
         _output: &mut [Complex<Self>; N],
-    ) -> bool {
-        false
+    ) {
+        unreachable!()
     }
 
     /// Real parts stored contiguously for vector twiddle loads.
@@ -90,8 +95,8 @@ macro_rules! rader_kernel {
         const {
             type Kernel<T, const P: usize> = fn(&[Complex<T>; P], &mut [Complex<T>; P]);
             match RADER_PLANS.slot[N] {
-                $($slot => Some(Rader::<N, INVERSE>::convolve::<Self, { RADER_PLANS.inner[$slot] }> as Kernel<Self, N>),)*
-                _ => None,
+                $($slot => Rader::<N, INVERSE>::convolve::<Self, { RADER_PLANS.inner[$slot] }> as Kernel<Self, N>,)*
+                _ => panic!("no Rader plan for this length"),
             }
         }
     };
@@ -100,6 +105,8 @@ macro_rules! rader_kernel {
 macro_rules! impl_fft_roots {
     ($scalar:ty) => {
         impl<const N: usize> FftRoots<N> for $scalar {
+            const CONCRETE: bool = true;
+
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             const STAGED: bool = planner::prefer_staged(
                 N,
@@ -114,13 +121,12 @@ macro_rules! impl_fft_roots {
 
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             #[inline(always)]
-            fn try_staged<const INVERSE: bool>(
+            fn run_staged<const INVERSE: bool>(
                 input: &[Complex<Self>; N],
                 output: &mut [Complex<Self>; N],
-            ) -> bool {
+            ) {
                 use staged::Staged;
                 <Self as Staged>::staged::<N, INVERSE>(input, output);
-                true
             }
 
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
@@ -161,87 +167,45 @@ macro_rules! impl_fft_roots {
             }
 
             #[cfg(target_arch = "x86_64")]
-            fn try_padded_rader<const INVERSE: bool>(
+            fn run_padded_rader<const INVERSE: bool>(
                 input: &[Complex<Self>; N],
                 output: &mut [Complex<Self>; N],
-            ) -> bool {
-                // Select before instantiation, since other lengths have no kernel.
+            ) {
                 const M: usize = planner::PADDED_RADER;
-                type Kernel<const P: usize> =
-                    fn(&[Complex<$scalar>; P], &mut [Complex<$scalar>; P]);
-                let run = const {
-                    if planner::padded_rader(N) {
-                        Some(
-                            (|input, output| {
-                                // Round only after normalizing in f64.
-                                let kernel = const {
-                                    let table = Rader::<N, INVERSE>::padded_kernel::<M>();
-                                    let mut out = [Complex::new(0.0 as $scalar, 0.0 as $scalar); M];
-                                    let mut i = 0;
-                                    while i < M {
-                                        out[i] = Complex::new(
-                                            table[i].re as $scalar,
-                                            table[i].im as $scalar,
-                                        );
-                                        i += 1;
-                                    }
-                                    &{ out }
-                                };
-                                Rader::<N, INVERSE>::padded::<$scalar, M>(input, output, kernel);
-                            }) as Kernel<N>,
-                        )
-                    } else {
-                        None
+                // Round only after normalizing in f64.
+                let kernel = const {
+                    let table = Rader::<N, INVERSE>::padded_kernel::<M>();
+                    let mut out = [Complex::new(0.0 as $scalar, 0.0 as $scalar); M];
+                    let mut i = 0;
+                    while i < M {
+                        out[i] = Complex::new(table[i].re as $scalar, table[i].im as $scalar);
+                        i += 1;
                     }
+                    &{ out }
                 };
-                let Some(run) = run else {
-                    return false;
-                };
-                run(input, output);
-                true
+                Rader::<N, INVERSE>::padded::<$scalar, M>(input, output, kernel);
             }
 
             #[inline(always)]
-            fn try_cyclic<const INVERSE: bool>(
+            fn run_cyclic<const INVERSE: bool>(
                 input: &[Complex<Self>; N],
                 output: &mut [Complex<Self>; N],
-            ) -> bool {
-                // Select before instantiation, since the tables need a prime.
-                type Kernel<const P: usize> =
-                    fn(&[Complex<$scalar>; P], &mut [Complex<$scalar>; P]);
-                let run = const {
-                    if planner::supports_cyclic(N) {
-                        Some(
-                            (|input, output| {
-                                let roots = const { &cyclic::roots::<$scalar, N>() };
-                                cyclic::transform::<$scalar, N, INVERSE>(input, output, roots);
-                            }) as Kernel<N>,
-                        )
-                    } else {
-                        None
-                    }
-                };
-                let Some(run) = run else {
-                    return false;
-                };
-                run(input, output);
-                true
+            ) {
+                let roots = const { &cyclic::roots::<$scalar, N>() };
+                cyclic::transform::<$scalar, N, INVERSE>(input, output, roots);
             }
 
             #[inline(always)]
-            fn try_interleaved_rader<const INVERSE: bool>(
+            fn run_rader<const INVERSE: bool>(
                 input: &[Complex<Self>; N],
                 output: &mut [Complex<Self>; N],
-            ) -> bool {
-                let Some(run) = rader_kernel!(
+            ) {
+                let run = rader_kernel!(
                     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
                     22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
                     42, 43, 44, 45, 46, 47
-                ) else {
-                    return false;
-                };
+                );
                 run(input, output);
-                true
             }
 
             const VALUES: [Complex<$scalar>; N] = {

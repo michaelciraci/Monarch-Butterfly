@@ -20,6 +20,11 @@ const fn height(n: usize) -> Option<usize> {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) const fn supports(n: usize) -> bool {
+    height(n).is_some()
+}
+
 pub(crate) const fn kernel<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 ) -> Option<Kernel<T, N>> {
     // Stable Rust needs literal widths. Only the selected kernel is instantiated.

@@ -131,28 +131,27 @@ Standalone AVX and AVX+FMA mixed transforms use the
 [short-first kernel](../../src/two_pass/short_first.rs) when a
 supported factor pair exists with at least four columns. The planner
 overrides the factors at the lengths in `avx_height` and enables the kernel
-for the SSE2 f32 lengths in `sse2_short`, both in [planner.rs](../../src/planner.rs).
+for the SSE2 f32 lengths in `sse2_short`, both in
+[measured.rs](../../src/planner/measured.rs).
 Rader inner transforms and ARM retain their previous plans.
 
 The [117-length experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50536227559)
 compared this schedule with the previous planner. To reproduce the paired
 analysis, use the scripts and instructions at commit `b85b2c6`.
 
-### Large prime factors on x86-64
+### Large prime factors
 
-For a prime `p > 31`, all three x86-64 backends use
-[Good-Thomas](../../src/primes/good_thomas.rs) at `N = 2p`. A radix-2 butterfly pairs
+The [staged engine](../../src/staged.rs) runs most composites with a prime
+factor `p > 31`. On SSE2 the [packed kernel](../../src/two_pass/packed.rs)
+handles `3 × p` with `p < 61`, and 188.
+
+Targets without vectors use [Good-Thomas](../../src/primes/good_thomas.rs) at
+`N = 2p`. A radix-2 butterfly pairs
 inputs at `2j` and `(2j + p) mod N`. Two p-point transforms process their
 sums and differences. Bin `k` selects branch `k mod 2` at frequency
 `k mod p`, avoiding inter-stage twiddles.
 
-The [packed composite kernel](../../src/two_pass/packed.rs)
-handles `4 × p` on all x86-64 backends and `3 × p` on SSE2 f64.
-The production sweep flags planner changes by length. For the Good-Thomas
-promotion, compare the 14 lengths on SSE2, AVX and AVX+FMA in both
-precisions and directions (168 cases). Treat ARM as a control.
-
-To reproduce the [paired Good-Thomas experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50567120099),
+x86-64 used it before the staged engine. To reproduce the [paired experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50567120099),
 use the scripts and instructions at commit `60ec484`. Use `ae19414` for
 the previous composite and SSE2 validation study.
 
@@ -209,8 +208,8 @@ The sweep compares the same backend in both builds using the current benchmark a
 It alternates launch order and pairs each trial before taking the median.
 Paired builds cover up to 20 lengths at a time to limit compiler memory.
 
-The report infers planner family changes. To identify kernel changes too,
-add a commit trailer such as `FFT-Sizes: 18,27,45`. All sizes remain in the report.
+To mark the lengths that a commit is meant to change, add a trailer such as
+`FFT-Sizes: 18,27,45`. All sizes remain in the report.
 
 The Python utilities here only run benchmarks and report results.
 Run their tests with `python3 -B -m unittest discover -s crates/benches`.
@@ -295,8 +294,7 @@ use the packed four-row kernel. Within the supported range this changes
 149 and 173 in both directions, except with AVX+FMA, where the compact
 direct kernel is faster (16 cases across four backends). Compare
 these separately from the unchanged f32 controls in the production sweep.
-The shared convolution never selects Rader recursively. Standalone
-Good-Thomas selection is unchanged.
+The shared convolution never selects Rader recursively.
 
 To reproduce the [paired inner FFT experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50572854095),
 use the scripts and instructions at commit `d53b950`.

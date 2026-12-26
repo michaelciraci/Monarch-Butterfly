@@ -2,11 +2,9 @@
 """Compare two Monarch revisions using reusable buffers on the same runners."""
 import argparse
 import csv
-import inspect
 import json
 import subprocess
 from pathlib import Path
-from runpy import run_path
 from statistics import geometric_mean, median
 
 from scorecard import CASES, PRIMARY, check_revision_build, reusable_trials, runner
@@ -46,34 +44,16 @@ def sizes_from_spec(spec, *, limit=200):
     return sorted(sizes)
 
 
-def plans(source):
-    module = run_path(str(source / 'crates/benches/analyze_families.py'))
-    planner = module['planner']
-    # Older revisions only accepted the three architecture-independent arguments.
-    accepts_backend = 'backend' in inspect.signature(planner).parameters
-
-    def family(n, precision, backend):
-        if accepts_backend:
-            return planner(n, precision, interleaved=True, backend=backend)
-        return planner(n, precision, interleaved=True)
-
-    backends = (None, *PRIMARY['x86'].values(), *PRIMARY['linux-arm'].values(), *PRIMARY['apple'].values())
-    return {n: tuple(family(n, p, backend) for backend in backends
-                     for p in ('f32', 'f64')) for n in range(1, 201)}
-
-
 def comparison_metadata(source, previous):
-    current, baseline = plans(source), plans(previous)
     revision = command(['git', 'rev-parse', 'HEAD'], cwd=previous)
-    # Include kernel edits declared on any commit in the push, even when a
-    # later commit only updates the benchmark harness.
+    # Include lengths declared on any commit in the push, even when a later
+    # commit only updates the benchmark harness.
     trailers = command(['git', 'log', '--format=%(trailers:key=FFT-Sizes,valueonly,separator=%x2C)',
                         f'{revision}..HEAD'], cwd=source)
     declared = {n for line in trailers.splitlines() if line.strip() for n in sizes_from_spec(line)}
     return {
         'revision': revision,
         'dirty_checkout': bool(command(['git', 'status', '--porcelain'], cwd=previous)),
-        'plan_changes': [n for n in current if current[n] != baseline[n]],
         'declared_sizes': sorted(declared),
     }
 
@@ -125,7 +105,7 @@ def collect(directory, revision, baseline, extra_sizes=()):
         meta = document['metadata']
         check_revision_build(meta)
         old = meta['regression']
-        config = (old['plan_changes'], old['declared_sizes'], meta['trials'], meta['rounds'],
+        config = (old['declared_sizes'], meta['trials'], meta['rounds'],
                   meta['budget_ms'], meta['harness_lock_sha256'], meta['rustflags'])
         if settings is not None and config != settings:
             raise ValueError(f'{path}: inconsistent benchmark settings or length groups')
@@ -141,8 +121,8 @@ def collect(directory, revision, baseline, extra_sizes=()):
     for label, cases in rows.items():
         if cases.keys() != CASES:
             raise ValueError(f'{label}: expected all {len(CASES)} cases')
-    changed, declared, trials = settings[:3]
-    affected = set(changed) | set(declared) | set(extra_sizes)
+    declared, trials = settings[:2]
+    affected = set(declared) | set(extra_sizes)
     for cases in rows.values():
         for row in cases.values():
             row['targeted'] = row['size'] in affected
@@ -174,9 +154,9 @@ def report(directory, revision, baseline, rows, affected, trials):
     print(f'## Monarch reusable buffers — `{revision[:7]}` vs `{baseline[:7]}`\n')
     print('Negative time changes are faster. Each case uses the median of paired trial ratios. '
           'Each backend uses the geometric mean across cases.\n')
-    print('Targeted lengths include inferred planner changes and declared kernel changes. '
+    print('Targeted lengths come from `FFT-Sizes` commit trailers and `--affected-sizes`. '
           'Other lengths can still share code with them.\n')
-    print(f'Targeted lengths ({len(affected)}) — ' + (', '.join(map(str, sorted(affected))) or 'none identified') + '\n')
+    print(f'Targeted lengths ({len(affected)}) — ' + (', '.join(map(str, sorted(affected))) or 'none declared') + '\n')
     print('| Backend | All cases | Other lengths | >5% slower | >10% slower | Every trial >5% | Every trial >10% |')
     print('|---|---:|---:|---:|---:|---:|---:|')
     summary = []

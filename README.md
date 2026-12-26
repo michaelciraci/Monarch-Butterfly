@@ -72,10 +72,9 @@ to projects that depend on Monarch.
 ## Finding the code
 
 Start with [`fft` and `ifft`](src/lib.rs), then follow
-[`planner::transform`](src/planner.rs). It checks for direct rows,
-two-pass kernels, compact direct primes and interleaved Rader before calling
-`FftPlan::apply_complex`. The latter handles specialized x86 composites,
-small odd transforms and the split-complex fallback.
+[`planner::transform`](src/planner.rs). `planner::route` names the kernel for
+each length. The largest prime factor decides almost every case, as the table at
+the top of that file shows. [Its tests](src/planner/tests.rs) list the exceptions.
 
 - [Two passes](src/two_pass.rs) run most lengths up to 200. The
   [schedule](src/two_pass/schedule.rs) picks the two factors. [Tiles](src/two_pass/tiled.rs)

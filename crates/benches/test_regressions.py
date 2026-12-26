@@ -17,7 +17,7 @@ def shard(system='macOS', cpu='arm64'):
     if cpu == 'x86_64':
         flags = regressions.IMPLEMENTATIONS
     meta = dict(platform=system, machine=cpu, revision='new', dirty_checkout=False,
-                regression=dict(revision='old', dirty_checkout=False, plan_changes=[8], declared_sizes=[]),
+                regression=dict(revision='old', dirty_checkout=False, declared_sizes=[8]),
                 trials=3, rounds=3, budget_ms=5, harness_lock_sha256='lock', rustflags='native',
                 sizes=[8, 17], reusable_reference='process_immutable_with_scratch',
                 variants={k: dict(sizes=[8, 17], flags=v) for k, v in flags.items()})
@@ -184,63 +184,11 @@ class RegressionReport(unittest.TestCase):
         # Previous trials are stored in reverse order. Ratios use matched trial IDs.
         self.assertEqual(rows['candidate', 8, 'f32', 'forward'], ((1.05, 2, 6), 1))
 
-    def test_target_detection_includes_kernel_edits(self):
-        with TemporaryDirectory() as tmp:
-            old, new = Path(tmp) / 'old', Path(tmp) / 'new'
-            for root in (old, new):
-                (root / 'crates/benches').mkdir(parents=True)
-            script = 'crates/benches/analyze_families.py'
-            (old / script).write_text('def planner(n, p, interleaved): return "original"')
-            (new / script).write_text('def planner(n, p, interleaved):\n'
-                                      '    return "new" if interleaved and n == 12 and p == "f64" else "original"')
-            with patch.object(regressions, 'command', side_effect=['old', '27,53-54\n\n18,27', '']) as git:
-                meta = regressions.comparison_metadata(new, old)
-            self.assertEqual(git.call_args_list[1].args[0][-1], 'old..HEAD')
-            self.assertEqual(meta['plan_changes'], [12])
-            self.assertEqual(meta['declared_sizes'], [18, 27, 53, 54])
-
-    def test_backend_only_changes_are_targeted(self):
-        with TemporaryDirectory() as tmp:
-            old = Path(tmp)
-            script = old / 'crates/benches/analyze_families.py'
-            script.parent.mkdir(parents=True)
-            script.write_text(
-                'from analyze_families import planner as shared\n'
-                'PREFER_SPLIT = {("SSE2", "f32"): {116}}\n'
-                'def planner(n, precision, interleaved, backend=None):\n'
-                '    if n in PREFER_SPLIT.get((backend, precision), ()):\n'
-                '        return "composite"\n'
-                '    return shared(n, precision, interleaved, backend)\n'
-            )
-            prior = regressions.plans(old)
-            current = regressions.plans(sweep.ROOT)
-            changed = {n for n in current if prior[n] != current[n]}
-            self.assertEqual(changed, {116})
-
-    def test_packed_rader_targets(self):
-        plans = regressions.plans(sweep.ROOT)
-        selected = {n: {i for i, label in enumerate(labels) if label == 'packed-rader'}
-                    for n, labels in plans.items() if 'packed-rader' in labels}
-        self.assertEqual(selected, {n: {1, 3, 5, 9, 11} for n in (149, 173)})
-        for n in (83, 107, 149):
-            self.assertEqual(set(plans[n][::2]), {'compact-prime'})
-        for n in (167, 173, 179):
-            self.assertEqual(plans[n][2:8:2], ('padded-rader', 'padded-rader', 'compact-prime'))
-
-    def test_good_thomas_pair_targets(self):
-        plans = regressions.plans(sweep.ROOT)
-        selected = {n: {i for i, label in enumerate(labels) if label == 'good-thomas-pair'}
-                    for n, labels in plans.items() if 'good-thomas-pair' in labels}
-        lengths = (74, 82, 86, 94, 106, 118, 122, 134, 142, 146, 158, 166, 178, 194)
-        self.assertEqual(selected, {n: set(range(2, 8)) for n in lengths})
-
-    def test_large_prime_composite_targets(self):
-        plans = regressions.plans(sweep.ROOT)
-        selected = {n: {i for i, label in enumerate(labels) if label == 'interleaved-composite'}
-                    for n, labels in plans.items() if 'interleaved-composite' in labels}
-        expected = {n: set(range(2, 8)) for n in (148, 164, 172, 188)}
-        expected.update({n: {3} for n in (111, 123, 129, 141, 159, 177, 183)})
-        self.assertEqual(selected, expected)
+    def test_targets_come_from_commit_trailers(self):
+        with patch.object(regressions, 'command', side_effect=['old', '27,53-54\n\n18,27', '']) as git:
+            meta = regressions.comparison_metadata('new', 'old')
+        self.assertEqual(git.call_args_list[1].args[0][-1], 'old..HEAD')
+        self.assertEqual(meta['declared_sizes'], [18, 27, 53, 54])
 
     def test_pair_by_trial_then_take_median(self):
         doc = shard()
