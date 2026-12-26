@@ -9,9 +9,6 @@
 //! let mut output = [Complex::ZERO; 8];
 //! fft::<8, f32>(&input, &mut output);
 //! ```
-//!
-//! Every length up to 20,000 is supported, and most longer ones. Any other
-//! length is a compile error.
 
 mod butterflies;
 mod factors;
