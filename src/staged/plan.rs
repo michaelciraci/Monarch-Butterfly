@@ -9,6 +9,8 @@ pub(super) const MAX_PASSES: usize = 16;
 // cover every length up to 20000, and three every length up to 2878.
 pub(super) const LEVELS: usize = 5;
 
+const ARM: bool = cfg!(target_arch = "aarch64");
+
 /// Radices of each pass, in the order they run.
 #[derive(Copy, Clone)]
 pub struct Plan {
@@ -49,19 +51,24 @@ const fn interleaved(lanes: usize, bytes: usize) -> bool {
 // Work per point: arithmetic, a twiddle, a load and a store, and reloads for
 // values that do not fit in registers. Relative units, the same for every N.
 // Split values take two registers each, and each one that does not fit adds to
-// the work. Interleaved values fit up to radix 14. Above that, a fixed charge
-// matched the timings of even radices and Rader's algorithm, just enough for
-// radix 16 to lose to two smaller passes. Other odd radices (21, 25) hold many
-// constants too, and got slower with every value. So did 47, where Rader's
-// algorithm needs a butterfly of length 23.
+// the work. Even radices from 16 up add a fixed charge, since 4 x 4 took less
+// time than 16 on NEON, SSE2 and AVX. On ARM, 21 and 25 do too. Neither was
+// timed without vectors, so those targets have no such charge.
+// Interleaved values fit up to radix 14. Above that, a fixed charge matched the
+// timings of even radices and Rader's algorithm, just enough for radix 16 to
+// lose to two smaller passes. Other odd radices (21, 25) hold many constants
+// too, and got slower with every value. So did 47, where Rader's algorithm needs
+// a butterfly of length 23.
 const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
-    let registers = if cfg!(target_arch = "aarch64") {
-        32
-    } else {
-        16
-    };
+    let registers = if ARM { 32 } else { 16 };
     let reloads = if !interleaved(lanes, bytes) {
-        40 * (2 * r + 2).saturating_sub(registers) / r
+        let composite = r.is_multiple_of(2) || ARM && !is_prime(r);
+        let long = if lanes > 1 && r >= 16 && composite {
+            60
+        } else {
+            0
+        };
+        40 * (2 * r + 2).saturating_sub(registers) / r + long
     } else if r + 2 <= registers {
         0
     } else if r.is_multiple_of(2) || has_rader(r) && !is_prime(r / 2) {
@@ -69,7 +76,26 @@ const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
     } else {
         280 * (r + 2 - registers) / r
     };
-    20 * factorize(r).radix_sum() + 60 + reloads
+    // Otherwise 2 x 8 ties with 4 x 4.
+    let short = if lanes > 1 && r == 2 { 10 } else { 0 };
+    20 * factorize(r).radix_sum() + 60 + reloads + short
+}
+
+// Decides between orders of the same radices. A first pass of radix 4 has twice
+// the transposes to start as one of radix 8, which shows with 16-byte registers.
+// Radix 16 has its transposes on top of its reloads.
+const fn first_cost(r: usize, lanes: usize, bytes: usize) -> usize {
+    if interleaved(lanes, bytes) {
+        if r == 16 {
+            10
+        } else {
+            0
+        }
+    } else if lanes * bytes == 32 && (r == 4 || has_solo(r)) {
+        5
+    } else {
+        0
+    }
 }
 
 // Starting the loop over the columns, per point. Measured on AVX only.
@@ -88,11 +114,21 @@ const fn pass_cost(r: usize, len: usize, lanes: usize, bytes: usize) -> usize {
     if len < lanes {
         return 5 * cost(r, lanes, bytes);
     }
+    // Rows that do not divide into vectors cannot stay split between passes.
+    // Measured on ARM only.
+    let joined = if ARM && !len.is_multiple_of(lanes) {
+        40
+    } else {
+        0
+    };
     // Whole vectors, including repeated lanes.
-    let work =
-        cost(r, lanes, bytes) * len.next_multiple_of(lanes) / len + loop_cost(len, lanes, bytes);
-    // Rows a multiple of 4 KiB apart share cache sets, usually 8 ways each.
-    if (len * bytes).is_multiple_of(4096) && r > 8 {
+    let work = cost(r, lanes, bytes) * len.next_multiple_of(lanes) / len
+        + loop_cost(len, lanes, bytes)
+        + joined;
+    // Rows this far apart share cache sets, usually 8 ways each. On ARM, L1
+    // caches have larger ways, and some have only 4 of them.
+    let (way, ways) = if ARM { (16384, 4) } else { (4096, 8) };
+    if (len * bytes).is_multiple_of(way) && r > ways {
         return work * 3 / 2;
     }
     work
@@ -124,11 +160,13 @@ const fn nested_plan(n: usize, lanes: usize, bytes: usize, levels: usize) -> Opt
                 let columns = n / len;
                 costs[count] = cost(len, lanes, bytes) * columns.next_multiple_of(lanes) / columns
                     + 30 * (len.next_multiple_of(lanes) - len) / len
-                    + loop_cost(columns, lanes, bytes);
+                    + loop_cost(columns, lanes, bytes)
+                    + first_cost(len, lanes, bytes);
                 radices[count] = len;
             }
-            if has_solo(len) && solo_cost(len) < costs[count] {
-                costs[count] = solo_cost(len);
+            let solo = solo_cost(len) + first_cost(len, lanes, bytes);
+            if has_solo(len) && solo < costs[count] {
+                costs[count] = solo;
                 radices[count] = len;
                 firsts[count] = FirstPass::Solo;
             }

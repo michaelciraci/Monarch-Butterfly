@@ -11,6 +11,12 @@ pub(super) const fn sse2_packed(n: usize) -> bool {
     n == 188 || (n.is_multiple_of(3) && n / 3 < 61)
 }
 
+/// NEON only. In f64, the 128 samples between two passes do not fit in registers,
+/// and three passes through the output took 10% less time.
+pub(super) const fn neon_staged(n: usize, lanes: usize) -> bool {
+    cfg!(target_arch = "aarch64") && lanes == 2 && n == 128
+}
+
 /// Rows of the two-pass kernel on AVX where the general rule is not the best.
 /// Registers hold `samples` each.
 pub(crate) const fn avx_rows(n: usize, samples: usize) -> Option<usize> {

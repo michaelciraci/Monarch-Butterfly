@@ -38,15 +38,33 @@ pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
     None
 }
 
+/// Whether butterflies fold signs and scales into fused multiply-adds. That needs
+/// more registers. On AVX, f64 has too few of them. On NEON it gained up to 11%
+/// while the matrix is short, and lost as much at f64 96 and f32 192.
+const fn fused<T: FftScalar>(n: usize) -> bool {
+    if cfg!(target_arch = "aarch64") {
+        n * size_of::<Complex<T>>() <= 1024
+    } else {
+        T::Simd::LANES == 8
+    }
+}
+
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
+    if fused::<T>(N) {
+        rows::<T, N, INVERSE, true>()
+    } else {
+        rows::<T, N, INVERSE, false>()
+    }
+}
+
+const fn rows<T: FftScalar, const N: usize, const INVERSE: bool, const FUSED: bool>() -> Kernel<T, N>
+{
     let samples = T::Simd::LANES / 2;
     let height = height(N, samples).expect("a length with two butterflies");
-    // With twice the registers' worth of f64 columns, the fused forms spill more
-    // than they save.
     match samples {
-        1 => with_const!(height, H => columns::<T, N, INVERSE, H, 1, H, false>()),
-        2 => with_const!(height, H => columns::<T, N, INVERSE, H, 2, { H.div_ceil(2) }, false>()),
-        4 => with_const!(height, H => columns::<T, N, INVERSE, H, 4, { H.div_ceil(4) }, true>()),
+        1 => with_const!(height, H => columns::<T, N, INVERSE, H, 1, H, FUSED>()),
+        2 => with_const!(height, H => columns::<T, N, INVERSE, H, 2, { H.div_ceil(2) }, FUSED>()),
+        4 => with_const!(height, H => columns::<T, N, INVERSE, H, 4, { H.div_ceil(4) }, FUSED>()),
         _ => panic!("unexpected vector width"),
     }
 }

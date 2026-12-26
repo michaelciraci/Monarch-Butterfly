@@ -103,7 +103,15 @@ impl<T: FftScalar, B: SimdBackend<T>> Mul for Pack<T, B> {
 
 impl<T: FftScalar, B: SimdBackend<T>> ComplexVector for Pack<T, B> {
     type Scalar = T;
+    // On x86, with half as many registers, this gained nothing.
+    const FUSED: bool = cfg!(target_arch = "aarch64");
 
+    // A turn only swaps the parts, so a plain sum is as short as a fused one.
+    #[inline(always)]
+    fn add_turned<const INVERSE: bool>(self, other: Self) -> [Self; 2] {
+        let x = other.turn::<INVERSE>();
+        [self + x, self - x]
+    }
     #[inline(always)]
     fn turn<const INVERSE: bool>(self) -> Self {
         let neg = |v| B::splat(-T::zero()) - v;

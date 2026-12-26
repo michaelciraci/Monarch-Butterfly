@@ -200,7 +200,7 @@ pub(crate) const fn prefer_staged(n: usize, lanes: usize, scalar: usize) -> bool
     if plan.len < 2 {
         return false;
     }
-    if lanes == 1 {
+    if lanes == 1 || neon_staged(n, lanes) {
         return true;
     }
     let p = plan.factors[plan.len - 1];

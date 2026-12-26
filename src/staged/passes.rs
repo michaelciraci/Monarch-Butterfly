@@ -443,8 +443,10 @@ pub(super) const fn later<
 >(
     n: usize,
 ) -> Later<T> {
-    let fixed =
-        cfg!(target_arch = "x86_64") && n == N && n * size_of::<Complex<T>>() <= CACHE_BYTES;
+    // Microcontrollers share them instead, to save flash.
+    let fixed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+        && n == N
+        && n * size_of::<Complex<T>>() <= CACHE_BYTES;
     let plan = chosen::<T>(n, W);
     let mut len = plan.radices[0];
     let unused: Pass<T> = |_, _, _, _| unreachable!();

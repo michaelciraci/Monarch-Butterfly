@@ -67,7 +67,10 @@ fn pattern(n: usize, lanes: usize) -> Route {
 fn exceptions() -> [Vec<(Route, &'static [usize])>; 2] {
     use Route::*;
     if ARM {
-        [vec![(Staged, &[145, 155, 174, 186])], vec![]]
+        [
+            vec![(Staged, &[145, 155, 174, 186])],
+            vec![(Staged, &[128])],
+        ]
     } else if !X86 || FMA {
         [vec![], vec![]]
     } else if AVX {
