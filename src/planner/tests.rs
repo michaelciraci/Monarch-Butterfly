@@ -77,10 +77,7 @@ fn exceptions() -> [Vec<(Route, &'static [usize])>; 2] {
         let both = vec![(PaddedRader, &[167, 179][..])];
         [both.clone(), both]
     } else {
-        let both = vec![
-            (PaddedRader, &[167, 179][..]),
-            (Packed, &[111, 123, 129, 141, 159, 177, 188]),
-        ];
+        let both = vec![(PaddedRader, &[167, 179][..]), (Packed, &[141, 177, 188])];
         let mut double = both.clone();
         double.push((Staged, &[58, 62, 87, 93]));
         [both, double]

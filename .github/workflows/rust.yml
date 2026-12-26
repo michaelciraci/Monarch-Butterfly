@@ -68,8 +68,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_BUILD_JOBS: "1"
-      # The accuracy test keeps whole transforms in arrays.
-      RUST_MIN_STACK: "16777216"
     steps:
       - uses: actions/checkout@v4
       - name: Run library tests in release mode

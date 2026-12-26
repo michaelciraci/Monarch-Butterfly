@@ -4,9 +4,10 @@ pub(crate) const fn sse2_single(n: usize, lanes: usize) -> bool {
     cfg!(target_arch = "x86_64") && lanes == 2 && n > 64 && n != 128
 }
 
-// Lengths where `Packed` beats the staged engine on SSE2.
+// Lengths where `Packed` beats the staged engine on SSE2. Their large primes, 47
+// and 59, cannot use Rader.
 pub(super) const fn sse2_packed(n: usize) -> bool {
-    n == 188 || (n.is_multiple_of(3) && n / 3 < 61)
+    matches!(n, 141 | 177 | 188)
 }
 
 /// Whether three passes beat two on NEON.
