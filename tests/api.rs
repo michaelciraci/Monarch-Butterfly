@@ -83,16 +83,57 @@ fn writes_only_the_requested_subslice_and_reuses_it() {
 #[test]
 fn rejects_wrong_lengths_before_writing() {
     for transform in [fft::<4, f32> as Transform<f32>, ifft::<4, f32>] {
-        for (input_len, output_len) in [(3, 4), (5, 4), (4, 3), (4, 5)] {
-            let mut output = [Complex::new(1.0, 2.0); 5];
+        for (input_len, output_len) in [
+            (3, 4),
+            (5, 4),
+            (4, 3),
+            (4, 5),
+            (5, 5),
+            (0, 4),
+            (4, 0),
+            (4, 8),
+            (8, 4),
+            (6, 6),
+            (9, 9),
+        ] {
+            let mut output = [Complex::new(1.0, 2.0); 9];
             let original = output;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                transform(&[Complex::ZERO; 5][..input_len], &mut output[..output_len]);
+                transform(&[Complex::ZERO; 9][..input_len], &mut output[..output_len]);
             }));
             assert!(result.is_err());
             assert_eq!(output, original);
         }
     }
+}
+
+#[test]
+fn transforms_every_block() {
+    fn check<const N: usize>() {
+        for count in [0, 1, 2, 10] {
+            let input: Vec<Complex<f32>> = (0..N * count)
+                .map(|i| Complex::new((i * i % 31) as f32, (i * 7 % 13) as f32))
+                .collect();
+            for transform in [fft::<N, f32> as Transform<f32>, ifft::<N, f32>] {
+                let mut output = vec![Complex::new(f32::NAN, f32::NAN); N * count];
+                transform(&input, &mut output);
+                for (input, output) in input
+                    .as_chunks::<N>()
+                    .0
+                    .iter()
+                    .zip(output.as_chunks::<N>().0)
+                {
+                    let mut single = [Complex::ZERO; N];
+                    transform(input, &mut single);
+                    assert_eq!(output, &single);
+                }
+            }
+        }
+    }
+    check::<1>();
+    check::<13>();
+    check::<40>();
+    check::<74>();
 }
 
 // These lengths use the staged engine. 210 and 222 have few columns per pass,

@@ -221,6 +221,7 @@ fn cooley_tukey<const N: usize, const INVERSE: bool, T: FftScalar>(
     CooleyTukey::<N, INVERSE>::split(Split::from_complex(input)).write_complex(output)
 }
 
+/// Transforms exactly N samples.
 #[inline(always)]
 pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>],
@@ -232,6 +233,43 @@ pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftScalar>(
         .try_into()
         .expect("output length must match FFT size");
     run(input, output)
+}
+
+/// Transforms every block of N samples. A single block skips the loop, which
+/// takes longer than the shortest transforms.
+#[inline(always)]
+pub(crate) fn transform_all<const N: usize, const INVERSE: bool, T: FftScalar>(
+    input: &[Complex<T>],
+    output: &mut [Complex<T>],
+) {
+    if input.len() == N && output.len() == N {
+        transform::<N, INVERSE, T>(input, output);
+    } else {
+        blocks::<N, INVERSE, T>(input, output);
+    }
+}
+
+/// Checks both lengths before writing. Running one transform per SIMD lane
+/// instead was slower for most lengths, because blocks need a transpose at both
+/// ends.
+#[inline(never)]
+fn blocks<const N: usize, const INVERSE: bool, T: FftScalar>(
+    input: &[Complex<T>],
+    output: &mut [Complex<T>],
+) {
+    assert!(
+        input.len() == output.len(),
+        "input and output must have the same length"
+    );
+    let (input, rest) = input.as_chunks::<N>();
+    assert!(
+        rest.is_empty(),
+        "input length must be a multiple of the FFT size"
+    );
+    let run = const { kernel::<N, INVERSE, T>() };
+    for (input, output) in input.iter().zip(output.as_chunks_mut::<N>().0) {
+        run(input, output);
+    }
 }
 
 /// Primes that can use the compact direct kernel. Smaller ones have their own

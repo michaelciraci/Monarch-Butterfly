@@ -32,7 +32,6 @@ mod two_pass;
 mod with_const;
 
 use num_complex::Complex;
-use planner::transform;
 #[doc(hidden)]
 pub use roots::FftRoots;
 #[doc(hidden)]
@@ -48,6 +47,17 @@ const MAX_SIMD_LANES: usize = 16;
 
 /// Writes the forward FFT of `input` into `output`, leaving `input` unchanged.
 ///
+/// Longer slices hold several transforms, one after another. Each block of `N`
+/// input samples becomes the same block of the output. Empty slices hold none.
+///
+/// ```
+/// # use num_complex::Complex;
+/// // Ten transforms of length 40.
+/// let input = [Complex::new(1.0_f32, 0.0); 400];
+/// let mut output = [Complex::ZERO; 400];
+/// monarch_butterfly::fft::<40, _>(&input, &mut output);
+/// ```
+///
 /// Every output sample is overwritten. An unsupported `N` does not compile.
 /// The [crate documentation](crate) lists the supported lengths.
 ///
@@ -60,20 +70,21 @@ const MAX_SIMD_LANES: usize = 16;
 /// ```
 ///
 /// # Panics
-/// Panics if either slice has a length other than `N`.
+/// Panics if the slices differ in length, or if `N` does not divide it.
 #[inline(always)]
 pub fn fft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Complex<T>]) {
-    transform::<N, false, T>(input, output)
+    planner::transform_all::<N, false, T>(input, output)
 }
 
 /// Writes the unnormalized inverse FFT of `input` into `output`.
 ///
 /// A forward transform followed by this inverse scales each input sample by
-/// `N`. The [crate documentation](crate) lists the supported lengths.
+/// `N`. Longer slices hold several transforms, as for [`fft`]. The
+/// [crate documentation](crate) lists the supported lengths.
 ///
 /// # Panics
-/// Panics if either slice has a length other than `N`.
+/// Panics if the slices differ in length, or if `N` does not divide it.
 #[inline(always)]
 pub fn ifft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Complex<T>]) {
-    transform::<N, true, T>(input, output)
+    planner::transform_all::<N, true, T>(input, output)
 }

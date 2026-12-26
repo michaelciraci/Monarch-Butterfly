@@ -73,7 +73,7 @@ to projects that depend on Monarch.
 ## Finding the code
 
 Start with [`fft` and `ifft`](src/lib.rs), then follow
-[`planner::transform`](src/planner.rs). `planner::route` names the kernel for
+[`planner::transform_all`](src/planner.rs). `planner::route` names the kernel for
 each length. The largest prime factor decides almost every case, as the table at
 the top of that file shows. [Its tests](src/planner/tests.rs) list the exceptions.
 
@@ -126,7 +126,7 @@ focused benchmarks, full sweeps and comparisons with an earlier commit.
 ## Usage
 
 `fft` and `ifft` borrow the input and overwrite a separate output buffer.
-Both slices must contain exactly `N` complex samples. Arrays and vectors
+Both slices must have the same length, a multiple of `N`. Arrays and vectors
 can be passed by reference. Use the same buffers across repeated calls.
 
 ```rust
@@ -139,6 +139,18 @@ let mut scaled_input = [Complex::ZERO; 8];
 
 fft::<8, _>(&input, &mut spectrum);
 ifft::<8, _>(&spectrum, &mut scaled_input);
+```
+
+Longer buffers run several transforms, one per block of `N` samples. Buffers
+of 400 samples hold ten transforms of length 40:
+
+```rust
+use monarch_butterfly::fft;
+use num_complex::Complex;
+
+let input = [Complex::new(1.0_f32, 0.0); 400];
+let mut spectra = [Complex::ZERO; 400];
+fft::<40, _>(&input, &mut spectra);
 ```
 
 The inverse is unnormalized. Applying `ifft` to the result of `fft` scales
