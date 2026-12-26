@@ -256,13 +256,19 @@ fn passes<
 ) {
     assert_eq!(B::LANES, W);
     assert_eq!(H * C, N);
-    let mut re = [[T::zero(); STRIDE]; C];
-    let mut im = [[T::zero(); STRIDE]; C];
+    // Zeroing these took up to a tenth of the time.
+    let mut re = [[MaybeUninit::<T>::uninit(); STRIDE]; C];
+    let mut im = [[MaybeUninit::<T>::uninit(); STRIDE]; C];
     let (wr, wi) = T::split_roots::<N, H, C>();
     let part = |row: &[T], c: usize| {
         let lanes = row[c..].first_chunk::<W>().unwrap();
         // SAFETY: W equals the backend width and the whole chunk is initialized.
         unsafe { B::load(lanes.as_ptr()) }
+    };
+    let stored = |row: &[MaybeUninit<T>], c: usize| {
+        let lanes = row[c..].first_chunk::<W>().unwrap();
+        // SAFETY: The first pass wrote every tile.
+        unsafe { B::load(lanes.as_ptr().cast()) }
     };
     // Reuse column storage across tiles. Returning long arrays by value
     // can leave a copy per column group even in optimized builds.
@@ -310,8 +316,8 @@ fn passes<
                     let dst_im = im[c + j][r..].first_chunk_mut::<W>().unwrap();
                     // SAFETY: Each destination is a complete writable vector.
                     unsafe {
-                        B::store(dst_re.as_mut_ptr(), real[j]);
-                        B::store(dst_im.as_mut_ptr(), imag[j]);
+                        B::store(dst_re.as_mut_ptr().cast(), real[j]);
+                        B::store(dst_im.as_mut_ptr().cast(), imag[j]);
                     }
                 }
             }
@@ -321,7 +327,7 @@ fn passes<
     for g in 0..H.div_ceil(W) {
         let c = start::<H, W>(g);
         let bins = column_fft::<T, B, N, INVERSE, C, _>(&mut storage, |r| {
-            Pack::new(part(&re[r], c), part(&im[r], c))
+            Pack::new(stored(&re[r], c), stored(&im[r], c))
         });
         for (r, x) in bins.iter().enumerate() {
             if H < W {

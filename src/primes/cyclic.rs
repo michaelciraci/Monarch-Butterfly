@@ -8,6 +8,7 @@
 use super::Rader;
 use crate::simd::{gather, scatter};
 use crate::{Complex, FftRoots, FftScalar, SimdBackend, MAX_LEN, MAX_SIMD_LANES};
+use core::mem::MaybeUninit;
 
 /// Cosines and sines at g^i, repeated far enough to fill the last vector.
 /// Aligned to stay within one page. Every bin slides over the table, and a
@@ -103,16 +104,19 @@ fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
 ) {
     let half = N / 2;
     let powers = &Rader::<N, false>::POWERS;
-    let zero = Complex::new(T::zero(), T::zero());
-    let mut samples = [zero; N];
-    gather(input, &powers[..N - 1], &mut samples[..N - 1]);
-    let (a, b) = samples[..N - 1].split_at_mut(half);
+    // The output holds the samples until the bins are done.
+    let samples = &mut output[..N - 1];
+    // SAFETY: `gather` only writes initialized samples.
+    gather(input, &powers[..N - 1], unsafe {
+        &mut *(&raw mut *samples as *mut [MaybeUninit<Complex<T>>])
+    });
+    let (a, b) = samples.split_at_mut(half);
     let mut dc = input[0];
     for (a, b) in a.iter_mut().zip(b) {
         (*a, *b) = (*a + *b, *a - *b);
         dc = dc + *a;
     }
-    let (sums, diffs) = samples[..N - 1].split_at(half);
+    let (sums, diffs) = samples.split_at(half);
 
     let mut bins = Bins {
         low: [[T::zero(); N]; 2],

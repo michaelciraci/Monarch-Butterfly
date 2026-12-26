@@ -1,6 +1,7 @@
 //! Vector types for the compilation target. Wide vectors need AVX at compile
 //! time. AVX targets also use the 128-bit types for narrow tails.
 use crate::FftScalar;
+use core::mem::MaybeUninit;
 use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
 
@@ -198,13 +199,17 @@ pub(crate) fn store_samples<T: FftScalar, B: SimdBackend<T>, const W: usize>(
     }
 }
 
-/// Copies `input[order[i]]` to `out[i]`.
+/// Copies `input[order[i]]` to `out[i]` and initializes all of `out`.
 ///
 /// With AVX2, LLVM turns the plain loop into gather instructions, which are
 /// several times slower than separate loads on some CPUs. It leaves whole
 /// 128-bit vectors alone.
 #[inline(always)]
-pub(crate) fn gather<T: FftScalar>(input: &[Complex<T>], order: &[usize], out: &mut [Complex<T>]) {
+pub(crate) fn gather<T: FftScalar>(
+    input: &[Complex<T>],
+    order: &[usize],
+    out: &mut [MaybeUninit<Complex<T>>],
+) {
     assert_eq!(order.len(), out.len());
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
@@ -231,14 +236,14 @@ pub(crate) fn gather<T: FftScalar>(input: &[Complex<T>], order: &[usize], out: &
                     _mm_storeu_pd(x.cast(), _mm_loadu_pd(a.cast()));
                     _mm_storeu_pd(y.cast(), _mm_loadu_pd(b.cast()));
                 } else {
-                    *out = [*a, *b];
+                    *out = [*a, *b].map(MaybeUninit::new);
                 }
             }
         }
     }
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     for (&at, out) in order.iter().zip(out) {
-        *out = input[at];
+        out.write(input[at]);
     }
 }
 

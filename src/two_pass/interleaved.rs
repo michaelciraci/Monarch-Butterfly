@@ -93,6 +93,20 @@ const fn first_row(tile: usize, height: usize, samples: usize) -> usize {
     }
 }
 
+/// Whether the output holds the matrix between the passes.
+///
+/// Only with FMA, long f64 transforms gained, by up to 18%. Tiles must not
+/// overlap, since each is overwritten by its results. Second passes of 11, 13 and
+/// 14 points took longer, 14 up to three times.
+const fn in_output(height: usize, columns: usize, samples: usize) -> bool {
+    crate::simd::USE_FMA
+        && samples == 2
+        && height * columns > 128
+        && height.is_multiple_of(samples)
+        && columns <= 12
+        && columns != 11
+}
+
 /// H rows and C columns, in GROUPS registers of L columns and TILES of L rows.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn apply<
@@ -116,6 +130,7 @@ fn apply<
     // Only the first group can be partial. Its spare lanes hold samples of the
     // next row and are dropped after the transpose.
     let head = (C - 1) % L + 1;
+    let in_output = const { in_output(H, C, L) };
     let tiles: [[[Interleaved<T, FUSED>; L]; TILES]; GROUPS] = unrolled(
         #[inline(always)]
         |group| {
@@ -171,7 +186,14 @@ fn apply<
                 |tile| {
                     let row = first_row(tile, H, L);
                     let rows: [_; L] = unrolled(|i| bins[(row + i).min(H - 1)].0);
-                    T::Simd::transpose_samples(rows).map(Interleaved)
+                    let columns = T::Simd::transpose_samples(rows).map(Interleaved);
+                    if in_output {
+                        let live = if group == 0 { head } else { L };
+                        for (i, &column) in columns.iter().take(live).enumerate() {
+                            store::<T, L, FUSED>(column, &mut output[(start + i) * H + row..]);
+                        }
+                    }
+                    columns
                 },
             )
         },
@@ -183,7 +205,10 @@ fn apply<
             let bins: [_; C] = inlined_butterfly::<_, N, INVERSE, C, _>(
                 #[inline(always)]
                 |c| {
-                    if c < head {
+                    if in_output {
+                        // This tile is only overwritten after all its loads.
+                        Interleaved(load::<T, L>(&output[c * H + row..]))
+                    } else if c < head {
                         tiles[0][tile][c]
                     } else {
                         tiles[1 + (c - head) / L][tile][(c - head) % L]

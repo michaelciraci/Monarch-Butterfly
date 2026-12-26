@@ -7,6 +7,7 @@ use crate::roots::Roots;
 use crate::simd::{gather, mul_add};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, SimdBackend, MAX_SIMD_LANES};
+use core::mem::MaybeUninit;
 
 // Rader reduces a prime-length transform to a cyclic convolution of length N-1.
 // The tables have N elements because stable Rust cannot express N-1 as a
@@ -15,7 +16,7 @@ pub(crate) struct Rader<const N: usize, const INVERSE: bool>;
 
 /// Starts on a cache line, so that vectors never straddle two.
 #[repr(align(64))]
-struct Buffer<T, const M: usize>([Complex<T>; M]);
+struct Buffer<S, const M: usize>([S; M]);
 
 impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     const ACTIVE: bool = N > 2 && is_prime(N);
@@ -129,24 +130,33 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         const { assert!(Self::ACTIVE && (M == Self::LEN || M >= 2 * Self::LEN - 1)) }
         let zero = Complex::new(T::zero(), T::zero());
         let powers = &Self::POWERS[..Self::LEN];
-        let mut values = Buffer([zero; M]);
-        let mut spectrum = Buffer([zero; M]);
-        gather(input, powers, &mut values.0[..Self::LEN]);
-        forward(&values.0, &mut spectrum.0);
+        let mut values = Buffer([const { MaybeUninit::uninit() }; M]);
+        let mut longer;
+        // The output holds the spectrum, unless padding makes that longer.
+        let spectrum = match output.first_chunk_mut::<M>() {
+            Some(spectrum) => spectrum,
+            None => {
+                longer = Buffer([zero; M]);
+                &mut longer.0
+            }
+        };
+        let (samples, padding) = values.0.split_at_mut(Self::LEN);
+        gather(input, powers, samples);
+        padding.fill(MaybeUninit::new(zero));
+        // SAFETY: Both parts are initialized now.
+        let values = unsafe { &mut *(&raw mut values.0).cast::<[Complex<T>; M]>() };
+        forward(values, spectrum);
         // The inner DC bin already sums every sample except input[0].
-        output[0] = input[0] + spectrum.0[0];
-        for (x, k) in spectrum
-            .0
-            .iter_mut()
-            .zip(T::rader_kernel::<N, M, INVERSE>())
-        {
+        let dc = input[0] + spectrum[0];
+        for (x, k) in spectrum.iter_mut().zip(T::rader_kernel::<N, M, INVERSE>()) {
             *x = Complex::new(x.re * k.re - x.im * k.im, x.re * k.im + x.im * k.re);
         }
         // A constant added to the DC bin reaches every result.
-        spectrum.0[0] = spectrum.0[0] + input[0];
-        forward(&spectrum.0, &mut values.0);
-        output[1] = values.0[0];
-        for (&at, &y) in powers[1..].iter().zip(&values.0[M - Self::LEN + 1..]) {
+        spectrum[0] = spectrum[0] + input[0];
+        forward(spectrum, values);
+        output[0] = dc;
+        output[1] = values[0];
+        for (&at, &y) in powers[1..].iter().zip(&values[M - Self::LEN + 1..]) {
             output[at] = y;
         }
     }
