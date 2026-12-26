@@ -138,7 +138,6 @@ fn transforms_every_block() {
 
 // These lengths use the staged engine. 210 and 222 have few columns per pass,
 // and 1024 and 1111 exceed the 16 KiB block in f64.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn lengths_above_200_match_the_definition() {
     fn check<const N: usize>() {

@@ -5,34 +5,10 @@ use crate::{Complex, FftScalar};
 #[doc(hidden)]
 pub trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
-    /// Real parts stored contiguously for vector twiddle loads.
-    const ROOT_RE: [Self; N];
-    /// Imaginary parts stored contiguously for vector twiddle loads.
-    const ROOT_IM: [Self; N];
 }
 
 impl<T: FftScalar, const N: usize> FftRoots<N> for T {
     const VALUES: [Complex<T>; N] = round_all(&Roots::<N>::VALUES);
-
-    const ROOT_RE: [T; N] = {
-        let mut values = [round(0.0); N];
-        let mut i = 0;
-        while i < N {
-            values[i] = round(Roots::<N>::VALUES[i].re);
-            i += 1;
-        }
-        values
-    };
-
-    const ROOT_IM: [T; N] = {
-        let mut values = [round(0.0); N];
-        let mut i = 0;
-        while i < N {
-            values[i] = round(Roots::<N>::VALUES[i].im);
-            i += 1;
-        }
-        values
-    };
 }
 
 /// `FftScalar::from_f64` for const evaluation, which cannot call trait methods.
@@ -117,7 +93,6 @@ pub(crate) const fn directed<T: FftScalar, const N: usize, const INVERSE: bool>(
 /// Fills `out` with the first `count` roots of order n. Symmetry leaves an
 /// eighth to compute if n is a multiple of 4. Trigonometry takes many steps,
 /// which the compiler limits per constant.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) const fn fill_roots(out: &mut [Complex<f64>], count: usize, n: usize) {
     let mut k = 0;
     while k < count {
@@ -151,15 +126,12 @@ pub(crate) const fn fill_roots(out: &mut [Complex<f64>], count: usize, n: usize)
 pub(crate) fn scalar_twiddle<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     power: usize,
 ) -> Complex<T> {
-    let index = power % N;
-    Complex::new(
-        <T as FftRoots<N>>::ROOT_RE[index],
-        if INVERSE {
-            <T as FftRoots<N>>::ROOT_IM[index]
-        } else {
-            -<T as FftRoots<N>>::ROOT_IM[index]
-        },
-    )
+    let root = <T as FftRoots<N>>::VALUES[power % N];
+    if INVERSE {
+        root
+    } else {
+        root.conj()
+    }
 }
 
 // Roots are computed at compile time. The direction only changes their sign.

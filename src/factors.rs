@@ -72,7 +72,6 @@ pub(crate) const fn smallest_factor(n: usize) -> usize {
 }
 
 /// The largest prime factor, or `n` itself below 2.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64", test))]
 pub(crate) const fn largest_factor(mut n: usize) -> usize {
     let mut factor = n;
     while n > 1 {

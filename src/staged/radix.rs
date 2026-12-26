@@ -219,7 +219,10 @@ fn prime<
     // SAFETY: `two` writes all M bins.
     let mut inner = *unsafe { written(&port.inner) };
     let sum = dc + inner[0];
-    for (v, &w) in inner.iter_mut().zip(V::Scalar::rader_spectrum::<D, INV>()) {
+    for (v, &w) in inner
+        .iter_mut()
+        .zip(V::Scalar::rader_spectrum::<D, M, INV>())
+    {
         *v = v.mul_root(w);
     }
     two::<_, M, true, P, Q>(&mut inner, work);
@@ -233,14 +236,12 @@ fn prime<
 pub(crate) struct Powers<T, const D: usize>(core::marker::PhantomData<T>);
 impl<T: FftScalar, const D: usize> Powers<T, D> {
     pub(crate) const TABLE: [[T; 2]; D] = {
-        let mut table = [[<T as FftRoots<D>>::ROOT_IM[0]; 2]; D];
+        let mut table = [[<T as FftRoots<D>>::VALUES[0].im; 2]; D];
         let mut i = 0;
         while i + 1 < D {
             let k = Rader::<D, false>::POWERS[i].get();
-            table[i] = [
-                <T as FftRoots<D>>::ROOT_RE[k],
-                <T as FftRoots<D>>::ROOT_IM[k],
-            ];
+            let root = <T as FftRoots<D>>::VALUES[k];
+            table[i] = [root.re, root.im];
             i += 1;
         }
         table

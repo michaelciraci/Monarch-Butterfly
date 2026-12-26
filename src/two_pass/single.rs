@@ -2,12 +2,11 @@
 //! the matrix between the passes, and few values are live at once.
 use super::schedule::radix;
 use crate::butterflies::butterfly;
+use crate::planner::Kernel;
 use crate::roots::{directed, spread};
 use crate::simd::Interleaved;
 use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar, SimdBackend};
-
-type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
     let height = radix(N).expect("a length with two butterflies");

@@ -4,13 +4,12 @@
 //! and columns from two up, and keeps few values live at once.
 use super::schedule::{allow_pair, radix};
 use crate::butterflies::{has_butterfly, inlined_butterfly, unrolled, RADICES};
+use crate::planner::Kernel;
 use crate::roots::scalar_twiddle;
 use crate::simd::Interleaved;
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, SimdBackend};
 use core::array::from_fn;
-
-type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
 /// Rows of the matrix, for registers of `samples`.
 pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {

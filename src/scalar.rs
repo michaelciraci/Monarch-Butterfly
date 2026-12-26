@@ -9,9 +9,6 @@ use num_traits::{Float, FloatConst};
 pub trait FftScalar: Statics + Float + FloatConst {
     const HALF: Self;
     const SQRT3_OVER_2: Self;
-    /// Whether measured large-prime Rader dispatch is suitable for this scalar.
-    #[doc(hidden)]
-    const PREFER_LARGE_RADER: bool = false;
     type Simd: SimdBackend<Self>;
 
     /// Converts a compile-time f64 coefficient to this scalar type.
@@ -61,7 +58,6 @@ impl FftScalar for f32 {
 impl FftScalar for f64 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = trig_const::sqrt(3.0) / 2.0;
-    const PREFER_LARGE_RADER: bool = true;
     type Simd = simd::F64;
 
     #[inline(always)]

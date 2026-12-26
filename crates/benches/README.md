@@ -143,13 +143,7 @@ The [staged engine](../../src/staged.rs) runs most composites with a prime
 factor `p > 31`. On SSE2 the [packed kernel](../../src/two_pass/packed.rs)
 handles `3 × p` with `p < 61`, and 188.
 
-Targets without vectors use [Good-Thomas](../../src/primes/good_thomas.rs) at
-`N = 2p`. A radix-2 butterfly pairs
-inputs at `2j` and `(2j + p) mod N`. Two p-point transforms process their
-sums and differences. Bin `k` selects branch `k mod 2` at frequency
-`k mod p`, avoiding inter-stage twiddles.
-
-x86-64 used it before the staged engine. To reproduce the [paired experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50567120099),
+x86-64 used a Good-Thomas kernel at `N = 2p` before the staged engine. To reproduce the [paired experiment](https://github.com/michaelciraci/Monarch-Butterfly/actions/runs/50567120099),
 use the scripts and instructions at commit `60ec484`. Use `ae19414` for
 the previous composite and SSE2 validation study.
 
@@ -241,7 +235,7 @@ On SSE2, f64 lengths above 64 other than 128 use the
 [single-column kernel](../../src/two_pass/single.rs). It keeps the matrix in the
 output and few values live, which suits 16 registers of one sample each.
 Composite f64 lengths from 10 to 24 on ARM and SSE2, other than 16 and 22, run
-as one butterfly without a second pass. Widths 14, 15, 18, 20, 21, 24 and 28 use
+as one butterfly without a second pass, and so do the primes from 19 to 31. Widths 14, 15, 18, 20, 21, 24 and 28 use
 shared Good-Thomas butterflies internally.
 
 ### Prime selection
@@ -251,12 +245,11 @@ length `N - 1`. It runs the planner's own kernel for that length twice. The
 second run is a forward transform too, since its results in reverse order are
 those of the inverse. `prefer_rader` picks it from 61 on ARM, 53 with FMA and
 37 on other x86, unless `(N - 1) / 2` is prime. Then `N - 1` has no fast
-transform. The scalar fallback and generic split Rader keep their own rules.
+transform. Targets without vectors start at 61 too.
 
 Primes from 37 up that skip Rader use the [compact direct
-kernel](../../src/primes/cyclic.rs). It does the same arithmetic as the
-symmetric butterfly but orders pairs and bins by powers of a primitive
-root. Each coefficient then depends only on the sum of the two indices, so
+kernel](../../src/primes/cyclic.rs). It sums over symmetric pairs of samples
+and orders pairs and bins by powers of a primitive root. Each coefficient then depends only on the sum of the two indices, so
 `N - 1` cosines and sines replace two square tables that outgrow L1.
 
 Primes 167 and 179 use the direct kernel with FMA. Without it, x86-64 runs

@@ -4,13 +4,14 @@
 //! multiple of the sum and the difference of each symmetric pair. So the pairs
 //! are repeated across a register, and only the coefficients differ by lane.
 use crate::butterflies::unrolled;
+use crate::planner::Kernel;
 use crate::roots::Roots;
 use crate::{Complex, FftScalar, SimdBackend};
 
 const MAX_PAIRS: usize = 15;
 const MAX_LANES: usize = 8;
-/// Each register of bins needs two for its sums, and x86 has 16.
-const MAX_REGISTERS: usize = 6;
+/// Enough for every length up to 31, unless registers hold one sample.
+const MAX_REGISTERS: usize = 8;
 
 /// Registers for the bins from 1 to N / 2.
 const fn registers(n: usize, lanes: usize) -> usize {
@@ -49,7 +50,7 @@ pub(crate) fn run<T: FftScalar, const N: usize, const INVERSE: bool>(
 }
 
 const fn kernel<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: bool>(
-) -> fn(&[Complex<T>; N], &mut [Complex<T>; N]) {
+) -> Kernel<T, N> {
     match registers(N, V::LANES) {
         1 => transform::<T, V, N, INVERSE, 1>,
         2 => transform::<T, V, N, INVERSE, 2>,
@@ -57,6 +58,8 @@ const fn kernel<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: 
         4 => transform::<T, V, N, INVERSE, 4>,
         5 => transform::<T, V, N, INVERSE, 5>,
         6 => transform::<T, V, N, INVERSE, 6>,
+        7 => transform::<T, V, N, INVERSE, 7>,
+        8 => transform::<T, V, N, INVERSE, 8>,
         _ => panic!("too many registers"),
     }
 }

@@ -2,30 +2,25 @@
 
 //! Fixed-size FFTs. The planner selects a kernel at compile time.
 //!
-//! Lengths from 1 to 200 are always supported. Above 200, `f32` and `f64`
-//! transforms on AArch64 and x86-64 support every length up to 20,000 and most
-//! longer ones. Any other length is a compile error.
+//! Every length up to 20,000 is supported, and most longer ones. Any other
+//! length is a compile error.
 //!
 //! Three engines do the work: `two_pass` for most lengths up to 200, `staged`
-//! for longer ones and large prime factors, and `primes`. `fallback` covers
-//! targets without vectors.
+//! for longer ones and large prime factors, and `primes`. They share the short
+//! transforms in `butterflies`. Targets without vectors use `staged` instead of
+//! `two_pass`.
 
-#[cfg(all(
-    feature = "planner-audit-composite",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
+#[cfg(feature = "planner-audit-composite")]
 #[doc(hidden)]
 pub use staged::{lanes as staged_lanes, plan, transform as staged_transform};
 
 mod butterflies;
 mod factors;
-mod fallback;
 mod planner;
 mod primes;
 mod roots;
 mod scalar;
 mod simd;
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 mod staged;
 mod statics;
 mod two_pass;
@@ -41,7 +36,6 @@ pub use simd::{ScalarBackend, SimdBackend};
 
 // The planner tunes each length up to here. Longer ones use the staged engine.
 const MAX_LEN: usize = 200;
-const MAX_ODD_HALF: usize = MAX_LEN / 2;
 const MAX_FACTORS: usize = 8;
 const MAX_SIMD_LANES: usize = 16;
 

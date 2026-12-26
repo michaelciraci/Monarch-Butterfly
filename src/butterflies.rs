@@ -5,7 +5,7 @@
 //! and `inlined_butterfly` run it, and differ only in how LLVM inlines it.
 use crate::planner::FUSED_RADIX3;
 use crate::roots::scalar_twiddle;
-use crate::simd::ComplexVector;
+use crate::simd::{ComplexVector, Interleaved, Pack, ScalarBackend, SimdBackend};
 use crate::{Complex, FftScalar};
 use core::array::from_fn;
 use num_traits::FloatConst;
@@ -336,7 +336,13 @@ const fn catalogue<
 >() -> fn(F) -> [V; LEN] {
     match LEN {
         2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 12 | 16 | 25 => short::<V, N, INVERSE, LEN, UNROLL, F>,
-        14 | 15 | 18 | 20 | 21 | 24 | 28 => coprime::<V, N, INVERSE, LEN, F>,
+        14 => coprime::<V, N, INVERSE, LEN, 2, 7, F>,
+        15 => coprime::<V, N, INVERSE, LEN, 3, 5, F>,
+        18 => coprime::<V, N, INVERSE, LEN, 2, 9, F>,
+        20 => coprime::<V, N, INVERSE, LEN, 4, 5, F>,
+        21 => coprime::<V, N, INVERSE, LEN, 3, 7, F>,
+        24 => coprime::<V, N, INVERSE, LEN, 3, 8, F>,
+        28 => coprime::<V, N, INVERSE, LEN, 4, 7, F>,
         7 => odd::<V, N, INVERSE, LEN, 3, F>,
         11 => odd::<V, N, INVERSE, LEN, 5, F>,
         13 => odd::<V, N, INVERSE, LEN, 6, F>,
@@ -394,7 +400,6 @@ fn short<
 }
 
 // Both lengths are equal. The compiler cannot see that LEN is 5 in the arm for 5.
-// `coprime` could avoid this copy, but that changed the code LLVM makes.
 #[inline(always)]
 fn resize<V: Copy, const FROM: usize, const TO: usize>(bins: [V; FROM]) -> [V; TO] {
     *bins.first_chunk().unwrap()
@@ -432,7 +437,6 @@ pub(crate) fn butterfly<
 
 /// `butterfly` that is always inlined. LLVM outlines one that several lengths
 /// share, and then returns every column through memory.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[inline(always)]
 pub(crate) fn inlined_butterfly<
     V: ComplexVector,
@@ -447,90 +451,50 @@ pub(crate) fn inlined_butterfly<
     run(at)
 }
 
-// Good-Thomas transforms composed from two coprime butterflies.
-// Both schedules read the same logical columns, either from transposed
-// tiles or from the caller's output buffer.
-// Mark every closure. LLVM outlines others, and lengths such as 196 then take twice
-// as long. Bare function items leave their Fn shim out of line on ARM.
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn coprime<
-    V: ComplexVector,
-    const N: usize,
-    const INVERSE: bool,
-    const WIDTH: usize,
-    F: Fn(usize) -> V,
->(
-    at: F,
-) -> [V; WIDTH] {
-    match WIDTH {
-        14 => resize(compose::<_, 14, 2, 7>(
-            at,
+/// A whole transform as one butterfly. Every sample in a register is the same.
+#[inline(always)]
+pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    // Registers took longer for the shortest transforms.
+    if T::Simd::LANES == 1 || N == 2 || N == 4 && T::Simd::LANES == 8 {
+        let bins = butterfly::<_, N, INVERSE, N, _>(
             #[inline(always)]
-            |[a, b]| [a + b, a - b],
-            #[inline(always)]
-            |values| seven::<_, N, INVERSE>(values),
-        )),
-        21 => resize(compose::<_, 21, 3, 7>(
-            at,
-            #[inline(always)]
-            |[a, b, c]| three::<_, INVERSE>(a, b, c),
-            #[inline(always)]
-            |values| seven::<_, N, INVERSE>(values),
-        )),
-        24 => resize(compose::<_, 24, 3, 8>(
-            at,
-            #[inline(always)]
-            |[a, b, c]| three::<_, INVERSE>(a, b, c),
-            #[inline(always)]
-            |values| eight::<_, INVERSE>(values),
-        )),
-        28 => resize(compose::<_, 28, 4, 7>(
-            at,
-            #[inline(always)]
-            |values| four::<_, INVERSE>(values),
-            #[inline(always)]
-            |values| seven::<_, N, INVERSE>(values),
-        )),
-        15 => resize(compose::<_, 15, 3, 5>(
-            at,
-            #[inline(always)]
-            |[a, b, c]| three::<_, INVERSE>(a, b, c),
-            #[inline(always)]
-            |values| five::<_, N, INVERSE>(values),
-        )),
-        18 => resize(compose::<_, 18, 2, 9>(
-            at,
-            #[inline(always)]
-            |[a, b]| [a + b, a - b],
-            #[inline(always)]
-            |values| nine::<_, N, INVERSE>(values),
-        )),
-        20 => resize(compose::<_, 20, 4, 5>(
-            at,
-            #[inline(always)]
-            |values| four::<_, INVERSE>(values),
-            #[inline(always)]
-            |values| five::<_, N, INVERSE>(values),
-        )),
-        _ => unreachable!(),
+            |i| Pack::new(ScalarBackend(input[i].re), ScalarBackend(input[i].im)),
+        );
+        for (out, bin) in output.iter_mut().zip(bins) {
+            *out = Complex::new(bin.re.0, bin.im.0);
+        }
+        return;
+    }
+    let bins = butterfly::<_, N, INVERSE, N, _>(
+        #[inline(always)]
+        |i| Interleaved::<T, false>(T::Simd::splat_sample(&input[i])),
+    );
+    for (out, bin) in output.iter_mut().zip(bins) {
+        *out = bin.0.first_sample();
     }
 }
 
-// Marked closures around this keep LLVM from outlining it. It then computes
-// every lane, even for callers that only use the first.
-#[inline(always)]
-fn seven<V: ComplexVector, const N: usize, const INVERSE: bool>(values: [V; 7]) -> [V; 7] {
-    odd::<_, N, INVERSE, 7, 3, _>(|i| values[i])
-}
-
-#[inline(always)]
-fn compose<V: Copy, const WIDTH: usize, const A: usize, const B: usize>(
-    at: impl Fn(usize) -> V,
-    first: impl Fn([V; A]) -> [V; A],
-    second: impl Fn([V; B]) -> [V; B],
-) -> [V; WIDTH] {
-    assert_eq!(WIDTH, A * B);
+/// A Good-Thomas transform composed of butterflies of the coprime lengths A and B.
+///
+/// Mark every closure here. LLVM outlines others, and lengths such as 196 then
+/// take twice as long.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn coprime<
+    V: ComplexVector,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    const A: usize,
+    const B: usize,
+    F: Fn(usize) -> V,
+>(
+    at: F,
+) -> [V; LEN] {
     const {
+        assert!(LEN == A * B);
         // Only coprime factors visit every input and output exactly once.
         let (mut a, mut b) = (A, B);
         while b != 0 {
@@ -538,21 +502,21 @@ fn compose<V: Copy, const WIDTH: usize, const A: usize, const B: usize>(
         }
         assert!(a == 1);
     }
-    // n = B*a + A*b (mod WIDTH). Each bin k uses (k mod A, k mod B).
+    // n = B*a + A*b (mod LEN). Each bin k uses (k mod A, k mod B).
     // Keep the input permutation inline with the first butterfly.
     let rows: [_; B] = unrolled(
         #[inline(always)]
         |b| {
-            first(unrolled(
+            factor::<_, N, INVERSE, A>(unrolled(
                 #[inline(always)]
-                |a| at((B * a + A * b) % WIDTH),
+                |a| at((B * a + A * b) % LEN),
             ))
         },
     );
     let bins: [_; A] = unrolled(
         #[inline(always)]
         |a| {
-            second(from_fn(
+            factor::<_, N, INVERSE, B>(from_fn(
                 #[inline(always)]
                 |b| rows[b][a],
             ))
@@ -562,6 +526,23 @@ fn compose<V: Copy, const WIDTH: usize, const A: usize, const B: usize>(
         #[inline(always)]
         |k| bins[k % A][k % B],
     )
+}
+
+/// The butterflies that `coprime` is composed of.
+#[inline(always)]
+fn factor<V: ComplexVector, const N: usize, const INVERSE: bool, const LEN: usize>(
+    x: [V; LEN],
+) -> [V; LEN] {
+    match LEN {
+        2 => resize([x[0] + x[1], x[0] - x[1]]),
+        3 => resize(three::<_, INVERSE>(x[0], x[1], x[2])),
+        4 => resize(four::<_, INVERSE>(resize(x))),
+        5 => resize(five::<_, N, INVERSE>(resize(x))),
+        7 => resize(odd::<_, N, INVERSE, 7, 3, _>(|i| x[i])),
+        8 => resize(eight::<_, INVERSE>(resize(x))),
+        9 => resize(nine::<_, N, INVERSE>(resize(x))),
+        _ => unreachable!(),
+    }
 }
 
 // Expose constant twiddle and tile indices to LLVM in optimized builds.
@@ -584,7 +565,6 @@ pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -
 // `RADICES` and the arms of `catalogue` are separate lists.
 #[test]
 fn every_listed_length_has_a_butterfly() {
-    use crate::simd::{Pack, ScalarBackend};
     fn check<const N: usize>() {
         let input: [f64; N] = from_fn(|i| (i * i % 7) as f64);
         let at = |i: usize| Pack::new(ScalarBackend(input[i]), ScalarBackend(0.0));

@@ -10,9 +10,8 @@ composes smaller butterflies.
 
 | Length | Supported |
 |---|---|
-| 1 to 200 | Every length |
-| 201 to 20,000 | Every length, for `f32` and `f64` on AArch64 and x86-64 |
-| Above 20,000 | Most lengths, for the same types and targets |
+| 1 to 20,000 | Every length |
+| Above 20,000 | Most lengths |
 
 Any other length is a compile error. The first one without a plan is 44,521.
 Prime factors P above 200 use Rader's algorithm. **It is slow when `P - 1` has
@@ -22,27 +21,21 @@ to 19 times. This affects 12 lengths up to 1,000 and 12% of those up to 20,000.
 Lengths above 200 take longer to compile, about
 12 seconds for forward and inverse transforms of length 1,000 in both precisions.
 
-On SIMD targets, the planner searches for [compatible factor pairs](crates/benches/README.md#public-interleaved-plans)
-in a shared set of butterflies. It estimates the work for both passes,
-including partially filled SIMD tiles, register pressure and transpose
-costs. On x86, measured factor preferences can override the cost estimate.
-Once the factors are fixed, the planner chooses a tile width and decides
-whether to pad short transposed rows. The same transform handles every
-shape selected for that width.
-For example, the same eight-point first pass works with 17-, 19- and
-23-point second passes. The scalar backend keeps its existing plans.
+The planner picks a kernel for each length at compile time. Most composite
+lengths up to 200 run as [two passes](crates/benches/README.md#public-interleaved-plans)
+of butterflies from a shared set, each with several columns per register.
+Longer lengths, and those with a prime factor from 37 up, take one pass per
+factor. Primes up to 31 have a butterfly of their own.
 
 Primes from about 53 up use Rader's algorithm: two fast transforms of length
 `N - 1` and a product with a spectrum computed at compile time. If `(N - 1) / 2`
 is prime too, as for 83 or 107, those transforms are slow and the planner
-keeps a direct odd butterfly. Shorter primes use that as well, with limits
-that depend on the instruction set.
-The direct butterfly orders the samples by powers of a primitive root, so
+uses a direct kernel. So do shorter primes from 37 up, with limits that depend
+on the instruction set. The direct kernel orders the samples by powers of a primitive root, so
 its coefficients fit in two short tables instead of a square matrix.
 
-On AArch64 and x86-64, the planner chooses between interleaved and
-tiled SIMD kernels at compile time. The tiled kernels keep real and imaginary
-components in separate vectors and transpose between passes.
+SIMD kernels cover AArch64 and x86-64. Other targets run the same code one
+sample at a time.
 
 The library supports `no_std` and uses stack storage without heap allocation.
 It is an example implementation, not a performance-optimized release.
@@ -89,16 +82,14 @@ the top of that file shows. [Its tests](src/planner/tests.rs) list the exception
   [radix](src/staged/radix.rs) each. [Large primes](src/staged/large.rs) are
   convolved in place.
 - [Primes](src/primes.rs) have [several bins per register](src/primes/broadcast.rs)
-  up to 31, [symmetric butterflies](src/primes/prime.rs),
-  [compact direct kernels](src/primes/cyclic.rs) and [Rader](src/primes/rader.rs).
-  [Small odd lengths](src/primes/odd.rs) without vectors are there too.
-- [The fallback](src/fallback.rs) keeps real and imaginary samples in separate
-  arrays. Its Cooley–Tukey kernel handles length 2,
-  4 in `f32` on AVX, and composite lengths on targets without vectors.
+  up to 31, [compact direct kernels](src/primes/cyclic.rs) and
+  [Rader](src/primes/rader.rs).
 - [Butterflies](src/butterflies.rs) are the short transforms that these engines
   share. [Complex vectors](src/simd/complex.rs) supply their operators,
   [the vector trait](src/simd.rs) the shuffles, and [the registers](src/simd/vector.rs)
-  the arithmetic.
+  the arithmetic. Only the registers contain code for one architecture. Targets
+  without them use `ScalarBackend`, a register of one lane, and the staged engine
+  for every composite length without a butterfly.
 - [Roots](src/roots.rs) holds the root tables. [Statics](src/statics.rs) has the
   table borrows that need a concrete [scalar type](src/scalar.rs). [Factorization](src/factors.rs) also
   finds the generators for Rader. [Measured choices](src/planner/measured.rs)

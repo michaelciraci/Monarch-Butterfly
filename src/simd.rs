@@ -8,8 +8,7 @@ use num_complex::Complex;
 
 /// A vector of scalars with elementwise `+`, `-` and `*`.
 ///
-/// This is public only because it appears in the hidden `FftScalar` extension
-/// point. Downstream scalar implementations can use `ScalarBackend<T>`.
+/// This is public only because it appears in the hidden trait `FftScalar`.
 #[doc(hidden)]
 pub trait SimdBackend<T: FftScalar>:
     Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self>
@@ -161,7 +160,6 @@ macro_rules! fused_mul_add {
 pub(crate) use fused_mul_add;
 
 /// The two registers that W adjacent samples fill.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[inline(always)]
 pub(crate) fn load_samples<T: FftScalar, B: SimdBackend<T>, const W: usize>(
     x: &[Complex<T>; W],
@@ -173,7 +171,6 @@ pub(crate) fn load_samples<T: FftScalar, B: SimdBackend<T>, const W: usize>(
 }
 
 /// The inverse of `load_samples`.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[inline(always)]
 pub(crate) fn store_samples<T: FftScalar, B: SimdBackend<T>, const W: usize>(
     [a, b]: [B; 2],
@@ -249,8 +246,7 @@ pub(crate) fn scatter<T: FftScalar, const N: usize>(
     }
 }
 
-/// One-lane vector used on unsupported architectures and by downstream
-/// `FftScalar` implementations that do not provide a vector type.
+/// One lane, for targets without a vector type and for the shortest transforms.
 #[doc(hidden)]
 #[derive(Copy, Clone)]
 pub struct ScalarBackend<T>(pub(crate) T);
@@ -332,9 +328,7 @@ impl<T: FftScalar> SimdBackend<T> for ScalarBackend<T> {
 mod complex;
 pub(crate) use complex::{ComplexVector, Pack};
 
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 mod interleaved;
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) use interleaved::Interleaved;
 
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
@@ -350,7 +344,7 @@ pub(crate) type F64 = ScalarBackend<f64>;
 pub(crate) const USE_FMA: bool = cfg!(all(target_feature = "avx", target_feature = "fma"));
 
 #[cfg(all(test, target_arch = "x86_64", target_feature = "avx"))]
-mod avx_audit_tests {
+mod avx_tests {
     use super::SimdBackend;
     #[test]
     fn multiply_add_respects_target() {
@@ -405,7 +399,7 @@ mod avx_audit_tests {
 }
 
 #[cfg(all(test, target_arch = "x86_64", not(target_feature = "avx")))]
-mod avx_audit_fallback_tests {
+mod sse2_tests {
     use super::SimdBackend;
 
     #[test]

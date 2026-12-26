@@ -1,16 +1,14 @@
 //! Prime transforms via cyclic convolution.
-use crate::factors::{factorize, generator, is_prime, smallest_factor, Below};
-use crate::fallback::Split;
-#[cfg(target_arch = "x86_64")]
-use crate::planner::PADDED_RADER;
-use crate::roots::{directed, round_all, Roots};
+use crate::factors::{generator, is_prime, Below};
+use crate::planner::{Kernel, PADDED_RADER};
+use crate::roots::Roots;
 use crate::simd::{gather, mul_add};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, SimdBackend};
 use core::mem::MaybeUninit;
 
 // Rader reduces a prime-length transform to a cyclic convolution of length N-1.
-// The tables have N elements because stable Rust cannot express N-1 as a
+// The table of powers has N elements because stable Rust cannot express N-1 as a
 // generic array length.
 pub(crate) struct Rader<const N: usize, const INVERSE: bool>;
 
@@ -36,31 +34,14 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         values
     };
 
-    const INNER_ROOTS: [Complex<f64>; N] = {
-        let mut roots = [Complex::new(0.0, 0.0); N];
-        let mut i = 0;
-        while Self::ACTIVE && i < Self::LEN {
-            let angle = core::f64::consts::TAU * i as f64 / (N - 1) as f64;
-            roots[i] = Complex::new(trig_const::cos(angle), trig_const::sin(angle));
-            i += 1;
-        }
-        roots
-    };
-
-    // The convolution kernel is independent of the input. Compute its DFT
-    // once at compile time; only N-1 coefficients are active.
-    const KERNEL_FFT: [Complex<f64>; N] = Self::kernel_fft(Self::LEN, &Self::INNER_ROOTS);
-
-    /// Transform of the kernel at `length` points. A length above N - 1 wraps
-    /// a second copy around the end, so that the first N - 1 results of the
-    /// longer convolution are those of the original one.
-    const fn kernel_fft<const M: usize>(
-        length: usize,
-        roots: &[Complex<f64>],
-    ) -> [Complex<f64>; M] {
+    /// Normalized transform of the convolution kernel at M points, computed once
+    /// because it does not depend on the input. If M is above N - 1, a second
+    /// copy of the kernel wraps around the end, so that the first N - 1 results
+    /// of the longer convolution are those of the original one.
+    pub(crate) const fn spectrum<const M: usize>() -> [Complex<f64>; M] {
         let mut spectrum = [Complex::new(0.0, 0.0); M];
         let mut k = 0;
-        while Self::ACTIVE && k < length {
+        while k < M {
             let mut re = 0.0;
             let mut im = 0.0;
             let mut t = 0;
@@ -68,41 +49,19 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                 let exponent = Self::POWERS[(Self::LEN - t) % Self::LEN].get();
                 let outer = Roots::<N>::VALUES[exponent];
                 let wi = if INVERSE { outer.im } else { -outer.im };
-                let inner = roots[(k * t) % length];
+                let inner = Roots::<M>::VALUES[(k * t) % M];
                 re += outer.re * inner.re + wi * inner.im;
                 im += wi * inner.re - outer.re * inner.im;
-                if length > Self::LEN && t > 0 {
-                    let inner = roots[(k * (length - Self::LEN + t)) % length];
+                if M > Self::LEN && t > 0 {
+                    let inner = Roots::<M>::VALUES[(k * (M - Self::LEN + t)) % M];
                     re += outer.re * inner.re + wi * inner.im;
                     im += wi * inner.re - outer.re * inner.im;
                 }
                 t += 1;
             }
-            spectrum[k] = Complex::new(re, im);
+            // Normalize here, before anything is rounded.
+            spectrum[k] = Complex::new(re / M as f64, im / M as f64);
             k += 1;
-        }
-        spectrum
-    }
-
-    /// Normalized spectrum of the kernel for a convolution of length M.
-    pub(crate) const fn kernel<const M: usize>() -> [Complex<f64>; M] {
-        Self::normalize(Self::kernel_fft::<M>(M, &Roots::<M>::VALUES), M)
-    }
-
-    /// The same at length N - 1, for `split` and the prime passes of the staged
-    /// engine.
-    pub(crate) const NORMALIZED: [Complex<f64>; N] = Self::normalize(Self::KERNEL_FFT, Self::LEN);
-
-    // Fold normalization into the spectrum before rounding.
-    const fn normalize<const M: usize>(
-        mut spectrum: [Complex<f64>; M],
-        length: usize,
-    ) -> [Complex<f64>; M] {
-        let mut i = 0;
-        while i < length {
-            spectrum[i].re /= length as f64;
-            spectrum[i].im /= length as f64;
-            i += 1;
         }
         spectrum
     }
@@ -110,13 +69,11 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     /// The convolution at length N - 1.
     #[inline(always)]
     pub(crate) fn run<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        let run: fn(&[Complex<T>; N], &mut [Complex<T>; N]) =
-            const { with_const!(N, P => Self::convolve::<T, { P - 1 }>) };
+        let run: Kernel<T, N> = const { with_const!(N, P => Self::convolve::<T, { P - 1 }>) };
         run(input, output);
     }
 
     /// The same at a longer length with a fast transform.
-    #[cfg(target_arch = "x86_64")]
     pub(crate) fn run_padded<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         Self::convolve::<T, PADDED_RADER>(input, output);
     }
@@ -166,232 +123,6 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             output[at.get()] = y;
         }
     }
-
-    #[inline]
-    pub(crate) fn split<T: FftScalar>(input: Split<T, N>) -> Split<T, N> {
-        let zero = T::zero();
-        let mut values = Split {
-            re: [zero; N],
-            im: [zero; N],
-        };
-        let mut scratch = Split {
-            re: [zero; N],
-            im: [zero; N],
-        };
-        // Round only after normalizing in f64.
-        let kernel = &const { round_all::<T, N>(&Self::NORMALIZED) };
-        let mut dc_re = input.re[0];
-        let mut dc_im = input.im[0];
-        let mut i = 0;
-        while i < N - 1 {
-            let index = Self::POWERS[i].get();
-            values.re[i] = input.re[index];
-            values.im[i] = input.im[index];
-            dc_re = dc_re + values.re[i];
-            dc_im = dc_im + values.im[i];
-            i += 1;
-        }
-        Self::inner_fft::<T, false>(&values, &mut scratch);
-        i = 0;
-        while i < N - 1 {
-            let Complex { re: wr, im: wi } = kernel[i];
-            let ar = scratch.re[i];
-            let ai = scratch.im[i];
-            scratch.re[i] = mul_add(ar, wr, -ai * wi);
-            scratch.im[i] = mul_add(ai, wr, ar * wi);
-            i += 1;
-        }
-        Self::inner_fft::<T, true>(&scratch, &mut values);
-        let mut output = Split {
-            re: [zero; N],
-            im: [zero; N],
-        };
-        output.re[0] = dc_re;
-        output.im[0] = dc_im;
-        i = 0;
-        while i < N - 1 {
-            let index = Self::POWERS[(Self::LEN - i) % Self::LEN].get();
-            output.re[index] = input.re[0] + values.re[i];
-            output.im[index] = input.im[0] + values.im[i];
-            i += 1;
-        }
-        output
-    }
-
-    const PERMUTATION: [usize; N] = {
-        let mut permutation = [0; N];
-        if Self::ACTIVE {
-            let mut index = 0;
-            while index < Self::LEN {
-                let mut remaining = index;
-                let mut length = Self::LEN;
-                let mut stride = 1;
-                let mut input_index = 0;
-                while length > 1 {
-                    let radix = smallest_factor(length);
-                    length /= radix;
-                    let branch = remaining / length;
-                    remaining %= length;
-                    input_index += branch * stride;
-                    stride *= radix;
-                }
-                permutation[index] = input_index;
-                index += 1;
-            }
-        }
-        permutation
-    };
-
-    #[inline(never)]
-    fn inner_fft<T: FftScalar, const BACKWARD: bool>(
-        input: &Split<T, N>,
-        output: &mut Split<T, N>,
-    ) {
-        // The direction is part of the table.
-        let roots = &const { directed::<T, N, BACKWARD>(round_all::<T, N>(&Self::INNER_ROOTS)) };
-        let mut i = 0;
-        while i < Self::LEN {
-            let source = Self::PERMUTATION[i];
-            output.re[i] = input.re[source];
-            output.im[i] = input.im[source];
-            i += 1;
-        }
-        let plan = const { factorize(Self::LEN) };
-        let factors = plan.factors;
-        let mut count = plan.len;
-        let mut len = 1;
-        while count > 0 {
-            count -= 1;
-            let radix = factors[count];
-            len *= radix;
-            let sub = len / radix;
-            let root_scale = (N - 1) / len;
-            let mut base = 0;
-            while base < Self::LEN {
-                if radix > 3 {
-                    // A generic symmetric odd-radix butterfly reduces each
-                    // pair of output frequencies together.
-                    let half = radix / 2;
-                    let mut q = 0;
-                    while q < sub {
-                        let mut vr = [T::zero(); 11];
-                        let mut vi = [T::zero(); 11];
-                        let mut j = 0;
-                        while j < radix {
-                            let index = base + j * sub + q;
-                            let xr = output.re[index];
-                            let xi = output.im[index];
-                            if q == 0 || j == 0 {
-                                vr[j] = xr;
-                                vi[j] = xi;
-                            } else {
-                                let exponent = j * q * root_scale;
-                                let Complex { re: wr, im: wi } = roots[exponent];
-                                vr[j] = mul_add(xr, wr, -xi * wi);
-                                vi[j] = mul_add(xi, wr, xr * wi);
-                            }
-                            j += 1;
-                        }
-                        let mut sums_re = [T::zero(); 5];
-                        let mut sums_im = [T::zero(); 5];
-                        let mut diffs_re = [T::zero(); 5];
-                        let mut diffs_im = [T::zero(); 5];
-                        let mut dc_re = vr[0];
-                        let mut dc_im = vi[0];
-                        j = 0;
-                        while j < half {
-                            let low = j + 1;
-                            let high = radix - low;
-                            sums_re[j] = vr[low] + vr[high];
-                            sums_im[j] = vi[low] + vi[high];
-                            diffs_re[j] = vr[low] - vr[high];
-                            diffs_im[j] = vi[low] - vi[high];
-                            dc_re = dc_re + sums_re[j];
-                            dc_im = dc_im + sums_im[j];
-                            j += 1;
-                        }
-                        output.re[base + q] = dc_re;
-                        output.im[base + q] = dc_im;
-                        let mut k = 1;
-                        while k <= half {
-                            let mut even_re = vr[0];
-                            let mut even_im = vi[0];
-                            let mut odd_re = T::zero();
-                            let mut odd_im = T::zero();
-                            let mut exponent = 0;
-                            j = 0;
-                            while j < half {
-                                exponent += k * (Self::LEN / radix);
-                                if exponent >= Self::LEN {
-                                    exponent -= Self::LEN;
-                                }
-                                let Complex { re: wr, im: wi } = roots[exponent];
-                                even_re = mul_add(sums_re[j], wr, even_re);
-                                even_im = mul_add(sums_im[j], wr, even_im);
-                                odd_re = mul_add(diffs_re[j], wi, odd_re);
-                                odd_im = mul_add(diffs_im[j], wi, odd_im);
-                                j += 1;
-                            }
-                            let low = base + k * sub + q;
-                            let high = base + (radix - k) * sub + q;
-                            output.re[low] = even_re - odd_im;
-                            output.im[low] = even_im + odd_re;
-                            output.re[high] = even_re + odd_im;
-                            output.im[high] = even_im - odd_re;
-                            k += 1;
-                        }
-                        q += 1;
-                    }
-                    base += len;
-                    continue;
-                }
-                let mut q = 0;
-                while q < sub {
-                    let a = base + q;
-                    let b = a + sub;
-                    let Complex { re: wr, im: wi } = roots[q * root_scale];
-                    let br = output.re[b];
-                    let bi = output.im[b];
-                    let b_re = mul_add(br, wr, -bi * wi);
-                    let b_im = mul_add(bi, wr, br * wi);
-                    let a_re = output.re[a];
-                    let a_im = output.im[a];
-                    if radix == 2 {
-                        output.re[a] = a_re + b_re;
-                        output.im[a] = a_im + b_im;
-                        output.re[b] = a_re - b_re;
-                        output.im[b] = a_im - b_im;
-                    } else {
-                        let c = b + sub;
-                        let Complex { re: wr2, im: wi2 } = roots[2 * q * root_scale];
-                        let cr = output.re[c];
-                        let ci = output.im[c];
-                        let c_re = mul_add(cr, wr2, -ci * wi2);
-                        let c_im = mul_add(ci, wr2, cr * wi2);
-                        let sum_re = b_re + c_re;
-                        let sum_im = b_im + c_im;
-                        let base_re = a_re - T::HALF * sum_re;
-                        let base_im = a_im - T::HALF * sum_im;
-                        let diff_re = T::SQRT3_OVER_2 * (b_re - c_re);
-                        let diff_im = T::SQRT3_OVER_2 * (b_im - c_im);
-                        let (rot_re, rot_im) = if BACKWARD {
-                            (-diff_im, diff_re)
-                        } else {
-                            (diff_im, -diff_re)
-                        };
-                        output.re[a] = a_re + sum_re;
-                        output.im[a] = a_im + sum_im;
-                        output.re[b] = base_re + rot_re;
-                        output.im[b] = base_im + rot_im;
-                        output.re[c] = base_re - rot_re;
-                        output.im[c] = base_im - rot_im;
-                    }
-                    q += 1;
-                }
-                base += len;
-            }
-        }
-    }
 }
 
 /// Multiplies whole registers of samples from `at` on by the rows of `spread`,
@@ -402,8 +133,17 @@ fn multiply<T: FftScalar, V: SimdBackend<T>>(
     [re, im]: [&[Complex<T>]; 2],
     mut at: usize,
 ) -> usize {
+    if V::LANES == 1 {
+        for (x, (re, im)) in x[at..].iter_mut().zip(re.iter().zip(im)) {
+            *x = Complex::new(
+                mul_add(x.re, re.re, x.im * im.re),
+                mul_add(x.im, re.im, x.re * im.im),
+            );
+        }
+        return x.len();
+    }
     let samples = V::LANES / 2;
-    assert!(samples > 0 && re.len() == x.len() && im.len() == x.len());
+    assert!(re.len() == x.len() && im.len() == x.len());
     while at + samples <= x.len() {
         // SAFETY: Complex<T> is a repr(C) pair, and all slices hold the samples.
         unsafe {

@@ -243,6 +243,7 @@ pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
         match (keeps_interleaved(N, size_of::<Complex<T>>()), lanes::<T>(N)) {
             (true, 2) => engine::<T, Interleaved<T, true>, 2, N, INV>,
             (true, 4) => engine::<T, Interleaved<T, true>, 4, N, INV>,
+            (false, 1) => engine::<T, Pack<T, T::Simd>, 1, N, INV>,
             (false, 2) => engine::<T, Pack<T, T::Simd>, 2, N, INV>,
             (false, 4) => engine::<T, Pack<T, T::Simd>, 4, N, INV>,
             _ => panic!("unexpected vector width"),
@@ -254,7 +255,7 @@ pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FftRoots;
+    use crate::{FftRoots, ScalarBackend};
 
     // Small enough for Miri. 98 and 343 pad with eight lanes, 135 overlaps
     // its last columns and 64 divides into full vectors throughout. 74 runs
@@ -270,13 +271,18 @@ mod tests {
             let mut y32 = [Complex::new(f32::NAN, f32::NAN); N];
             transform::<f64, N, INV>(&x, &mut y);
             transform::<f32, N, INV>(&single, &mut y32);
+            // Targets without vectors use one lane.
+            let mut one_lane = y;
+            engine::<f64, Pack<f64, ScalarBackend<f64>>, 1, N, INV>(&x, &mut one_lane);
             for k in 0..N {
                 let mut sum = Complex::new(0.0, 0.0);
                 for (i, &z) in x.iter().enumerate() {
                     let w = <f64 as FftRoots<N>>::VALUES[i * k % N];
                     sum += z * if INV { w } else { w.conj() };
                 }
-                assert!((sum - y[k]).norm() < 1e-10 * N as f64, "{N} bin {k}");
+                for y in [y[k], one_lane[k]] {
+                    assert!((sum - y).norm() < 1e-10 * N as f64, "{N} bin {k}");
+                }
                 let y32 = Complex::new(y32[k].re as f64, y32[k].im as f64);
                 assert!((sum - y32).norm() < 1e-4 * N as f64, "{N} f32 bin {k}");
             }

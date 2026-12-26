@@ -17,12 +17,12 @@ use core::mem::MaybeUninit;
 pub struct CyclicRoots<T>([[T; MAX_LEN + MAX_SIMD_LANES]; 2]);
 
 pub(crate) const fn roots<T: FftScalar, const N: usize>() -> CyclicRoots<T> {
-    let mut table = [[<T as FftRoots<N>>::ROOT_RE[0]; MAX_LEN + MAX_SIMD_LANES]; 2];
+    let mut table = [[<T as FftRoots<N>>::VALUES[0].re; MAX_LEN + MAX_SIMD_LANES]; 2];
     let mut i = 0;
     while i < N - 1 + MAX_SIMD_LANES {
         let k = Rader::<N, false>::POWERS[i % (N - 1)].get();
-        table[0][i] = <T as FftRoots<N>>::ROOT_RE[k];
-        table[1][i] = <T as FftRoots<N>>::ROOT_IM[k];
+        let root = <T as FftRoots<N>>::VALUES[k];
+        [table[0][i], table[1][i]] = [root.re, root.im];
         i += 1;
     }
     CyclicRoots(table)

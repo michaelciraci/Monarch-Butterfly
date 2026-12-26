@@ -1,12 +1,11 @@
 //! Pack three or four independent large prime transforms into SIMD rows.
 use super::Row;
 use crate::butterflies::{butterfly, odd_pair};
+use crate::planner::Kernel;
 use crate::roots::{directed, spread};
 use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar};
 use core::array::from_fn;
-
-type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
 const fn supports_four(n: usize) -> bool {
     n.is_multiple_of(4) && n / 4 > 31 && crate::factors::is_prime(n / 4)
@@ -22,7 +21,6 @@ const fn height(n: usize) -> Option<usize> {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(crate) const fn supports(n: usize) -> bool {
     height(n).is_some()
 }
