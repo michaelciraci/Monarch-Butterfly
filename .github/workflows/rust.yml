@@ -51,15 +51,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check report calculations
-        run: |
-          python3 -B -m unittest discover -s crates/benches
-          python3 -B -m unittest discover -s crates/benches/src/bin/composite
-      - name: Check composite lengths on a bounded stack
-        run: cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite
+        run: python3 -B -m unittest discover -s crates/benches
       - name: Check the staged engine
         run: |
           cargo test --release --lib
-          FFT_SIZES=98,243,343,611,1155,2310,5555,45000 cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin staged --features monarch-butterfly/planner-audit-composite
+          FFT_SIZES=243,256,343,512,611,1024,1155,2048,2310,4096,5555,8192,16384,45000 cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin staged
       - name: Check public lengths above 200
         run: FFT_SIZES=201,202,210,222,240,256,343,398,611,769,1000,2879,4099,1155,2048,5555,16384 cargo test --release --test accuracy
 

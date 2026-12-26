@@ -4,7 +4,7 @@
 //! registers. Primes beyond the butterfly catalogue use Rader's algorithm.
 use super::lanes::Lanes;
 use crate::butterflies::{has_butterfly, inlined_butterfly as butterfly};
-use crate::factors::{is_prime, Below};
+use crate::factors::{Below, is_prime};
 use crate::primes::Rader;
 use crate::simd::ComplexVector;
 use crate::statics::Statics;
@@ -113,11 +113,7 @@ fn join<V: ComplexVector, const D: usize, const INV: bool, const S: usize, const
         #[inline(always)]
         |j| {
             let x = read(j);
-            if j == 0 {
-                x
-            } else {
-                x.mul_root(roots[j])
-            }
+            if j == 0 { x } else { x.mul_root(roots[j]) }
         },
     )
 }

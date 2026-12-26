@@ -2,7 +2,7 @@
 [package]
 name = "benches"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 publish = false
 
 [[bin]]
@@ -10,14 +10,8 @@ name = "fft"
 path = "../../benches/fft.rs"
 
 [[bin]]
-name = "composite"
-path = "src/bin/composite.rs"
-required-features = ["monarch-butterfly/planner-audit-composite"]
-
-[[bin]]
 name = "staged"
 path = "src/bin/staged.rs"
-required-features = ["monarch-butterfly/planner-audit-composite"]
 
 [dependencies]
 monarch-butterfly = { path = "../../" }

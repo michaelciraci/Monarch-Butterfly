@@ -1,8 +1,8 @@
-//! The staged engine at any length. See crates/benches/README.md.
+//! Lengths above 200, which the staged engine runs. See crates/benches/README.md.
 //!
 //! FFT_SIZES picks up to 20 lengths when compiling, and FFT_TRIALS the
 //! number of paired trials against RustFFT when running.
-use monarch_butterfly::{plan, staged_lanes, staged_transform, FftScalar};
+use monarch_butterfly::{FftScalar, fft, ifft};
 use num_complex::Complex;
 use rustfft::{FftDirection, FftNum, FftPlanner};
 use std::{
@@ -34,10 +34,7 @@ fn study<T: FftNum + FftScalar>(n: usize, direction: FftDirection, run: Kernel<T
     let precision = std::any::type_name::<T>();
     let zero = Complex::new(T::zero(), T::zero());
     let nan = Complex::new(T::nan(), T::nan());
-    let first = plan(n, staged_lanes::<T>(n), size_of::<Complex<T>>())
-        .unwrap()
-        .radices[0];
-    let rest = n / first;
+    assert!(n > 200, "the planner may use another engine at {n}");
     let reference = FftPlanner::<T>::new().plan_fft(n, direction);
     let mut scratch = vec![zero; reference.get_immutable_scratch_len()];
     let mut seed = 123u32;
@@ -56,7 +53,7 @@ fn study<T: FftNum + FftScalar>(n: usize, direction: FftDirection, run: Kernel<T
     let bound = if size_of::<T>() == 4 { 1e-6 } else { 1e-14 };
     assert!(
         error < bound,
-        "{n} {precision} {direction:?} {first}x{rest}: relative L2 error {error}"
+        "{n} {precision} {direction:?}: relative L2 error {error}"
     );
     for trial in 0..trials {
         let mut times = [0.0; 2];
@@ -72,7 +69,7 @@ fn study<T: FftNum + FftScalar>(n: usize, direction: FftDirection, run: Kernel<T
             });
         }
         println!(
-            "{n},{precision},{direction:?},staged,{first},{rest},{},{:.3},{:.3}",
+            "{n},{precision},{direction:?},{},{:.3},{:.3}",
             trial + 1,
             times[0],
             times[1]
@@ -82,26 +79,10 @@ fn study<T: FftNum + FftScalar>(n: usize, direction: FftDirection, run: Kernel<T
 
 fn length<const N: usize>(trials: usize) {
     use FftDirection::{Forward, Inverse};
-    macro_rules! run {
-        ($t:ty, $direction:ident, $inv:literal) => {
-            // Unused FFT_SIZES slots hold length 1, and some lengths have no
-            // plan. Skip both, so that a build can cover a whole range.
-            let kernel = const {
-                if plan(N, staged_lanes::<$t>(N), size_of::<Complex<$t>>()).is_some() {
-                    Some(staged_transform::<$t, N, $inv> as Kernel<$t>)
-                } else {
-                    None
-                }
-            };
-            if let Some(kernel) = kernel {
-                study::<$t>(N, $direction, kernel, trials);
-            }
-        };
-    }
-    run!(f32, Forward, false);
-    run!(f32, Inverse, true);
-    run!(f64, Forward, false);
-    run!(f64, Inverse, true);
+    study::<f32>(N, Forward, fft::<N, f32>, trials);
+    study::<f32>(N, Inverse, ifft::<N, f32>, trials);
+    study::<f64>(N, Forward, fft::<N, f64>, trials);
+    study::<f64>(N, Inverse, ifft::<N, f64>, trials);
 }
 
 fn suite(trials: usize) {
@@ -118,7 +99,7 @@ fn main() {
         Err(_) => 12,
     };
     assert!(trials.is_multiple_of(2), "use an even number of trials");
-    println!("size,precision,direction,algorithm,first,second,trial,monarch_ns,rustfft_ns");
+    println!("size,precision,direction,trial,monarch_ns,rustfft_ns");
     suite(trials);
 }
 

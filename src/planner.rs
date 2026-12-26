@@ -17,8 +17,8 @@
 //! particular CPUs are in [`measured`].
 use crate::butterflies::{self, has_butterfly};
 use crate::factors::{factorize, is_prime};
-use crate::primes::{broadcast, cyclic, Rader};
-use crate::{staged, two_pass, Complex, FftScalar, SimdBackend, MAX_LEN};
+use crate::primes::{Rader, broadcast, cyclic};
+use crate::{Complex, FftScalar, MAX_LEN, SimdBackend, staged, two_pass};
 
 mod measured;
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! Vector types for the compilation target. Wide vectors need AVX at compile
 //! time. AVX targets also use the 128-bit types for narrow tails.
-use crate::factors::Below;
 use crate::FftScalar;
+use crate::factors::Below;
 use core::mem::MaybeUninit;
 use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
@@ -301,19 +301,11 @@ impl<T: FftScalar> SimdBackend<T> for ScalarBackend<T> {
     }
     #[inline(always)]
     fn negate_alternate<const EVEN: bool>(self) -> Self {
-        if EVEN {
-            Self(-self.0)
-        } else {
-            self
-        }
+        if EVEN { Self(-self.0) } else { self }
     }
     #[inline(always)]
     fn pick(self, other: Self, from: impl Fn(usize) -> usize) -> Self {
-        if from(0) == 0 {
-            self
-        } else {
-            other
-        }
+        if from(0) == 0 { self } else { other }
     }
     #[inline(always)]
     fn interleave(self, other: Self) -> (Self, Self) {

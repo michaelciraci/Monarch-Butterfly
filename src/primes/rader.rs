@@ -1,5 +1,5 @@
 //! Prime transforms via cyclic convolution.
-use crate::factors::{generator, is_prime, Below};
+use crate::factors::{Below, generator, is_prime};
 use crate::planner::{Kernel, PADDED_RADER};
 use crate::roots::Roots;
 use crate::simd::{gather, mul_add};

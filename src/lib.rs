@@ -10,10 +10,6 @@
 //! transforms in `butterflies`. Targets without vectors use `staged` instead of
 //! `two_pass`.
 
-#[cfg(feature = "planner-audit-composite")]
-#[doc(hidden)]
-pub use staged::{lanes as staged_lanes, plan, transform as staged_transform};
-
 mod butterflies;
 mod factors;
 mod planner;

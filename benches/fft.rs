@@ -1,5 +1,5 @@
 //! Run with cargo bench, or FFT_SIZES=21,33 cargo bench.
-use monarch_butterfly::{fft, ifft, FftRoots, FftScalar};
+use monarch_butterfly::{FftRoots, FftScalar, fft, ifft};
 use num_complex::Complex;
 use rustfft::{FftDirection, FftNum, FftPlanner};
 use std::hint::black_box;

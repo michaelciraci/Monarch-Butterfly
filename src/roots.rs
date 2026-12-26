@@ -127,11 +127,7 @@ pub(crate) fn scalar_twiddle<const N: usize, const INVERSE: bool, T: FftRoots<N>
     power: usize,
 ) -> Complex<T> {
     let root = <T as FftRoots<N>>::VALUES[power % N];
-    if INVERSE {
-        root
-    } else {
-        root.conj()
-    }
+    if INVERSE { root } else { root.conj() }
 }
 
 // Roots are computed at compile time. The direction only changes their sign.

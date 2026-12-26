@@ -3,7 +3,7 @@
 //! Loads and stores always move full registers. That allows any number of rows
 //! and columns from two up, and keeps few values live at once.
 use super::schedule::{allow_pair, radix};
-use crate::butterflies::{has_butterfly, inlined_butterfly, unrolled, RADICES};
+use crate::butterflies::{RADICES, has_butterfly, inlined_butterfly, unrolled};
 use crate::planner::Kernel;
 use crate::roots::scalar_twiddle;
 use crate::simd::Interleaved;

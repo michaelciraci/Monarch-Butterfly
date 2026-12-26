@@ -49,8 +49,8 @@ pub(crate) fn run<T: FftScalar, const N: usize, const INVERSE: bool>(
     run(input, output)
 }
 
-const fn kernel<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: bool>(
-) -> Kernel<T, N> {
+const fn kernel<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: bool>()
+-> Kernel<T, N> {
     match registers(N, V::LANES) {
         1 => transform::<T, V, N, INVERSE, 1>,
         2 => transform::<T, V, N, INVERSE, 2>,

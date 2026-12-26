@@ -1,6 +1,6 @@
 //! Twiddles and the input order, computed at compile time.
-use super::lanes::{arrange, Lanes};
-use super::plan::{chosen, FirstPass};
+use super::lanes::{Lanes, arrange};
+use super::plan::{FirstPass, chosen};
 use crate::{Complex, FftScalar};
 
 /// Room for 2N roots.

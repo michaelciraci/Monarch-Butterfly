@@ -11,64 +11,25 @@ RustFFT uses automatic planning and `process_immutable_with_scratch`.
 Planning, allocation and output checks are outside the timer. A ratio of
 0.80 means Monarch took 20% less time. Local timings are a quick check.
 
-## Composite FFT experiments through 16,384
+## Lengths above 200
 
-Run the separate [composite benchmark](src/bin/composite.rs) from the repository root.
+The [staged benchmark](src/bin/staged.rs) times the public transforms at
+lengths above 200, which the [staged engine](../../src/staged.rs) runs.
+`FFT_SIZES` selects up to 20 lengths when compiling. The test checks them
+against RustFFT on a 256 KiB stack.
 
 ```sh
-cargo test --locked --release --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite
-cargo run --locked --release --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite > crates/benches/target/composite.csv
-python3 -B -m unittest discover -s crates/benches/src/bin/composite
-python3 crates/benches/src/bin/composite/report.py crates/benches/target/composite.csv
+FFT_SIZES=300,611,720 cargo test --locked --release --manifest-path crates/benches/Cargo.toml --bin staged
+FFT_SIZES=300,611,720 cargo run --locked --release --manifest-path crates/benches/Cargo.toml --bin staged > crates/benches/target/staged.csv
 ```
-
-The [two-pass kernels](src/bin/composite/kernel.rs) use explicit factors A
-and B from the catalogue with 201 ≤ A × B ≤ 16,384. The first pass writes B
-transforms of length A into the output. The second pass reads complete
-columns before overwriting them in natural bin order. Cooley–Tukey uses a
-static root table. Good–Thomas permutes indices for coprime dimensions.
-Public dispatch uses the staged engine at these lengths.
-
-| CSV method | Execution |
-|---|---|
-| cooley-tukey, good-thomas | Original single-column loop using the public butterflies |
-| blocked-… | Same first pass and butterflies, gathering and writing four neighboring columns per block |
-| staged | [One pass per radix](../../src/staged.rs) with factors computed from the length, reusing the output |
-
-The experiment targets x86-64 and AArch64.
-
-The catalogue samples 24 lengths including every power of two from 256
-through 16,384. Each precision and direction tests 75 original shapes,
-75 blocked shapes and 24 staged lengths. The release test requests a
-256 KiB thread stack.
-Each candidate checks a last-index impulse and seeded complex data against
-RustFFT, with NaN-filled destinations and an immutable input check. These
-tests do not measure peak stack use.
 
 Set `FFT_TRIALS` to an even count (default 12, zero for validation only).
-Each trial rotates the candidates and alternates which library runs first
-in each pair. Setup is outside the timer. Each measurement doubles the
-iteration count until a batch takes at least 3 ms. The report selects
-the lowest median Monarch time per length, precision and direction and
-reports the median paired time ratio against RustFFT. The second table
-compares each blocked method against the original algorithm with the same
-factor order. Staged uses the fastest original shape.
-Ratios use matching trial numbers and then geometric means across cases.
-These results estimate the best observed choices without training a planner.
+Trials alternate which library runs first. Setup is outside the timer. Each
+measurement doubles the iteration count until a batch takes at least 3 ms.
 
-The [staged benchmark](src/bin/staged.rs) times the generic engine alone.
-It takes any product of the [radix kernels](../../src/staged/radix.rs),
-which cover butterflies through 31 and most primes through 199. `FFT_SIZES`
-selects up to 20 lengths when compiling, and lengths without a plan are
-skipped. The test checks them against RustFFT on a 256 KiB stack.
-
-```sh
-FFT_SIZES=300,611,720 cargo test --release --manifest-path crates/benches/Cargo.toml --bin staged --features monarch-butterfly/planner-audit-composite
-FFT_SIZES=300,611,720 cargo run --release --manifest-path crates/benches/Cargo.toml --bin staged --features monarch-butterfly/planner-audit-composite > crates/benches/target/staged.csv
-```
-
-[AVX-512 benchmarks](../../.github/workflows/avx512.yml) runs the composite
-benchmark on hosted CPUs. Run it on other machines directly.
+[AVX-512 benchmarks](../../.github/workflows/avx512.yml) runs this benchmark
+on hosted CPUs. The earlier comparison with two-pass kernels at these lengths
+is in the `composite` benchmark at commit `977dfaa`.
 
 ## Measuring whole plans
 
@@ -179,7 +140,7 @@ python3 -B sweep.py --run built --output .
 
 [AVX-512 benchmarks](../../.github/workflows/avx512.yml) runs on pushes to
 `convert-proc-macro-to-const-generics` that change the library or benchmarks.
-Each of three hosted x86 runners measures the composite lengths, then sweeps
+Each of three hosted x86 runners measures lengths above 200, then sweeps
 AVX+FMA against the previous push if the library changed. Native compiler
 flags let LLVM use AVX-512 in that backend. Runners without AVX-512 stop with
 a warning and measure nothing. Each runner reports on its own. Check

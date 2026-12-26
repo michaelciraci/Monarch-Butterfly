@@ -50,16 +50,13 @@ jobs:
             echo "::warning::$model has no AVX-512. Nothing was measured."
             echo 'No AVX-512. Nothing was measured.' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Measure composite lengths
+      - name: Measure lengths above 200
         if: steps.cpu.outputs.avx512
         env:
+          FFT_SIZES: 256,512,1000,1024,1536,2048,2310,4096,5555,8192,16384
           FFT_TRIALS: '12'
         run: |
-          cargo build --release --locked --manifest-path crates/benches/Cargo.toml --bin composite --features monarch-butterfly/planner-audit-composite
-          crates/benches/target/release/composite > "$RUNNER_TEMP/results/composite.csv"
-          python3 -B crates/benches/src/bin/composite/report.py "$RUNNER_TEMP/results/composite.csv" \
-            > "$RUNNER_TEMP/results/composite.md"
-          cat "$RUNNER_TEMP/results/composite.md" >> "$GITHUB_STEP_SUMMARY"
+          cargo run --release --locked --manifest-path crates/benches/Cargo.toml --bin staged > "$RUNNER_TEMP/results/staged.csv"
       - name: Sweep lengths 1-200 against the previous push
         if: steps.cpu.outputs.avx512
         env:

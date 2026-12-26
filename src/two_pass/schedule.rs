@@ -1,5 +1,5 @@
 //! Chooses the height of the matrix, which is the radix of the first pass.
-use crate::butterflies::{has_butterfly, RADICES};
+use crate::butterflies::{RADICES, has_butterfly};
 use crate::factors::factorize;
 
 // Use this radix only to fill gaps.

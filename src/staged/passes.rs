@@ -1,7 +1,7 @@
 //! The first pass, which transposes, and the later ones, which run in place.
-use super::lanes::{arrange, Lanes};
-use super::plan::{chosen, length_before, FirstPass, MAX_PASSES};
-use super::radix::{run, written, Port, Work};
+use super::lanes::{Lanes, arrange};
+use super::plan::{FirstPass, MAX_PASSES, chosen, length_before};
+use super::radix::{Port, Work, run, written};
 use super::tables::Tables;
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
@@ -195,15 +195,15 @@ struct Group<
     bins: &'a mut Work<V, R>,
 }
 impl<
-        T: FftScalar,
-        V: Lanes<T, W>,
-        const W: usize,
-        const R: usize,
-        const INV: bool,
-        const IN: bool,
-        const OUT: bool,
-        const HOLD: bool,
-    > Port<V> for Group<'_, T, V, W, R, INV, IN, OUT, HOLD>
+    T: FftScalar,
+    V: Lanes<T, W>,
+    const W: usize,
+    const R: usize,
+    const INV: bool,
+    const IN: bool,
+    const OUT: bool,
+    const HOLD: bool,
+> Port<V> for Group<'_, T, V, W, R, INV, IN, OUT, HOLD>
 {
     #[inline(always)]
     fn read(&self, r: usize) -> V {

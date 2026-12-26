@@ -7,7 +7,7 @@
 //! outgrow the L1 cache.
 use super::Rader;
 use crate::simd::{gather, scatter};
-use crate::{Complex, FftRoots, FftScalar, SimdBackend, MAX_LEN, MAX_SIMD_LANES};
+use crate::{Complex, FftRoots, FftScalar, MAX_LEN, MAX_SIMD_LANES, SimdBackend};
 use core::mem::MaybeUninit;
 
 /// Cosines and sines at g^i, repeated far enough to fill the last vector.

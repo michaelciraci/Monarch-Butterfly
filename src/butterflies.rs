@@ -407,11 +407,7 @@ fn resize<V: Copy, const FROM: usize, const TO: usize>(bins: [V; FROM]) -> [V; T
 
 #[inline(always)]
 fn collect<V: Copy, const K: usize, const UNROLL: bool>(at: impl Fn(usize) -> V) -> [V; K] {
-    if UNROLL {
-        unrolled(at)
-    } else {
-        from_fn(at)
-    }
+    if UNROLL { unrolled(at) } else { from_fn(at) }
 }
 
 /// The butterfly of length LEN. LLVM decides whether to inline it.
@@ -557,7 +553,9 @@ pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -
     macro_rules! fill {
         ($($i:literal),*) => { $(if K > $i { out[$i] = f($i); })* };
     }
-    fill!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
+    fill!(
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
+    );
     fill!(20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30);
     out
 }

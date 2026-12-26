@@ -1,6 +1,6 @@
 //! How the staged engine holds W samples in registers and in memory.
 use crate::roots::negated;
-use crate::simd::{lane_order, load_samples, store_samples, ComplexVector, Pack};
+use crate::simd::{ComplexVector, Pack, lane_order, load_samples, store_samples};
 use crate::{Complex, FftScalar, SimdBackend};
 
 /// Whether the staged engine keeps both parts of a sample in one register for

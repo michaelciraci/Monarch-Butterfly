@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 from statistics import median
 import subprocess
@@ -33,11 +34,15 @@ def prepare(source, directory):
     harness.mkdir(parents=True)
     for name in ('Cargo.toml', 'Cargo.lock'):
         shutil.copyfile(HARNESS / name, harness / name)
+    # The lockfile names this checkout's library version. The other may differ.
+    lock = harness / 'Cargo.lock'
+    version = re.search(r'^version = ".*"$', (source / 'Cargo.toml').read_text(), re.M)[0]
+    lock.write_text(re.sub(r'(name = "monarch-butterfly"\n)version = ".*"', lambda m: m[1] + version, lock.read_text()))
     return harness
 
 
 def build(harness, target, output, sizes, flags, triple=None):
-    args = ['cargo', 'build', '--release', '--locked', '--target-dir', str(target)]
+    args = ['cargo', 'build', '--release', '--locked', '--bin', 'fft', '--target-dir', str(target)]
     if triple:
         args += ['--target', triple]
         target = target / triple

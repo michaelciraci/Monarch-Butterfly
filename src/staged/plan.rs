@@ -1,7 +1,7 @@
 //! Chooses the radix of every pass from the length alone.
 use super::radix::{has_rader, has_radix};
-use crate::factors::{factorize, is_prime};
 use crate::Complex;
+use crate::factors::{factorize, is_prime};
 
 pub(super) const MAX_PASSES: usize = 16;
 
@@ -86,11 +86,7 @@ const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
 // Radix 16 has its transposes on top of its reloads.
 const fn first_cost(r: usize, lanes: usize, bytes: usize) -> usize {
     if interleaved(lanes, bytes) {
-        if r == 16 {
-            10
-        } else {
-            0
-        }
+        if r == 16 { 10 } else { 0 }
     } else if lanes * bytes == 32 && (r == 4 || has_solo(r)) {
         5
     } else {
@@ -170,13 +166,15 @@ const fn nested_plan(n: usize, lanes: usize, bytes: usize, levels: usize) -> Opt
                 radices[count] = len;
                 firsts[count] = FirstPass::Solo;
             }
-            if len > crate::MAX_LEN && levels > 0 && is_prime(len) {
-                if let Some(inner) = nested_plan(len - 1, lanes, bytes, levels - 1) {
-                    // Two inner transforms, a product and three permutations.
-                    costs[count] = 2 * inner.cost + 700;
-                    radices[count] = len;
-                    firsts[count] = FirstPass::Large;
-                }
+            if len > crate::MAX_LEN
+                && levels > 0
+                && is_prime(len)
+                && let Some(inner) = nested_plan(len - 1, lanes, bytes, levels - 1)
+            {
+                // Two inner transforms, a product and three permutations.
+                costs[count] = 2 * inner.cost + 700;
+                radices[count] = len;
+                firsts[count] = FirstPass::Large;
             }
             let mut i = 0;
             while i < count {

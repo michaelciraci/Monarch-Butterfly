@@ -14,10 +14,10 @@ use crate::simd::{Interleaved, Pack};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, SimdBackend};
 use core::marker::PhantomData;
-use lanes::{keeps_interleaved, Lanes};
-use large::{schedule, Schedule};
-use passes::{fixed_first, join, later, solo, solo_in_place, start, First, Start};
-use plan::{chosen, LEVELS};
+use lanes::{Lanes, keeps_interleaved};
+use large::{Schedule, schedule};
+use passes::{First, Start, fixed_first, join, later, solo, solo_in_place, start};
+use plan::{LEVELS, chosen};
 
 mod interleaved;
 mod lanes;
@@ -28,8 +28,8 @@ mod radix;
 mod tables;
 
 pub use large::Convolution;
-pub use plan::{plan, FirstPass};
-pub(crate) use radix::{stage_roots, Powers};
+pub use plan::{FirstPass, plan};
+pub(crate) use radix::{Powers, stage_roots};
 pub use tables::Tables;
 
 /// The large prime at a level of nesting for length n, or 0.
@@ -89,13 +89,13 @@ type Outer<T, V, const W: usize, const N: usize, const INV: bool> =
     Large<T, V, Second<T, V, W, N>, W, N, INV>;
 
 impl<
-        T: FftScalar,
-        V: Lanes<T, W>,
-        Next: Columns<T, N>,
-        const W: usize,
-        const N: usize,
-        const INV: bool,
-    > Large<T, V, Next, W, N, INV>
+    T: FftScalar,
+    V: Lanes<T, W>,
+    Next: Columns<T, N>,
+    const W: usize,
+    const N: usize,
+    const INV: bool,
+> Large<T, V, Next, W, N, INV>
 {
     const P: usize = large_prime(N, LEVELS - Next::DEPTH);
     const M: usize = Self::P.saturating_sub(1);
@@ -131,13 +131,13 @@ impl<
 }
 
 impl<
-        T: FftScalar,
-        V: Lanes<T, W>,
-        Next: Columns<T, N>,
-        const W: usize,
-        const N: usize,
-        const INV: bool,
-    > StagedTables<T, N> for Large<T, V, Next, W, N, INV>
+    T: FftScalar,
+    V: Lanes<T, W>,
+    Next: Columns<T, N>,
+    const W: usize,
+    const N: usize,
+    const INV: bool,
+> StagedTables<T, N> for Large<T, V, Next, W, N, INV>
 {
     const TABLES: Tables<T, N> = Tables::new::<V, W>(Self::M, &roots(Self::M));
     const CONVOLUTION: Convolution<T, N> = {
@@ -149,13 +149,13 @@ impl<
 }
 
 impl<
-        T: FftScalar,
-        V: Lanes<T, W>,
-        Next: Columns<T, N>,
-        const W: usize,
-        const N: usize,
-        const INV: bool,
-    > Columns<T, N> for Large<T, V, Next, W, N, INV>
+    T: FftScalar,
+    V: Lanes<T, W>,
+    Next: Columns<T, N>,
+    const W: usize,
+    const N: usize,
+    const INV: bool,
+> Columns<T, N> for Large<T, V, Next, W, N, INV>
 {
     const DEPTH: usize = Next::DEPTH + 1;
     const LOAD: [u32; N] = Self::SCHEDULE.load;
