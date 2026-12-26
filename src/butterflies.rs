@@ -7,7 +7,7 @@
 use crate::planner::FUSED_RADIX3;
 use crate::roots::scalar_twiddle;
 use crate::simd::ComplexVector;
-use crate::{Complex, FftRoots, FftScalar};
+use crate::{Complex, FftScalar};
 use core::array::from_fn;
 use num_traits::FloatConst;
 
@@ -62,11 +62,7 @@ pub(crate) fn eight<V: ComplexVector, const INVERSE: bool>(
 // A 16-point column transform by decimation in frequency. The sums
 // produce even bins and the rotated differences produce odd bins.
 #[inline(always)]
-pub(crate) fn sixteen<
-    V: ComplexVector<Scalar: FftRoots<N>>,
-    const N: usize,
-    const INVERSE: bool,
->(
+pub(crate) fn sixteen<V: ComplexVector, const N: usize, const INVERSE: bool>(
     [a, b, c, d]: [[V; 4]; 4],
 ) -> [[V; 8]; 2] {
     let first = |i: usize| if i < 4 { a[i] } else { b[i - 4] };
@@ -135,7 +131,7 @@ pub(crate) fn six<V: ComplexVector, const INVERSE: bool>([a, b, c, d, e, f]: [V;
 // Three radix-3 transforms down the columns of a 3×3 matrix, followed by
 // three across the rows. Each lane holds an independent 9-point transform.
 #[inline(always)]
-pub(crate) fn nine<V: ComplexVector<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+pub(crate) fn nine<V: ComplexVector, const N: usize, const INVERSE: bool>(
     [a, b, c, d, e, f, g, h, i]: [V; 9],
 ) -> [V; 9] {
     let u = three::<_, INVERSE>(a, d, g);
@@ -163,7 +159,7 @@ pub(crate) fn twelve<V: ComplexVector, const INVERSE: bool>(at: impl Fn(usize) -
 }
 
 #[inline(always)]
-pub(crate) fn five<V: ComplexVector<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+pub(crate) fn five<V: ComplexVector, const N: usize, const INVERSE: bool>(
     [a, b, c, d, e]: [V; 5],
 ) -> [V; 5] {
     let w1 = scalar_twiddle::<N, true, V::Scalar>(N / 5);
@@ -187,11 +183,7 @@ pub(crate) fn five<V: ComplexVector<Scalar: FftRoots<N>>, const N: usize, const 
 // Two shared radix-5 passes. The first frequency is the low base-5
 // digit of the final bin. Only the inner 4 by 4 block needs twiddles.
 #[inline(always)]
-pub(crate) fn twenty_five<
-    V: ComplexVector<Scalar: FftRoots<N>>,
-    const N: usize,
-    const INVERSE: bool,
->(
+pub(crate) fn twenty_five<V: ComplexVector, const N: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
 ) -> [V; 25] {
     let columns: [_; 5] = unrolled(|j| five::<_, N, INVERSE>(unrolled(|i| at(5 * i + j))));
@@ -210,7 +202,7 @@ pub(crate) fn twenty_five<
 
 // Good-Thomas with n = 5a + 2b (mod 10). Bin k uses (k mod 2, k mod 5).
 #[inline(always)]
-pub(crate) fn ten<V: ComplexVector<Scalar: FftRoots<N>>, const N: usize, const INVERSE: bool>(
+pub(crate) fn ten<V: ComplexVector, const N: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
 ) -> [V; 10] {
     let [a, b, c, d, e] = [at(0), at(2), at(4), at(6), at(8)];
@@ -226,7 +218,7 @@ pub(crate) fn ten<V: ComplexVector<Scalar: FftRoots<N>>, const N: usize, const I
 // outputs of each pair differ only by the sign of the rotated sine sum.
 #[inline(always)]
 pub(crate) fn odd<
-    V: ComplexVector<Scalar: FftRoots<N>>,
+    V: ComplexVector,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
@@ -281,7 +273,7 @@ pub(crate) fn odd_pair<V: ComplexVector, const INVERSE: bool, const PAIRS: usize
 /// LLVM sees a direct call. The arms are named functions, because LLVM does not
 /// always inline closures here.
 const fn catalogue<
-    V: ComplexVector<Scalar: FftRoots<N>>,
+    V: ComplexVector,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
@@ -307,7 +299,7 @@ const fn catalogue<
 /// `unrolled`, because LLVM can outline the library's `from_fn`.
 #[inline(always)]
 fn short<
-    V: ComplexVector<Scalar: FftRoots<N>>,
+    V: ComplexVector,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
@@ -358,7 +350,7 @@ fn collect<V: Copy, const K: usize, const UNROLL: bool>(at: impl Fn(usize) -> V)
 /// The butterfly of length LEN. LLVM decides whether to inline it.
 #[inline(always)]
 pub(crate) fn butterfly<
-    V: ComplexVector<Scalar: FftRoots<N>>,
+    V: ComplexVector,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
@@ -381,7 +373,7 @@ pub(crate) fn butterfly<
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[inline(always)]
 pub(crate) fn inlined_butterfly<
-    V: ComplexVector<Scalar: FftRoots<N>>,
+    V: ComplexVector,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
@@ -397,7 +389,7 @@ pub(crate) fn inlined_butterfly<
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 pub(crate) fn array_butterfly<
-    V: ComplexVector<Scalar: FftRoots<N>>,
+    V: ComplexVector,
     const N: usize,
     const INVERSE: bool,
     const LEN: usize,
@@ -406,7 +398,7 @@ pub(crate) fn array_butterfly<
 ) -> [V; LEN] {
     #[inline(always)]
     fn run<
-        V: ComplexVector<Scalar: FftRoots<N>>,
+        V: ComplexVector,
         const N: usize,
         const INVERSE: bool,
         const LEN: usize,
@@ -425,7 +417,7 @@ pub(crate) fn array_butterfly<
 // tiles or from the caller's output buffer.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn coprime<
-    V: ComplexVector<Scalar: FftRoots<N>>,
+    V: ComplexVector,
     const N: usize,
     const INVERSE: bool,
     const WIDTH: usize,

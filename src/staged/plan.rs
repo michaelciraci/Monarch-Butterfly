@@ -8,7 +8,7 @@ pub(super) const MAX_PASSES: usize = 16;
 
 // Large primes P can lead to other large primes through P - 1. Three levels
 // cover every length up to 1000 and nearly all up to 20000.
-const LEVELS: usize = 3;
+pub(super) const LEVELS: usize = 3;
 
 /// Radices of each pass, in the order they run.
 #[derive(Copy, Clone)]

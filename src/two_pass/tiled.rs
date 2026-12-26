@@ -5,49 +5,29 @@
 use crate::butterflies::{butterfly, unrolled};
 use crate::factors::{factorize, is_prime};
 use crate::simd::{load_samples, store_samples, Pack};
-use crate::{Complex, FftRoots, SimdBackend};
+use crate::{Complex, FftRoots, FftScalar, SimdBackend};
 use core::array::from_fn;
 use core::mem::MaybeUninit;
 
-/// Twiddles between two passes, borrowed from static memory. In code generic
-/// over the scalar, `&const { TABLE }` is a temporary, and LLVM may copy the
-/// whole table to the stack on every call. Implement this per scalar instead.
-pub(crate) trait CrossRoots<const N: usize>: FftRoots<N> + 'static {
-    /// Real and imaginary parts of w^(r * c).
-    fn split_roots<const H: usize, const C: usize>() -> &'static SplitRoots<Self, H, C>;
-}
+/// Twiddles between two passes: real and imaginary parts of w^(r * c).
+pub type SplitRoots<T, const H: usize, const C: usize> = ([[T; C]; H], [[T; C]; H]);
 
-type SplitRoots<T, const H: usize, const C: usize> = ([[T; C]; H], [[T; C]; H]);
-
-const fn split_roots<T: FftRoots<N>, const N: usize, const H: usize, const C: usize>(
+pub(crate) const fn split_roots<T: FftScalar, const N: usize, const H: usize, const C: usize>(
 ) -> SplitRoots<T, H, C> {
-    let mut re = [[T::ROOT_RE[0]; C]; H];
-    let mut im = [[T::ROOT_IM[0]; C]; H];
+    let mut re = [[<T as FftRoots<N>>::ROOT_RE[0]; C]; H];
+    let mut im = [[<T as FftRoots<N>>::ROOT_IM[0]; C]; H];
     let mut r = 0;
     while r < H {
         let mut c = 0;
         while c < C {
-            re[r][c] = T::ROOT_RE[(r * c) % N];
-            im[r][c] = T::ROOT_IM[(r * c) % N];
+            re[r][c] = <T as FftRoots<N>>::ROOT_RE[(r * c) % N];
+            im[r][c] = <T as FftRoots<N>>::ROOT_IM[(r * c) % N];
             c += 1;
         }
         r += 1;
     }
     (re, im)
 }
-
-macro_rules! cross_roots {
-    ($t:ty) => {
-        impl<const N: usize> CrossRoots<N> for $t {
-            #[inline(always)]
-            fn split_roots<const H: usize, const C: usize>() -> &'static SplitRoots<Self, H, C> {
-                const { &split_roots::<$t, N, H, C>() }
-            }
-        }
-    };
-}
-cross_roots!(f32);
-cross_roots!(f64);
 
 // Keep small squares and the x86 radix-2 square kernels interleaved.
 // Each split input uses two registers. On NEON, allow a larger second
@@ -184,9 +164,43 @@ fn first_tiles<const H: usize, const C: usize, const W: usize>(
     }
 }
 
+/// Runs the tiled passes if they suit an H x C matrix, or returns false.
 #[inline(always)]
-pub(crate) fn transform<
-    T: CrossRoots<N>,
+pub(crate) fn try_transform<
+    T: FftScalar,
+    const N: usize,
+    const INVERSE: bool,
+    const H: usize,
+    const C: usize,
+>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) -> bool {
+    type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
+    let run: Option<Kernel<T, N>> = const {
+        // Stable Rust needs literal widths. A tile narrower than the vectors
+        // uses the 128-bit type.
+        match (tile_width(H, C, T::Simd::LANES), T::Simd::LANES) {
+            (None, _) => None,
+            (Some(2), 2) => Some(transform::<T, T::Simd, N, INVERSE, H, C, 2>),
+            (Some(4), 4) => Some(transform::<T, T::Simd, N, INVERSE, H, C, 4>),
+            (Some(8), 8) => Some(transform::<T, T::Simd, N, INVERSE, H, C, 8>),
+            (Some(2), 4) => Some(transform::<T, Narrow<T>, N, INVERSE, H, C, 2>),
+            (Some(4), 8) => Some(transform::<T, Narrow<T>, N, INVERSE, H, C, 4>),
+            _ => panic!("unexpected tile width"),
+        }
+    };
+    if let Some(run) = run {
+        run(input, output);
+    }
+    run.is_some()
+}
+
+type Narrow<T> = <<T as FftScalar>::Simd as SimdBackend<T>>::Narrow;
+
+#[inline(always)]
+fn transform<
+    T: FftScalar,
     B: SimdBackend<T>,
     const N: usize,
     const INVERSE: bool,
@@ -206,7 +220,7 @@ pub(crate) fn transform<
 
 #[inline(always)]
 fn column_fft<
-    T: FftRoots<N>,
+    T: FftScalar,
     B: SimdBackend<T>,
     const N: usize,
     const INVERSE: bool,
@@ -228,7 +242,7 @@ fn column_fft<
 
 #[inline(always)]
 fn passes<
-    T: CrossRoots<N>,
+    T: FftScalar,
     B: SimdBackend<T>,
     const N: usize,
     const INVERSE: bool,
@@ -244,7 +258,7 @@ fn passes<
     assert_eq!(H * C, N);
     let mut re = [[T::zero(); STRIDE]; C];
     let mut im = [[T::zero(); STRIDE]; C];
-    let (wr, wi) = T::split_roots::<H, C>();
+    let (wr, wi) = T::split_roots::<N, H, C>();
     let part = |row: &[T], c: usize| {
         let lanes = row[c..].first_chunk::<W>().unwrap();
         // SAFETY: W equals the backend width and the whole chunk is initialized.
@@ -378,18 +392,18 @@ mod tests {
         let mut input = [Complex::new(0.0f32, 0.0); 27];
         input[0].re = 1.0;
         let mut output = [Complex::new(0.0, 0.0); 27];
-        let used = f32::try_tiles::<false, 3, 9>(&input, &mut output);
+        let used = try_transform::<f32, _, false, 3, 9>(&input, &mut output);
         assert!(used);
         assert_eq!(output, [input[0]; 27]);
 
         let coprime = [Complex::new(0.0f32, 0.0); 15];
-        assert!(!f32::try_tiles::<false, 3, 5>(
+        assert!(!try_transform::<f32, _, false, 3, 5>(
             &coprime,
             &mut [coprime[0]; 15]
         ));
         let double = [Complex::new(0.0f64, 0.0); 27];
         assert_eq!(
-            f64::try_tiles::<false, 3, 9>(&double, &mut [double[0]; 27]),
+            try_transform::<f64, _, false, 3, 9>(&double, &mut [double[0]; 27]),
             <f64 as FftScalar>::Simd::LANES == 4
         );
     }
@@ -399,7 +413,7 @@ mod tests {
         let mut input = [Complex::new(0.0f32, 0.0); 35];
         input[0].re = 1.0;
         let mut output = [Complex::new(0.0, 0.0); 35];
-        let used = f32::try_tiles::<false, 5, 7>(&input, &mut output);
+        let used = try_transform::<f32, _, false, 5, 7>(&input, &mut output);
         assert!(used);
         assert_eq!(output, [input[0]; 35]);
     }

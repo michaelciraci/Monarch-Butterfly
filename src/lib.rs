@@ -15,7 +15,7 @@
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 #[doc(hidden)]
-pub use staged::{plan, Staged};
+pub use staged::{lanes as staged_lanes, plan, transform as staged_transform};
 
 mod butterflies;
 mod factors;
@@ -27,6 +27,7 @@ mod scalar;
 mod simd;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 mod staged;
+mod statics;
 mod two_pass;
 mod with_const;
 
@@ -61,7 +62,7 @@ const MAX_SIMD_LANES: usize = 16;
 /// # Panics
 /// Panics if either slice has a length other than `N`.
 #[inline(always)]
-pub fn fft<const N: usize, T: FftRoots<N>>(input: &[Complex<T>], output: &mut [Complex<T>]) {
+pub fn fft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Complex<T>]) {
     transform::<N, false, T>(input, output)
 }
 
@@ -73,6 +74,6 @@ pub fn fft<const N: usize, T: FftRoots<N>>(input: &[Complex<T>], output: &mut [C
 /// # Panics
 /// Panics if either slice has a length other than `N`.
 #[inline(always)]
-pub fn ifft<const N: usize, T: FftRoots<N>>(input: &[Complex<T>], output: &mut [Complex<T>]) {
+pub fn ifft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Complex<T>]) {
     transform::<N, true, T>(input, output)
 }

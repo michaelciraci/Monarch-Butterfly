@@ -1,52 +1,29 @@
 //! Prime transforms via cyclic convolution.
 use crate::factors::{factorize, generator, smallest_factor};
 use crate::fallback::Split;
+#[cfg(target_arch = "x86_64")]
+use crate::planner::{is_staged, PADDED_RADER};
 use crate::planner::{supports_rader, InnerFft, HAS_RADER};
-use crate::roots::Roots;
+use crate::roots::{round_all, Roots};
 use crate::simd::{gather, mul_add};
-use crate::{two_pass, Complex, FftRoots, FftScalar, SimdBackend, MAX_SIMD_LANES};
+use crate::with_const::with_const;
+use crate::{two_pass, Complex, FftScalar, SimdBackend, MAX_SIMD_LANES};
 
 // Rader reduces a prime-length transform to a cyclic convolution of length N-1.
 // The inner transform uses fixed N-element storage because stable Rust cannot
 // express N-1 as a generic array length or FFT type.
 pub(crate) struct Rader<const N: usize, const INVERSE: bool>;
 
-pub(crate) trait RaderProduct: FftScalar {
-    #[inline(always)]
-    fn product<const N: usize, const INVERSE: bool>(bins: &mut [Complex<Self>]) {
-        Self::convert_product::<N, INVERSE>(bins);
-    }
-
-    #[inline(always)]
-    fn convert_product<const N: usize, const INVERSE: bool>(bins: &mut [Complex<Self>]) {
-        two_pass::multiply_spectrum(
-            bins,
-            &Rader::<N, INVERSE>::NORMALIZED[..N - 1],
-            Self::from_f64,
-        );
-    }
-}
-
-impl RaderProduct for f64 {}
-impl RaderProduct for f32 {
-    #[inline(always)]
-    fn product<const N: usize, const INVERSE: bool>(bins: &mut [Complex<Self>]) {
-        if !const { crate::planner::precompute_rader_f32(Self::Simd::LANES) } {
-            Self::convert_product::<N, INVERSE>(bins);
-            return;
-        }
+/// Multiplies the inner spectrum by the kernel.
+#[inline(always)]
+fn product<T: FftScalar, const N: usize, const INVERSE: bool>(bins: &mut [Complex<T>]) {
+    let kernel = &Rader::<N, INVERSE>::NORMALIZED;
+    if const { size_of::<T>() == 4 && crate::planner::precompute_rader_f32(T::Simd::LANES) } {
         // Round only after both the DFT and normalization in double precision.
-        let kernel = const {
-            let mut table = [Complex::new(0.0f32, 0.0); N];
-            let mut i = 0;
-            while i + 1 < N {
-                let z = Rader::<N, INVERSE>::NORMALIZED[i];
-                table[i] = Complex::new(z.re as f32, z.im as f32);
-                i += 1;
-            }
-            table
-        };
+        let kernel = const { round_all::<T, N>(&Rader::<N, INVERSE>::NORMALIZED) };
         two_pass::multiply_spectrum(bins, &kernel[..N - 1], core::convert::identity);
+    } else {
+        two_pass::multiply_spectrum(bins, &kernel[..N - 1], T::from_f64);
     }
 }
 
@@ -132,23 +109,38 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         spectrum
     }
 
+    /// The convolution at length N - 1.
+    #[inline(always)]
+    pub(crate) fn run<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+        let run: fn(&[Complex<T>; N], &mut [Complex<T>; N]) =
+            const { with_const!(N, P => Self::convolve::<T, { P - 1 }>) };
+        run(input, output);
+    }
+
+    /// The convolution at a longer length with a fast transform.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn run_padded<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+        let kernel = T::padded_kernel::<N, PADDED_RADER, INVERSE>();
+        Self::padded::<T, PADDED_RADER>(input, output, kernel);
+    }
+
     // Zero-pad both operands to obtain a linear convolution, then fold
     // its last N-2 samples back into the first period of length N-1.
     #[cfg(target_arch = "x86_64")]
-    pub(crate) fn padded<T: FftRoots<M>, const M: usize>(
+    fn padded<T: FftScalar, const M: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
         kernel: &[Complex<T>; M],
     ) {
-        const { assert!(Self::GENERATOR != 0 && M >= 2 * Self::LEN - 1 && T::STAGED) }
+        const { assert!(Self::GENERATOR != 0 && M >= 2 * Self::LEN - 1 && is_staged::<T, M>()) }
         let zero = Complex::new(T::zero(), T::zero());
         let mut values = [zero; M];
         let mut spectrum = [zero; M];
         gather(input, &Self::POWERS[..Self::LEN], &mut values[..Self::LEN]);
-        T::run_staged::<false>(&values, &mut spectrum);
+        crate::staged::transform::<T, M, false>(&values, &mut spectrum);
         output[0] = input[0] + spectrum[0];
         two_pass::multiply_spectrum(&mut spectrum, kernel, core::convert::identity);
-        T::run_staged::<true>(&spectrum, &mut values);
+        crate::staged::transform::<T, M, true>(&spectrum, &mut values);
         for i in 0..Self::LEN {
             let tail = if i + 1 < Self::LEN {
                 values[i + Self::LEN]
@@ -159,7 +151,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         }
     }
 
-    pub(crate) fn convolve<T: FftRoots<M> + RaderProduct, const M: usize>(
+    fn convolve<T: FftScalar, const M: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
     ) {
@@ -173,7 +165,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         if let Some(run) = const { two_pass::fused::select::<T, M>() } {
             run(&spectrum, &mut values, &Self::NORMALIZED[..M]);
         } else {
-            T::product::<N, INVERSE>(&mut spectrum);
+            product::<T, N, INVERSE>(&mut spectrum);
             InnerFft::<M, true>::apply::<T>(&spectrum, &mut values);
         }
         output[1] = input[0] + values[0];
@@ -183,7 +175,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     }
 
     #[inline]
-    pub(crate) fn split<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
+    pub(crate) fn split<T: FftScalar>(input: Split<T, N>) -> Split<T, N> {
         let zero = T::zero();
         let mut values = Split {
             re: [zero; N],
@@ -263,7 +255,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     };
 
     #[inline(never)]
-    fn inner_fft<T: FftRoots<N>, B: SimdBackend<T>, const BACKWARD: bool>(
+    fn inner_fft<T: FftScalar, B: SimdBackend<T>, const BACKWARD: bool>(
         input: &Split<T, N>,
         output: &mut Split<T, N>,
         roots_re: &[T; N],

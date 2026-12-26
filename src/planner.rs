@@ -17,8 +17,8 @@
 use crate::factors::{factorize, is_prime, smallest_factor};
 use crate::fallback::{CooleyTukey, Split};
 use crate::primes::good_thomas::{good_thomas_pair, twice_prime};
-use crate::primes::{OddButterfly, PrimeButterfly, Rader};
-use crate::{two_pass, Complex, FftRoots, FftScalar, SimdBackend, MAX_LEN};
+use crate::primes::{cyclic, OddButterfly, PrimeButterfly, Rader};
+use crate::{two_pass, Complex, FftScalar, SimdBackend, MAX_LEN};
 
 mod measured;
 #[cfg(test)]
@@ -60,25 +60,37 @@ pub(crate) enum Route {
     CooleyTukey,
 }
 
+/// Whether the staged engine runs this length.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(crate) const fn is_staged<T: FftScalar, const N: usize>() -> bool {
+    prefer_staged(N, T::Simd::LANES, size_of::<T>())
+        && crate::staged::plan(N, crate::staged::lanes::<T>(), size_of::<Complex<T>>()).is_some()
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+const fn is_staged<T: FftScalar, const N: usize>() -> bool {
+    false
+}
+
 /// Chooses the kernel. The first rule that applies wins.
-pub(crate) const fn route<const N: usize, const INVERSE: bool, T: FftRoots<N>>() -> Route {
+pub(crate) const fn route<const N: usize, const INVERSE: bool, T: FftScalar>() -> Route {
     let lanes = T::Simd::LANES;
-    if T::STAGED {
+    if is_staged::<T, N>() {
         return Route::Staged;
     }
     if direct_row::<T>(N, INVERSE) {
         return Route::DirectRow;
     }
-    if T::CONCRETE && prefer_padded_rader::<T>(N, lanes) {
+    if prefer_padded_rader::<T>(N, lanes) {
         return Route::PaddedRader;
     }
-    if T::CONCRETE && prefer_cyclic::<T>(N, lanes) {
+    if prefer_cyclic::<T>(N, lanes) {
         return Route::Cyclic;
     }
     if matches!(lanes, 2 | 4 | 8) && two_pass::supports(N) {
         return Route::TwoPass;
     }
-    if T::CONCRETE && prefer_interleaved_rader::<T>(N, lanes) {
+    if prefer_interleaved_rader::<T>(N, lanes) {
         return Route::Rader;
     }
     if twice_prime(N) {
@@ -111,21 +123,24 @@ pub(crate) const fn route<const N: usize, const INVERSE: bool, T: FftRoots<N>>()
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
 // Choosing the function in const evaluation instantiates that one only.
-const fn kernel<const N: usize, const INVERSE: bool, T: FftRoots<N>>() -> Kernel<T, N> {
+const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() -> Kernel<T, N> {
     assert!(N >= 1, "FFT length must be at least 1");
     assert!(
-        N <= MAX_LEN || T::STAGED,
+        N <= MAX_LEN || is_staged::<T, N>(),
         "unsupported FFT length: above 200, only f32 and f64 on AArch64 and x86-64, \
          and a few lengths with large prime factors are missing"
     );
     match route::<N, INVERSE, T>() {
-        Route::Staged => T::run_staged::<INVERSE>,
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Route::Staged => staged::<N, INVERSE, T>,
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        Route::Staged => unreachable!(),
         Route::DirectRow => two_pass::direct::<T, N, INVERSE>,
         Route::TwoPass => two_pass::apply::<T, N, INVERSE, false>,
-        Route::Rader => T::run_rader::<INVERSE>,
-        Route::Cyclic => |input, output| T::run_cyclic::<INVERSE>(input, output),
+        Route::Rader => Rader::<N, INVERSE>::run::<T>,
+        Route::Cyclic => |input, output| cyclic::run::<T, N, INVERSE>(input, output),
         #[cfg(target_arch = "x86_64")]
-        Route::PaddedRader => T::run_padded_rader::<INVERSE>,
+        Route::PaddedRader => Rader::<N, INVERSE>::run_padded::<T>,
         Route::GoodThomas => good_thomas::<N, INVERSE, T>,
         #[cfg(target_arch = "x86_64")]
         Route::Packed => packed::<N, INVERSE, T>,
@@ -140,9 +155,18 @@ const fn kernel<const N: usize, const INVERSE: bool, T: FftRoots<N>>() -> Kernel
     }
 }
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[inline(always)]
+fn staged<const N: usize, const INVERSE: bool, T: FftScalar>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    crate::staged::transform::<T, N, INVERSE>(input, output)
+}
+
 // Plain functions, so that LLVM decides whether to inline these kernels.
 // Always inlining them, or naming them directly above, changed their code.
-fn good_thomas<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+fn good_thomas<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
@@ -150,7 +174,7 @@ fn good_thomas<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
 }
 
 #[cfg(target_arch = "x86_64")]
-fn packed<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+fn packed<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
@@ -158,39 +182,39 @@ fn packed<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
     run(input, output)
 }
 
-fn small_odd<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+fn small_odd<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
     OddButterfly::<N>::apply::<INVERSE, T>(input, output)
 }
 
-fn swapped_odd<const N: usize, T: FftRoots<N>>(
+fn swapped_odd<const N: usize, T: FftScalar>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
     OddButterfly::<N, true>::apply::<false, T>(input, output)
 }
 
-fn identity<const N: usize, T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+fn identity<const N: usize, T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
     *output = *input;
 }
 
-fn split_prime<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+fn split_prime<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
     PrimeButterfly::<T, N, INVERSE>::split(Split::from_complex(input)).write_complex(output)
 }
 
-fn split_rader<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+fn split_rader<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
     Rader::<N, INVERSE>::split(Split::from_complex(input)).write_complex(output)
 }
 
-fn cooley_tukey<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+fn cooley_tukey<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
@@ -198,7 +222,7 @@ fn cooley_tukey<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
 }
 
 #[inline(always)]
-pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftRoots<N>>(
+pub(crate) fn transform<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>],
     output: &mut [Complex<T>],
 ) {
@@ -368,7 +392,7 @@ pub(crate) struct InnerFft<const N: usize, const INVERSE: bool>;
 
 impl<const N: usize, const INVERSE: bool> InnerFft<N, INVERSE> {
     #[inline(always)]
-    pub(crate) fn apply<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+    pub(crate) fn apply<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         if const { outline_rader_inner::<T>(N) } {
             Self::outlined(input, output)
         } else {
@@ -377,12 +401,12 @@ impl<const N: usize, const INVERSE: bool> InnerFft<N, INVERSE> {
     }
 
     #[inline(never)]
-    fn outlined<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+    fn outlined<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         Self::run(input, output)
     }
 
     #[inline(always)]
-    fn run<T: FftRoots<N>>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
+    fn run<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
         match const { rader_inner(N) } {
             Some(RaderInner::Interleaved) => two_pass::apply::<T, N, INVERSE, true>(input, output),
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

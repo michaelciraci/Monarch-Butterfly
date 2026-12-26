@@ -2,7 +2,7 @@
 //! The same layout works with smaller vector widths.
 use crate::roots::scalar_twiddle;
 use crate::simd::ComplexVector;
-use crate::{Complex, FftRoots, FftScalar, SimdBackend};
+use crate::{Complex, FftScalar, SimdBackend};
 use core::array::from_fn;
 use core::ops::{Add, Sub};
 
@@ -15,10 +15,7 @@ impl<T: FftScalar> Row<T> {
         self,
         row: usize,
         start: usize,
-    ) -> Self
-    where
-        T: FftRoots<N>,
-    {
+    ) -> Self {
         if row == 0 {
             return self;
         }

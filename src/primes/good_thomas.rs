@@ -4,7 +4,7 @@ use super::PrimeButterfly;
 use crate::fallback::CooleyBuffer;
 #[cfg(test)]
 use crate::fallback::{CooleyTukey, Split};
-use crate::{factors::is_prime, Complex, FftRoots};
+use crate::{factors::is_prime, Complex, FftScalar};
 
 pub(crate) const fn twice_prime(n: usize) -> bool {
     n.is_multiple_of(2) && n / 2 > 31 && is_prime(n / 2)
@@ -13,7 +13,7 @@ pub(crate) const fn twice_prime(n: usize) -> bool {
 // For N = 2p, index the input by (2j + pa) mod N. The two radix-2
 // outputs feed independent p-point transforms. Bin k then reads the
 // branch k mod 2 at frequency k mod p, with no inter-stage twiddles.
-pub(crate) fn good_thomas_pair<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+pub(crate) fn good_thomas_pair<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
@@ -45,10 +45,7 @@ fn good_thomas_pair_preserves_bin_order() {
     assert!(!twice_prime(62));
     assert!(!twice_prime(98));
     assert!(!twice_prime(111));
-    fn check<const N: usize, const INVERSE: bool>()
-    where
-        f64: FftRoots<N>,
-    {
+    fn check<const N: usize, const INVERSE: bool>() {
         let input = core::array::from_fn(|j| Complex::new((j % 11) as f64, (j % 7) as f64));
         let mut actual = [Complex::new(0.0, 0.0); N];
         good_thomas_pair::<f64, N, INVERSE>(&input, &mut actual);

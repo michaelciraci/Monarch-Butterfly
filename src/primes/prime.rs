@@ -2,7 +2,7 @@
 use crate::factors::factorize;
 use crate::fallback::{CooleyBuffer, Split};
 use crate::simd::mul_add;
-use crate::{FftRoots, SimdBackend, MAX_ODD_HALF, MAX_SIMD_LANES};
+use crate::{FftRoots, FftScalar, SimdBackend, MAX_ODD_HALF, MAX_SIMD_LANES};
 
 // Large odd DFTs use the same symmetric-pair butterfly whether they appear as
 // a standalone transform or as a Cooley-Tukey stage. Its roots are laid out by
@@ -15,7 +15,7 @@ pub(crate) struct PrimeButterfly<T, const N: usize, const INVERSE: bool>(
 // Smaller radices were slower with two batches on the measured host.
 const MIN_BATCHED_PRIME_RADIX: usize = 53;
 
-impl<T: FftRoots<N>, const N: usize, const INVERSE: bool> PrimeButterfly<T, N, INVERSE> {
+impl<T: FftScalar, const N: usize, const INVERSE: bool> PrimeButterfly<T, N, INVERSE> {
     /// The largest prime factor of N. The compiler can evaluate this for
     /// length 1 even though no transform uses it.
     const RADIX: usize = {
@@ -37,8 +37,10 @@ impl<T: FftRoots<N>, const N: usize, const INVERSE: bool> PrimeButterfly<T, N, I
             && !half.is_multiple_of(lanes)
     }
 
-    const TWIDDLE_RE: [T; MAX_ODD_HALF * MAX_ODD_HALF] = Self::twiddles(&T::ROOT_RE);
-    const TWIDDLE_IM: [T; MAX_ODD_HALF * MAX_ODD_HALF] = Self::twiddles(&T::ROOT_IM);
+    const TWIDDLE_RE: [T; MAX_ODD_HALF * MAX_ODD_HALF] =
+        Self::twiddles(&<T as FftRoots<N>>::ROOT_RE);
+    const TWIDDLE_IM: [T; MAX_ODD_HALF * MAX_ODD_HALF] =
+        Self::twiddles(&<T as FftRoots<N>>::ROOT_IM);
 
     const fn twiddles(roots: &[T; N]) -> [T; MAX_ODD_HALF * MAX_ODD_HALF] {
         let mut table = [roots[0]; MAX_ODD_HALF * MAX_ODD_HALF];

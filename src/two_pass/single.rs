@@ -5,7 +5,7 @@ use super::mixed::use_coprime;
 use super::schedule::radix;
 use super::Row;
 use crate::butterflies::{butterfly, unrolled};
-use crate::{Complex, FftRoots};
+use crate::{Complex, FftRoots, FftScalar};
 
 // Four columns need four registers per row when each vector holds one
 // complex value. Estimate pressure from the two pass dimensions, keeping
@@ -34,7 +34,7 @@ pub(super) const fn preferred(n: usize, lanes: usize, rader_inner: bool) -> bool
 
 #[inline(always)]
 pub(super) fn apply<
-    T: FftRoots<N>,
+    T: FftScalar,
     const N: usize,
     const INVERSE: bool,
     const HEIGHT: usize,
@@ -45,10 +45,10 @@ pub(super) fn apply<
     output: &mut [Complex<T>; N],
 ) {
     let roots = &const {
-        let mut table = T::VALUES;
+        let mut table = <T as FftRoots<N>>::VALUES;
         let mut i = 0;
         while i < N {
-            table[i] = T::VALUES[(i / HEIGHT) * (i % HEIGHT)];
+            table[i] = <T as FftRoots<N>>::VALUES[(i / HEIGHT) * (i % HEIGHT)];
             i += 1;
         }
         table

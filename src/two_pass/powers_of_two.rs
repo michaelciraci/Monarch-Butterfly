@@ -2,13 +2,13 @@
 use super::Row;
 use crate::butterflies::{eight, four, sixteen};
 use crate::simd::ComplexVector;
-use crate::{Complex, FftRoots};
+use crate::{Complex, FftScalar};
 use core::array::from_fn;
 
 // The two four-point transforms fit side by side. Pair each even bin
 // with its odd neighbor so the last add/sub produces contiguous outputs.
 #[inline(always)]
-pub(super) fn two_by_four<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+pub(super) fn two_by_four<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
     let a = Row(from_fn(|i| input[i]));
@@ -30,7 +30,7 @@ pub(super) fn two_by_four<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 }
 
 #[inline(always)]
-fn tile<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+fn tile<T: FftScalar, const N: usize, const INVERSE: bool>(
     rows: [Row<T>; 4],
     base: usize,
     start: usize,
@@ -40,7 +40,7 @@ fn tile<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 }
 
 #[inline(always)]
-fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+fn columns<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     start: usize,
 ) -> [[Row<T>; 4]; 2] {
@@ -56,7 +56,7 @@ fn columns<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 }
 
 #[inline(always)]
-pub(super) fn square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+pub(super) fn square<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
     let load = |i: usize| Row(from_fn(|j| input[i + j]));
@@ -87,7 +87,7 @@ pub(super) fn square<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 }
 
 #[inline(always)]
-pub(super) fn rectangle<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+pub(super) fn rectangle<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
 ) -> [Complex<T>; N] {
     assert!(matches!(N, 32 | 128));

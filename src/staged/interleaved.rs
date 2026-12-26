@@ -1,7 +1,6 @@
 //! Complex samples next to their imaginary parts, as they are in memory. One
 //! register holds half as many samples as it has lanes.
 use super::lanes::Lanes;
-use super::radix::Kernel;
 use crate::simd::ComplexVector;
 use crate::{Complex, FftScalar, SimdBackend};
 use core::ops::{Add, Sub};
@@ -72,10 +71,7 @@ impl<T: FftScalar> ComplexVector for Interleaved<T> {
     }
 }
 
-impl<T: FftScalar, const W: usize> Lanes<T, W> for Interleaved<T>
-where
-    Self: Kernel<Scalar = T>,
-{
+impl<T: FftScalar, const W: usize> Lanes<T, W> for Interleaved<T> {
     const SPLIT: bool = false;
     const ORDER: [usize; W] = {
         let mut order = [0; W];

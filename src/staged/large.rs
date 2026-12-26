@@ -232,7 +232,7 @@ pub(super) const fn schedule<const N: usize>(
     }
 }
 
-pub(super) struct Convolution<T: 'static, const N: usize> {
+pub struct Convolution<T: 'static, const N: usize> {
     product: Moves<T, N>,
     finish: Moves<T, N>,
     /// The inner FFT, in place on samples in block order.

@@ -1,7 +1,5 @@
 //! How the staged engine holds W samples in registers and in memory.
-use super::interleaved::Interleaved;
-use super::radix::Kernel;
-use crate::simd::{lane_order, load_samples, store_samples, Pack};
+use crate::simd::{lane_order, load_samples, store_samples, ComplexVector, Pack};
 use crate::{Complex, FftScalar, SimdBackend};
 
 /// Whether the staged engine keeps both parts of a sample in one register.
@@ -11,20 +9,10 @@ pub(super) const fn keeps_interleaved(bytes: usize) -> bool {
     cfg!(all(target_arch = "x86_64", target_feature = "avx")) && bytes == 8
 }
 
-/// The value type that `keeps_interleaved` selects.
-pub(super) trait Layout<T> {
-    type Value;
-}
-pub(super) struct Select<const INTERLEAVED: bool>;
-impl<T: FftScalar> Layout<T> for Select<false> {
-    type Value = Pack<T, T::Simd>;
-}
-impl<T: FftScalar> Layout<T> for Select<true> {
-    type Value = Interleaved<T>;
-}
-
 /// W complex samples in the registers of one backend, ready for a butterfly.
-pub(super) trait Lanes<T: FftScalar, const W: usize>: Kernel<Scalar = T> {
+pub(super) trait Lanes<T: FftScalar, const W: usize>:
+    ComplexVector<Scalar = T> + 'static
+{
     /// Real and imaginary parts are in separate registers. Between passes that
     /// divide into full vectors, W samples are then stored as W real values and
     /// W imaginary values.
@@ -88,10 +76,7 @@ pub(super) const fn arrange<T: FftScalar, const W: usize>(
     out
 }
 
-impl<T: FftScalar, S: SimdBackend<T>, const W: usize> Lanes<T, W> for Pack<T, S>
-where
-    Self: Kernel<Scalar = T>,
-{
+impl<T: FftScalar, S: SimdBackend<T> + 'static, const W: usize> Lanes<T, W> for Pack<T, S> {
     const SPLIT: bool = true;
     const ORDER: [usize; W] = {
         let mut order = [0; W];

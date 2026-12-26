@@ -5,7 +5,7 @@
 //! real and imaginary parts in separate registers. The others work on a
 //! [`Row`] of four interleaved samples.
 use crate::butterflies::butterfly;
-use crate::{Complex, FftRoots};
+use crate::{Complex, FftScalar};
 use row::Row;
 
 pub(crate) mod fused;
@@ -26,7 +26,7 @@ pub(crate) use row::multiply_spectrum;
 // A single transform can reuse a row butterfly. Every lane is identical,
 // so the optimizer can discard all but the first result.
 #[inline(always)]
-pub(crate) fn direct<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+pub(crate) fn direct<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
@@ -39,18 +39,13 @@ pub(crate) const fn supports(n: usize) -> bool {
 }
 
 #[inline(always)]
-pub(crate) fn apply<
-    T: FftRoots<N>,
-    const N: usize,
-    const INVERSE: bool,
-    const RADER_INNER: bool,
->(
+pub(crate) fn apply<T: FftScalar, const N: usize, const INVERSE: bool, const RADER_INNER: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-    if (N == 16 && T::try_tiles::<INVERSE, 4, 4>(input, output))
-        || (N == 64 && T::try_tiles::<INVERSE, 8, 8>(input, output))
+    if (N == 16 && tiled::try_transform::<T, N, INVERSE, 4, 4>(input, output))
+        || (N == 64 && tiled::try_transform::<T, N, INVERSE, 8, 8>(input, output))
     {
         return;
     }

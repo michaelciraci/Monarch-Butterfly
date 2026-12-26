@@ -7,21 +7,21 @@
 //! outgrow the L1 cache.
 use super::Rader;
 use crate::simd::{gather, scatter};
-use crate::{Complex, FftRoots, SimdBackend, MAX_LEN, MAX_SIMD_LANES};
+use crate::{Complex, FftRoots, FftScalar, SimdBackend, MAX_LEN, MAX_SIMD_LANES};
 
 /// Cosines and sines at g^i, repeated far enough to fill the last vector.
 /// Aligned to stay within one page. Every bin slides over the table, and a
 /// page boundary inside it made some builds up to 40% slower.
 #[repr(align(4096))]
-pub(crate) struct CyclicRoots<T>([[T; MAX_LEN + MAX_SIMD_LANES]; 2]);
+pub struct CyclicRoots<T>([[T; MAX_LEN + MAX_SIMD_LANES]; 2]);
 
-pub(crate) const fn roots<T: FftRoots<N>, const N: usize>() -> CyclicRoots<T> {
-    let mut table = [[T::ROOT_RE[0]; MAX_LEN + MAX_SIMD_LANES]; 2];
+pub(crate) const fn roots<T: FftScalar, const N: usize>() -> CyclicRoots<T> {
+    let mut table = [[<T as FftRoots<N>>::ROOT_RE[0]; MAX_LEN + MAX_SIMD_LANES]; 2];
     let mut i = 0;
     while i < N - 1 + MAX_SIMD_LANES {
         let k = Rader::<N, false>::POWERS[i % (N - 1)];
-        table[0][i] = T::ROOT_RE[k];
-        table[1][i] = T::ROOT_IM[k];
+        table[0][i] = <T as FftRoots<N>>::ROOT_RE[k];
+        table[1][i] = <T as FftRoots<N>>::ROOT_IM[k];
         i += 1;
     }
     CyclicRoots(table)
@@ -39,7 +39,7 @@ struct Bins<T, const N: usize> {
 
 // B vectors of bins, starting at bin k.
 #[inline(always)]
-fn block<T: FftRoots<N>, const N: usize, const B: usize>(
+fn block<T: FftScalar, const N: usize, const B: usize>(
     k: usize,
     first: Complex<T>,
     sums: &[Complex<T>],
@@ -88,7 +88,15 @@ fn block<T: FftRoots<N>, const N: usize, const B: usize>(
     }
 }
 
-pub(crate) fn transform<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+#[inline(always)]
+pub(crate) fn run<T: FftScalar, const N: usize, const INVERSE: bool>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    transform::<T, N, INVERSE>(input, output, T::cyclic_roots::<N>());
+}
+
+fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
     roots: &CyclicRoots<T>,

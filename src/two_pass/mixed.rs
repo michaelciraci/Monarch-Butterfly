@@ -2,10 +2,12 @@
 use super::schedule::plan_radix;
 #[cfg(target_arch = "x86_64")]
 use super::short_first;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+use super::tiled;
 use super::{single, Row};
 use crate::butterflies::{butterfly, unrolled};
 use crate::with_const::with_const;
-use crate::{Complex, FftRoots, FftScalar, SimdBackend};
+use crate::{Complex, FftScalar, SimdBackend};
 use core::array::from_fn;
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
@@ -21,7 +23,7 @@ fn load<T: FftScalar, const N: usize>(input: &[Complex<T>; N], offset: usize) ->
 #[cfg_attr(debug_assertions, inline)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn columns<
-    T: FftRoots<N>,
+    T: FftScalar,
     const N: usize,
     const INVERSE: bool,
     const HEIGHT: usize,
@@ -47,12 +49,7 @@ fn columns<
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn apply<
-    T: FftRoots<N>,
-    const N: usize,
-    const INVERSE: bool,
-    const RADER_INNER: bool,
->(
+pub(super) fn apply<T: FftScalar, const N: usize, const INVERSE: bool, const RADER_INNER: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
@@ -79,7 +76,7 @@ pub(super) fn apply<
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn plan<
-    T: FftRoots<N>,
+    T: FftScalar,
     const N: usize,
     const INVERSE: bool,
     const RADER_INNER: bool,
@@ -91,8 +88,9 @@ fn plan<
 ) {
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
-        let try_tiles: TryTiles<T, N> =
-            const { with_const!(N / HEIGHT, W => T::try_tiles::<INVERSE, HEIGHT, W>) };
+        let try_tiles: TryTiles<T, N> = const {
+            with_const!(N / HEIGHT, W => tiled::try_transform::<T, N, INVERSE, HEIGHT, W>)
+        };
         if try_tiles(input, output) {
             return;
         }
@@ -150,7 +148,7 @@ pub(super) const fn use_coprime(height: usize, width: usize, lanes: usize) -> bo
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn compose<
-    T: FftRoots<N>,
+    T: FftScalar,
     const N: usize,
     const INVERSE: bool,
     const HEIGHT: usize,

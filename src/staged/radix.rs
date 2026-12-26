@@ -2,12 +2,13 @@
 //!
 //! Most radices are a single butterfly. Radix 16 runs as 2 x 8 to limit live
 //! registers. Primes beyond the butterfly catalogue use Rader's algorithm.
-use super::interleaved::Interleaved;
+use super::lanes::Lanes;
 use crate::butterflies::{has_butterfly, inlined_butterfly as butterfly};
 use crate::factors::is_prime;
 use crate::planner::HAS_RADER;
 use crate::primes::Rader;
-use crate::simd::{ComplexVector, Pack};
+use crate::simd::ComplexVector;
+use crate::statics::Statics;
 use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar};
 use core::mem::MaybeUninit;
@@ -75,60 +76,39 @@ impl<V: Copy, const D: usize> Port<V> for [V; D] {
     }
 }
 
-/// One D-point transform per SIMD lane. `work` holds values between stages.
-///
-/// # Safety
-/// `run` must write every bin from 0 to D - 1.
-pub(super) unsafe trait Kernel: ComplexVector {
-    fn run<const D: usize, const INV: bool, IO: Port<Self>>(io: &mut IO, work: &mut Work<Self, D>);
-}
-
-// Twiddles inside a kernel. Borrow tables only where the scalar is concrete.
-// In generic code `&const { TABLE }` is a temporary, and LLVM may copy the
-// whole table to the stack on every call.
-trait Stages<const D: usize>: FftRoots<D> + 'static {
-    fn stage<const S: usize, const R: usize, const INV: bool>() -> &'static [[Complex<Self>; R]; S];
-}
-
-// Rows u of w^(u * j) for a stage that joins R transforms of length S.
-struct Roots<T, const D: usize, const S: usize, const R: usize, const INV: bool>(
-    core::marker::PhantomData<T>,
-);
-impl<T: FftRoots<D>, const D: usize, const S: usize, const R: usize, const INV: bool>
-    Roots<T, D, S, R, INV>
-{
-    const TABLE: [[Complex<T>; R]; S] = {
-        let mut table = [[T::VALUES[0]; R]; S];
-        let mut u = 0;
-        while u < S {
-            let mut j = 0;
-            while j < R {
-                let k = u * j * (D / (S * R));
-                table[u][j] = T::VALUES[if INV { k } else { (D - k) % D }];
-                j += 1;
-            }
-            u += 1;
-        }
-        table
-    };
-}
-
-// Join R transforms of length S at bin u. Bin zero needs no twiddles.
-#[inline(always)]
-fn join<
-    V: ComplexVector<Scalar: Stages<D>>,
+/// Rows u of w^(u * j) for a stage that joins R transforms of length S.
+pub(crate) const fn stage_roots<
+    T: FftScalar,
     const D: usize,
     const INV: bool,
     const S: usize,
     const R: usize,
->(
+>() -> [[Complex<T>; R]; S] {
+    let values = &<T as FftRoots<D>>::VALUES;
+    let mut table = [[values[0]; R]; S];
+    let mut u = 0;
+    while u < S {
+        let mut j = 0;
+        while j < R {
+            let k = u * j * (D / (S * R));
+            table[u][j] = values[if INV { k } else { (D - k) % D }];
+            j += 1;
+        }
+        u += 1;
+    }
+    table
+}
+
+// Join R transforms of length S at bin u. Bin zero needs no twiddles.
+#[inline(always)]
+fn join<V: ComplexVector, const D: usize, const INV: bool, const S: usize, const R: usize>(
     u: usize,
     read: impl Fn(usize) -> V,
 ) -> [V; R] {
     if u == 0 {
         return butterfly::<_, D, INV, R, _>(read);
     }
-    let table = V::Scalar::stage::<S, R, INV>();
+    let table = V::Scalar::stage_roots::<D, INV, S, R>();
     let roots = &table[u];
     butterfly::<_, D, INV, R, _>(
         #[inline(always)]
@@ -146,9 +126,7 @@ fn join<
 // Iterate over bins by reference throughout. Consuming a long array by value
 // makes LLVM copy the iterator with overlapping stores, which stalls.
 #[inline(always)]
-fn one<V: ComplexVector<Scalar: Stages<D>>, const D: usize, const INV: bool>(
-    io: &mut impl Port<V>,
-) {
+fn one<V: ComplexVector, const D: usize, const INV: bool>(io: &mut impl Port<V>) {
     let bins = butterfly::<_, D, INV, D, _>(
         #[inline(always)]
         |i| io.read(i),
@@ -161,7 +139,7 @@ fn one<V: ComplexVector<Scalar: Stages<D>>, const D: usize, const INV: bool>(
 // A named function, because LLVM outlines a closure that several lengths share.
 // Every column would then pass through memory.
 #[inline(always)]
-fn whole<V: ComplexVector<Scalar: Stages<D>>, const D: usize, const INV: bool, IO: Port<V>>(
+fn whole<V: ComplexVector, const D: usize, const INV: bool, IO: Port<V>>(
     io: &mut IO,
     _: &mut Work<V, D>,
 ) {
@@ -170,13 +148,7 @@ fn whole<V: ComplexVector<Scalar: Stages<D>>, const D: usize, const INV: bool, I
 
 /// Decimation in time with D = P * Q.
 #[inline(always)]
-fn two<
-    V: ComplexVector<Scalar: Stages<D>>,
-    const D: usize,
-    const INV: bool,
-    const P: usize,
-    const Q: usize,
->(
+fn two<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const Q: usize>(
     io: &mut impl Port<V>,
     work: &mut Work<V, D>,
 ) {
@@ -223,7 +195,7 @@ impl<V: Copy, IO: Port<V>, const M: usize> Port<V> for Permuted<'_, IO, V, M> {
 // Reuse the scalar planner's exact permutation and normalized spectrum.
 #[inline(always)]
 fn prime<
-    V: ComplexVector<Scalar: Stages<M>>,
+    V: ComplexVector,
     const D: usize,
     const INV: bool,
     const M: usize,
@@ -262,14 +234,17 @@ fn prime<
 }
 
 // Cosines and sines at g^i for i in 0..D - 1.
-struct Powers<T, const D: usize>(core::marker::PhantomData<T>);
-impl<T: FftRoots<D>, const D: usize> Powers<T, D> {
-    const TABLE: [[T; 2]; D] = {
-        let mut table = [[T::ROOT_IM[0]; 2]; D];
+pub(crate) struct Powers<T, const D: usize>(core::marker::PhantomData<T>);
+impl<T: FftScalar, const D: usize> Powers<T, D> {
+    pub(crate) const TABLE: [[T; 2]; D] = {
+        let mut table = [[<T as FftRoots<D>>::ROOT_IM[0]; 2]; D];
         let mut i = 0;
         while i + 1 < D {
             let k = Rader::<D, false>::POWERS[i];
-            table[i] = [T::ROOT_RE[k], T::ROOT_IM[k]];
+            table[i] = [
+                <T as FftRoots<D>>::ROOT_RE[k],
+                <T as FftRoots<D>>::ROOT_IM[k],
+            ];
             i += 1;
         }
         table
@@ -332,62 +307,41 @@ const fn rader_split(p: usize) -> (usize, usize) {
     }
 }
 
-macro_rules! implement {
-    ($t:ty, $value:ty, $whole:literal) => {
-        // The scalar is concrete, since Rader needs roots of other lengths.
-        // SAFETY: `one`, `two`, `prime` and `direct` write each bin once or more.
-        unsafe impl Kernel for $value {
-            #[inline(always)]
-            fn run<const D: usize, const INV: bool, IO: Port<Self>>(
-                io: &mut IO,
-                work: &mut Work<Self, D>,
-            ) {
-                // Selecting in a const block instantiates one kernel.
-                let run: fn(&mut IO, &mut Work<Self, D>) = const {
-                    if D == 16 && $whole {
-                        two::<_, D, INV, 4, 4>
-                    } else if D == 16 {
-                        two::<_, D, INV, 2, 8>
-                    } else if has_butterfly(D) {
-                        whole::<_, D, INV, IO>
-                    } else if uses_direct(D) {
-                        |io, work| {
-                            let powers = const { &Rader::<D, false>::POWERS };
-                            let roots = const { &Powers::<$t, D>::TABLE };
-                            direct::<_, D, INV>(io, work, powers, roots)
-                        }
-                    } else {
-                        with_const!(D, P => prime::<
-                            _,
-                            D,
-                            INV,
-                            { P - 1 },
-                            { rader_split(P).0 },
-                            { rader_split(P).1 },
-                        >)
-                    }
-                };
-                run(io, work)
-            }
+/// One D-point transform per SIMD lane. `work` holds values between stages.
+/// Every bin from 0 to D - 1 is written at least once.
+#[inline(always)]
+pub(super) fn run<
+    T: FftScalar,
+    V: Lanes<T, W>,
+    const W: usize,
+    const D: usize,
+    const INV: bool,
+    IO: Port<V>,
+>(
+    io: &mut IO,
+    work: &mut Work<V, D>,
+) {
+    // Selecting in a const block instantiates one kernel.
+    let run: fn(&mut IO, &mut Work<V, D>) = const {
+        if D == 16 && V::SPLIT {
+            // Split values fill two registers each, so this goes through memory.
+            two::<_, D, INV, 2, 8>
+        } else if D == 16 {
+            two::<_, D, INV, 4, 4>
+        } else if has_butterfly(D) {
+            whole::<_, D, INV, IO>
+        } else if uses_direct(D) {
+            |io, work| direct::<_, D, INV>(io, work, &Rader::<D, false>::POWERS, T::powers::<D>())
+        } else {
+            with_const!(D, P => prime::<
+                _,
+                D,
+                INV,
+                { P - 1 },
+                { rader_split(P).0 },
+                { rader_split(P).1 },
+            >)
         }
     };
+    run(io, work)
 }
-// Split values fill two registers each, so radix 16 goes through memory.
-implement!(f32, Pack<f32, <f32 as FftScalar>::Simd>, false);
-implement!(f64, Pack<f64, <f64 as FftScalar>::Simd>, false);
-implement!(f32, Interleaved<f32>, true);
-implement!(f64, Interleaved<f64>, true);
-
-macro_rules! stages {
-    ($t:ty) => {
-        impl<const D: usize> Stages<D> for $t {
-            #[inline(always)]
-            fn stage<const S: usize, const R: usize, const INV: bool>(
-            ) -> &'static [[Complex<Self>; R]; S] {
-                const { &Roots::<$t, D, S, R, INV>::TABLE }
-            }
-        }
-    };
-}
-stages!(f32);
-stages!(f64);

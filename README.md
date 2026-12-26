@@ -95,8 +95,8 @@ the top of that file shows. [Its tests](src/planner/tests.rs) list the exception
   share. [Complex vectors](src/simd/complex.rs) supply their operators,
   [the vector trait](src/simd.rs) the shuffles, and [the registers](src/simd/vector.rs)
   the arithmetic.
-- [Roots](src/roots.rs) holds the root tables and the kernels that need a
-  concrete [scalar type](src/scalar.rs). [Factorization](src/factors.rs) also
+- [Roots](src/roots.rs) holds the root tables. [Statics](src/statics.rs) has the
+  table borrows that need a concrete [scalar type](src/scalar.rs). [Factorization](src/factors.rs) also
   finds the generators for Rader. [Measured choices](src/planner/measured.rs)
   lists the planner's exceptions for particular CPUs.
 

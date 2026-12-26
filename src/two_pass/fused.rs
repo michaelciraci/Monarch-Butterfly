@@ -3,14 +3,12 @@ use super::schedule::scheduled_radix;
 use super::Row;
 use crate::butterflies::{butterfly, unrolled};
 use crate::with_const::with_const;
-#[cfg(test)]
-use crate::FftScalar;
-use crate::{Complex, FftRoots, SimdBackend};
+use crate::{Complex, FftScalar, SimdBackend};
 use core::array::from_fn;
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N], &[Complex<f64>]);
 
-pub(crate) const fn select<T: FftRoots<N>, const N: usize>() -> Option<Kernel<T, N>> {
+pub(crate) const fn select<T: FftScalar, const N: usize>() -> Option<Kernel<T, N>> {
     // N is the inner length. Both SSE2 f64 directions at primes 131 and
     // 151 crossed below RustFFT on both measured Xeons.
     if !cfg!(target_arch = "x86_64") || T::Simd::LANES != 2 || !matches!(N, 130 | 150) {
@@ -19,17 +17,17 @@ pub(crate) const fn select<T: FftRoots<N>, const N: usize>() -> Option<Kernel<T,
     Some(grouped::<T, N>())
 }
 
-const fn grouped<T: FftRoots<N>, const N: usize>() -> Kernel<T, N> {
+const fn grouped<T: FftScalar, const N: usize>() -> Kernel<T, N> {
     let height = scheduled_radix(N, T::Simd::LANES).unwrap();
     with_const!(height, H => width::<T, N, H>())
 }
 
-const fn width<T: FftRoots<N>, const N: usize, const H: usize>() -> Kernel<T, N> {
+const fn width<T: FftScalar, const N: usize, const H: usize>() -> Kernel<T, N> {
     with_const!(N / H, W => run::<T, N, H, W, { W.div_ceil(4) }>)
 }
 
 #[inline(always)]
-fn run<T: FftRoots<N>, const N: usize, const H: usize, const W: usize, const GROUPS: usize>(
+fn run<T: FftScalar, const N: usize, const H: usize, const W: usize, const GROUPS: usize>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
     kernel: &[Complex<f64>],
@@ -81,10 +79,7 @@ fn fusion_scope() {
 // Exercise the grouped arithmetic even when the host uses a different plan.
 #[test]
 fn grouped_product_matches_separate_inverse() {
-    fn check<const N: usize>()
-    where
-        f64: FftRoots<N>,
-    {
+    fn check<const N: usize>() {
         let input = from_fn(|i| Complex::new((i % 7) as f64, (i % 11) as f64));
         let kernel: [_; N] = from_fn(|i| Complex::new((i % 13) as f64, -(i as f64)));
         let spectrum: [_; N] = from_fn(|i| input[i] * kernel[i]);

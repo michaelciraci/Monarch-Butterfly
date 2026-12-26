@@ -3,7 +3,7 @@
 mod kernel;
 
 use kernel::transform;
-use monarch_butterfly::{plan, FftScalar, SimdBackend, Staged};
+use monarch_butterfly::{plan, staged_transform, FftScalar, SimdBackend};
 use num_complex::Complex;
 use rustfft::{FftDirection, FftNum, FftPlanner};
 use std::{
@@ -119,7 +119,7 @@ macro_rules! catalogue {
                             size: $n,
                             rows: $n / first_radix::<$t>($n),
                             algorithm: "staged",
-                            run: <$t as Staged>::staged::<$n, INV>,
+                            run: staged_transform::<$t, $n, INV>,
                         })
                     };
                 }

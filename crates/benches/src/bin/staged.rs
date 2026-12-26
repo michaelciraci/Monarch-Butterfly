@@ -2,7 +2,7 @@
 //!
 //! FFT_SIZES picks up to 20 lengths when compiling, and FFT_TRIALS the
 //! number of paired trials against RustFFT when running.
-use monarch_butterfly::{plan, FftScalar, Staged};
+use monarch_butterfly::{plan, staged_lanes, staged_transform, FftScalar};
 use num_complex::Complex;
 use rustfft::{FftDirection, FftNum, FftPlanner};
 use std::{
@@ -13,8 +13,8 @@ use std::{
 #[path = "../../../../benches/support/mod.rs"]
 mod support;
 
-const F32: usize = <f32 as Staged>::LANES;
-const F64: usize = <f64 as Staged>::LANES;
+const F32: usize = staged_lanes::<f32>();
+const F64: usize = staged_lanes::<f64>();
 type Kernel<T> = fn(&[Complex<T>], &mut [Complex<T>]);
 
 fn measure(mut run: impl FnMut()) -> f64 {
@@ -93,7 +93,7 @@ fn length<const N: usize>(trials: usize) {
             // plan. Skip both, so that a build can cover a whole range.
             let kernel = const {
                 if plan(N, $w, size_of::<Complex<$t>>()).is_some() {
-                    Some(<$t as Staged>::staged::<N, $inv> as Kernel<$t>)
+                    Some(staged_transform::<$t, N, $inv> as Kernel<$t>)
                 } else {
                     None
                 }

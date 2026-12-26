@@ -1,10 +1,12 @@
 //! The scalar types that transforms accept.
 use crate::simd::{self, SimdBackend};
+use crate::statics::Statics;
 use num_traits::{Float, FloatConst};
 
-/// Scalar operations required by the fixed-size FFT kernels.
+/// Scalar operations required by the fixed-size FFT kernels. Only f32 and f64
+/// implement it, and `Statics` keeps other crates from adding more.
 #[doc(hidden)]
-pub trait FftScalar: Float + FloatConst {
+pub trait FftScalar: Statics + Float + FloatConst {
     const HALF: Self;
     const SQRT3_OVER_2: Self;
     /// Whether measured large-prime Rader dispatch is suitable for this scalar.
@@ -35,7 +37,7 @@ pub trait FftScalar: Float + FloatConst {
     }
 
     /// Multiplies and adds with one rounding, in hardware where possible.
-    #[allow(clippy::disallowed_methods)] // The only fallback for other scalars.
+    #[allow(clippy::disallowed_methods)] // The only fallback for targets without FMA.
     fn fused_mul_add(self, b: Self, c: Self) -> Self {
         self.mul_add(b, c)
     }

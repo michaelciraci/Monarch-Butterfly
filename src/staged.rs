@@ -9,13 +9,16 @@
 //! [`passes`] runs them and [`radix`] has the butterflies. [`large`] handles
 //! primes above `MAX_LEN`.
 use crate::factors::factorize;
+use crate::roots::round_all;
+use crate::simd::Pack;
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, SimdBackend};
-use lanes::{keeps_interleaved, Layout, Select};
-use large::{schedule, Convolution, Schedule};
+use core::marker::PhantomData;
+use interleaved::Interleaved;
+use lanes::{keeps_interleaved, Lanes};
+use large::{schedule, Schedule};
 use passes::{fixed_first, join, later, solo, solo_in_place, start, First, Start};
-use plan::chosen;
-use tables::Tables;
+use plan::{chosen, LEVELS};
 
 mod interleaved;
 mod lanes;
@@ -25,7 +28,10 @@ mod plan;
 mod radix;
 mod tables;
 
+pub use large::Convolution;
 pub use plan::{plan, FirstPass};
+pub(crate) use radix::{stage_roots, Powers};
+pub use tables::Tables;
 
 /// The large prime at a level of nesting for length n, or 0.
 const fn large_prime(mut n: usize, level: usize) -> usize {
@@ -48,149 +54,208 @@ const fn large_prime(mut n: usize, level: usize) -> usize {
     }
 }
 
-// One level of nested large primes: a convolution of length P - 1 whose own
-// first pass can use the next level.
-macro_rules! level {
-    ($t:ty, $lanes:ident, $name:ident, $level:literal, $nested:expr, $load:expr) => {
-        struct $name<const N: usize, const INV: bool>;
-        impl<const N: usize, const INV: bool> $name<N, INV> {
-            const P: usize = large_prime(N, $level);
-            const M: usize = Self::P.saturating_sub(1);
-            const TABLES: Tables<$t, Value, $lanes, N> = Tables::new(Self::M, &roots(Self::M));
-            const SCHEDULE: Schedule<N> =
-                schedule(Self::P, &Self::TABLES.order(Self::M, &$load), INV);
-            const CONVOLUTION: Convolution<$t, N> = {
-                let schedule = &Self::SCHEDULE;
-                let mut factors = [Complex::new(0.0, 0.0); N];
-                let mut i = 0;
-                while i < N {
-                    let w = schedule.factors[i];
-                    factors[i] = Complex::new(w.re as $t, w.im as $t);
-                    i += 1;
-                }
-                // Both directions share the forward inner transform.
-                Convolution::new(schedule, factors, $name::<N, false>::inner)
-            };
-
-            fn inner(data: &mut [Complex<$t>]) {
-                let first: Start<$t> = const {
-                    let plan = chosen::<$t>(Self::M, $lanes);
-                    match plan.first {
-                        FirstPass::Lanes => {
-                            with_const!(plan.radices[0], R => start::<$t, Value, $lanes, R>)
-                        }
-                        FirstPass::Solo => {
-                            with_const!(plan.radices[0], R => solo_in_place::<$t, R>)
-                        }
-                        FirstPass::Large => $nested,
-                    }
-                };
-                first(data);
-                join(
-                    const { &later::<$t, Value, $lanes, false, N>(Self::M) },
-                    const { &Self::TABLES },
-                    data,
-                );
-            }
-
-            /// Transforms one column after another, each already in load order.
-            #[inline(never)]
-            fn columns(data: &mut [Complex<$t>]) {
-                let convolution = const { &Self::CONVOLUTION };
-                for column in data.chunks_exact_mut(const { Self::P }) {
-                    convolution.run(column);
-                }
-            }
-        }
-    };
+/// The constant tables of one transform, for the `Statics` borrows.
+pub trait StagedTables<T: 'static, const N: usize> {
+    const TABLES: Tables<T, N>;
+    /// Only for large primes.
+    const CONVOLUTION: Convolution<T, N>;
 }
 
-/// FFTs of any length whose factors all have kernels.
-pub trait Staged: FftScalar {
-    /// Columns per butterfly.
-    const LANES: usize = <Self::Simd as SimdBackend<Self>>::LANES
-        / if keeps_interleaved(size_of::<Complex<Self>>()) {
-            2
-        } else {
-            1
+/// A first pass over columns whose length is a prime above `MAX_LEN`.
+trait Columns<T, const N: usize> {
+    /// How many large primes may still follow through P - 1.
+    const DEPTH: usize;
+    /// The sample in each position of a column.
+    const LOAD: [u32; N];
+    /// Transforms one column after another, each already in load order.
+    const RUN: Start<T>;
+}
+
+/// The end of the nesting.
+struct NoColumns;
+impl<T, const N: usize> Columns<T, N> for NoColumns {
+    const DEPTH: usize = 0;
+    const LOAD: [u32; N] = [0; N];
+    const RUN: Start<T> = |_| unreachable!();
+}
+
+/// One level of large primes: a convolution of length P - 1, whose own first
+/// pass can use the next level.
+struct Large<T, V, Next, const W: usize, const N: usize, const INV: bool>(
+    PhantomData<(T, V, Next)>,
+);
+
+// The convolution always runs forward transforms, so inner levels do too.
+type Third<T, V, const W: usize, const N: usize> = Large<T, V, NoColumns, W, N, false>;
+type Second<T, V, const W: usize, const N: usize> = Large<T, V, Third<T, V, W, N>, W, N, false>;
+type Outer<T, V, const W: usize, const N: usize, const INV: bool> =
+    Large<T, V, Second<T, V, W, N>, W, N, INV>;
+
+impl<
+        T: FftScalar,
+        V: Lanes<T, W>,
+        Next: Columns<T, N>,
+        const W: usize,
+        const N: usize,
+        const INV: bool,
+    > Large<T, V, Next, W, N, INV>
+{
+    const P: usize = large_prime(N, LEVELS - Next::DEPTH);
+    const M: usize = Self::P.saturating_sub(1);
+    const SCHEDULE: Schedule<N> =
+        schedule(Self::P, &Self::TABLES.order(Self::M, W, &Next::LOAD), INV);
+
+    /// The transform of length P - 1.
+    fn inner(data: &mut [Complex<T>]) {
+        let first: Start<T> = const {
+            let plan = chosen::<T>(Self::M, W);
+            match plan.first {
+                FirstPass::Lanes => with_const!(plan.radices[0], R => start::<T, V, W, R>),
+                FirstPass::Solo => with_const!(plan.radices[0], R => solo_in_place::<T, R>),
+                FirstPass::Large => Next::RUN,
+            }
         };
+        first(data);
+        join(
+            const { &later::<T, V, W, false, N>(Self::M) },
+            T::tables::<Self, N>(),
+            data,
+        );
+    }
 
-    fn staged<const N: usize, const INV: bool>(x: &[Complex<Self>], y: &mut [Complex<Self>]);
+    #[inline(never)]
+    fn columns(data: &mut [Complex<T>]) {
+        let convolution = T::convolution::<Self, N>();
+        let p = const { Self::P };
+        for column in data.chunks_exact_mut(p) {
+            convolution.run(column);
+        }
+    }
 }
 
-macro_rules! implement {
-    ($t:ident) => {
-        mod $t {
-            use super::*;
-            type Value = <Select<{ keeps_interleaved(size_of::<Complex<$t>>()) }> as Layout<$t>>::Value;
-            const W: usize = <$t as Staged>::LANES;
-
-            const fn roots<const N: usize>(n: usize) -> [Complex<$t>; N] {
-                let mut roots = [Complex::new(0.0, 0.0); N];
-                let mut i = 0;
-                while i < n {
-                    let root = super::large::root(i, n);
-                    roots[i] = Complex::new(root.re as $t, root.im as $t);
-                    i += 1;
-                }
-                roots
-            }
-
-            level!($t, W, Third, 3, unreachable!(), [0; N]);
-            level!($t, W, Second, 2, Third::<N, false>::columns, Third::<N, false>::SCHEDULE.load);
-            level!($t, W, Outer, 1, Second::<N, false>::columns, Second::<N, false>::SCHEDULE.load);
-
-            /// A first pass with a prime above `MAX_LEN`.
-            #[inline(never)]
-            fn large_first<const N: usize, const INV: bool>(
-                input: &[Complex<$t>],
-                output: &mut [Complex<$t>],
-                blocks: &[u32],
-            ) {
-                let load = const { &Outer::<N, INV>::SCHEDULE.load };
-                let p = const { Outer::<N, INV>::P };
-                assert!(input.len() == blocks.len() * p);
-                for (c, &block) in blocks.iter().enumerate() {
-                    let column = &mut output[block as usize..][..p];
-                    for (y, &i) in column.iter_mut().zip(load) {
-                        *y = input[c + i as usize * blocks.len()];
-                    }
-                    Outer::<N, INV>::columns(column);
-                }
-            }
-
-            impl Staged for $t {
-                fn staged<const N: usize, const INV: bool>(
-                    x: &[Complex<Self>],
-                    y: &mut [Complex<Self>],
-                ) {
-                    assert!(x.len() == N && y.len() == N);
-                    // Selecting in a const block instantiates one first pass.
-                    let first: First<$t> = const {
-                        let plan = chosen::<$t>(N, W);
-                        match plan.first {
-                            FirstPass::Lanes => with_const!(
-                                plan.radices[0], R => fixed_first::<$t, Value, W, R, INV, N>
-                            ),
-                            FirstPass::Solo => {
-                                with_const!(plan.radices[0], R => solo::<$t, R, INV>)
-                            }
-                            FirstPass::Large => large_first::<N, INV>,
-                        }
-                    };
-                    // Borrow the tables where the scalar is concrete, or LLVM
-                    // may copy them to the stack.
-                    let tables = const { &Tables::<$t, Value, W, N>::new(N, &roots(N)) };
-                    let later = const { &later::<$t, Value, W, INV, N>(N) };
-                    first(x, y, &tables.blocks[..const { N / chosen::<$t>(N, W).radices[0] }]);
-                    join(later, tables, y);
-                }
-            }
-        }
+impl<
+        T: FftScalar,
+        V: Lanes<T, W>,
+        Next: Columns<T, N>,
+        const W: usize,
+        const N: usize,
+        const INV: bool,
+    > StagedTables<T, N> for Large<T, V, Next, W, N, INV>
+{
+    const TABLES: Tables<T, N> = Tables::new::<V, W>(Self::M, &roots(Self::M));
+    const CONVOLUTION: Convolution<T, N> = {
+        let schedule = &Self::SCHEDULE;
+        // Both directions share the forward inner transform.
+        let inner = Large::<T, V, Next, W, N, false>::inner;
+        Convolution::new(schedule, round_all(&schedule.factors), inner)
     };
 }
-implement!(f32);
-implement!(f64);
+
+impl<
+        T: FftScalar,
+        V: Lanes<T, W>,
+        Next: Columns<T, N>,
+        const W: usize,
+        const N: usize,
+        const INV: bool,
+    > Columns<T, N> for Large<T, V, Next, W, N, INV>
+{
+    const DEPTH: usize = Next::DEPTH + 1;
+    const LOAD: [u32; N] = Self::SCHEDULE.load;
+    const RUN: Start<T> = Self::columns;
+}
+
+const fn roots<T: FftScalar, const N: usize>(n: usize) -> [Complex<T>; N] {
+    let mut roots = [Complex::new(0.0, 0.0); N];
+    let mut i = 0;
+    while i < n {
+        roots[i] = large::root(i, n);
+        i += 1;
+    }
+    round_all(&roots)
+}
+
+/// A first pass with a prime above `MAX_LEN`.
+#[inline(never)]
+fn large_first<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, const INV: bool>(
+    input: &[Complex<T>],
+    output: &mut [Complex<T>],
+    blocks: &[u32],
+) {
+    let load = const { &Outer::<T, V, W, N, INV>::SCHEDULE.load };
+    let p = const { Outer::<T, V, W, N, INV>::P };
+    assert!(input.len() == blocks.len() * p);
+    for (c, &block) in blocks.iter().enumerate() {
+        let column = &mut output[block as usize..][..p];
+        for (y, &i) in column.iter_mut().zip(load) {
+            *y = input[c + i as usize * blocks.len()];
+        }
+        Outer::<T, V, W, N, INV>::columns(column);
+    }
+}
+
+/// The tables of the transform of length N itself.
+struct Whole<V, const W: usize>(PhantomData<V>);
+impl<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize> StagedTables<T, N>
+    for Whole<V, W>
+{
+    const TABLES: Tables<T, N> = Tables::new::<V, W>(N, &roots(N));
+    const CONVOLUTION: Convolution<T, N> = panic!("only large primes have one");
+}
+
+/// The staged transform with W samples per value V.
+fn engine<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize, const INV: bool>(
+    x: &[Complex<T>],
+    y: &mut [Complex<T>],
+) {
+    assert!(x.len() == N && y.len() == N);
+    // Selecting in a const block instantiates one first pass.
+    let first: First<T> = const {
+        let plan = chosen::<T>(N, W);
+        match plan.first {
+            FirstPass::Lanes => {
+                with_const!(plan.radices[0], R => fixed_first::<T, V, W, R, INV, N>)
+            }
+            FirstPass::Solo => with_const!(plan.radices[0], R => solo::<T, R, INV>),
+            FirstPass::Large => large_first::<T, V, W, N, INV>,
+        }
+    };
+    let tables = T::tables::<Whole<V, W>, N>();
+    let later = const { &later::<T, V, W, INV, N>(N) };
+    first(
+        x,
+        y,
+        &tables.blocks[..const { N / chosen::<T>(N, W).radices[0] }],
+    );
+    join(later, tables, y);
+}
+
+/// Columns per butterfly.
+pub const fn lanes<T: FftScalar>() -> usize {
+    if keeps_interleaved(size_of::<Complex<T>>()) {
+        T::Simd::LANES / 2
+    } else {
+        T::Simd::LANES
+    }
+}
+
+/// An FFT of any length whose factors all have kernels.
+#[inline(always)]
+pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
+    x: &[Complex<T>],
+    y: &mut [Complex<T>],
+) {
+    // Stable Rust needs literal widths.
+    let run: fn(&[Complex<T>], &mut [Complex<T>]) = const {
+        match (keeps_interleaved(size_of::<Complex<T>>()), lanes::<T>()) {
+            (true, 4) => engine::<T, Interleaved<T>, 4, N, INV>,
+            (false, 2) => engine::<T, Pack<T, T::Simd>, 2, N, INV>,
+            (false, 4) => engine::<T, Pack<T, T::Simd>, 4, N, INV>,
+            _ => panic!("unexpected vector width"),
+        }
+    };
+    run(x, y);
+}
 
 #[cfg(test)]
 mod tests {
@@ -209,8 +274,8 @@ mod tests {
             let single = x.map(|z| Complex::new(z.re as f32, z.im as f32));
             let mut y = [Complex::new(f64::NAN, f64::NAN); N];
             let mut y32 = [Complex::new(f32::NAN, f32::NAN); N];
-            f64::staged::<N, INV>(&x, &mut y);
-            f32::staged::<N, INV>(&single, &mut y32);
+            transform::<f64, N, INV>(&x, &mut y);
+            transform::<f32, N, INV>(&single, &mut y32);
             for k in 0..N {
                 let mut sum = Complex::new(0.0, 0.0);
                 for (i, &z) in x.iter().enumerate() {

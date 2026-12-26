@@ -6,7 +6,7 @@ use crate::factors::factorize;
 use crate::primes::PrimeButterfly;
 use crate::roots::scalar_twiddle;
 use crate::simd::{ComplexVector, Pack};
-use crate::{FftRoots, ScalarBackend};
+use crate::{FftScalar, ScalarBackend};
 use core::array::from_fn;
 use core::mem::MaybeUninit;
 use num_complex::Complex;
@@ -171,7 +171,7 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
 
     /// Combines groups of `R` transforms into transforms of length `len`.
     #[inline(always)]
-    fn stage<T: FftRoots<N>, const R: usize>(data: &mut Split<T, N>, len: usize) {
+    fn stage<T: FftScalar, const R: usize>(data: &mut Split<T, N>, len: usize) {
         let columns = len / R;
         for start in (0..N).step_by(len) {
             for column in 0..columns {
@@ -198,7 +198,7 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     }
 
     #[inline(always)]
-    fn run_stage<T: FftRoots<N>, const STAGE: usize>(data: &mut Split<T, N>) {
+    fn run_stage<T: FftScalar, const STAGE: usize>(data: &mut Split<T, N>) {
         let len = const { Self::LENGTHS[STAGE] };
         match const { Self::RADICES[STAGE] } {
             1 => {}
@@ -227,7 +227,7 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     }
 
     #[inline(always)]
-    pub(crate) fn split<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
+    pub(crate) fn split<T: FftScalar>(input: Split<T, N>) -> Split<T, N> {
         let mut data = Split {
             re: from_fn(|i| input.re[Self::DIGIT_REVERSED[i]]),
             im: from_fn(|i| input.im[Self::DIGIT_REVERSED[i]]),

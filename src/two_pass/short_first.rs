@@ -5,7 +5,7 @@ use super::Row;
 use crate::butterflies::has_butterfly;
 use crate::butterflies::{array_butterfly, unrolled, RADICES};
 use crate::with_const::with_const;
-use crate::{Complex, FftRoots, SimdBackend};
+use crate::{Complex, FftScalar, SimdBackend};
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
@@ -45,7 +45,7 @@ const fn selected_height(n: usize, lanes: usize) -> Option<usize> {
 
 // Resolve both dimensions in const evaluation. Only the selected pair
 // reaches the runtime kernel, even in a build using just one length.
-pub(super) const fn select<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+pub(super) const fn select<T: FftScalar, const N: usize, const INVERSE: bool>(
 ) -> Option<Kernel<T, N>> {
     if !AVX && !crate::planner::sse2_short(N, T::Simd::LANES) {
         return None;
@@ -59,7 +59,7 @@ pub(super) const fn select<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 }
 
 const fn select_width<
-    T: FftRoots<N>,
+    T: FftScalar,
     const N: usize,
     const INVERSE: bool,
     const H: usize,
@@ -105,7 +105,7 @@ fn covers_every_mixed_shape() {
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn apply<
-    T: FftRoots<N>,
+    T: FftScalar,
     const N: usize,
     const INVERSE: bool,
     const H: usize,

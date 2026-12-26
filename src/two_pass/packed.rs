@@ -2,7 +2,7 @@
 use super::Row;
 use crate::butterflies::{butterfly, odd_pair};
 use crate::with_const::with_const;
-use crate::{Complex, FftRoots};
+use crate::{Complex, FftRoots, FftScalar};
 use core::array::from_fn;
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
@@ -26,7 +26,7 @@ pub(crate) const fn supports(n: usize) -> bool {
     height(n).is_some()
 }
 
-pub(crate) const fn kernel<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
+pub(crate) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>(
 ) -> Option<Kernel<T, N>> {
     match height(N) {
         Some(4) => Some(with_const!(N / 4, W => transform::<T, N, INVERSE, 4, W, { W / 2 }>)),
@@ -36,7 +36,7 @@ pub(crate) const fn kernel<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 }
 
 fn transform<
-    T: FftRoots<N>,
+    T: FftScalar,
     const N: usize,
     const INV: bool,
     const H: usize,
@@ -60,12 +60,12 @@ fn transform<
     // Symmetric input pairs contribute to both k and W-k. Keep the
     // frequency loop rolled and read contiguous coefficients per bin.
     let roots = &const {
-        let mut table = [[T::VALUES[0]; HALF]; HALF];
+        let mut table = [[<T as FftRoots<N>>::VALUES[0]; HALF]; HALF];
         let mut i = 0;
         while i < HALF {
             let mut j = 0;
             while j < HALF {
-                table[i][j] = T::VALUES[((i + 1) * (j + 1) % W) * (N / W)];
+                table[i][j] = <T as FftRoots<N>>::VALUES[((i + 1) * (j + 1) % W) * (N / W)];
                 j += 1;
             }
             i += 1;

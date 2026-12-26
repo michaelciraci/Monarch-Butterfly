@@ -1,10 +1,10 @@
 //! The first pass, which transposes, and the later ones, which run in place.
 use super::lanes::{arrange, Lanes};
 use super::plan::{chosen, length_before, FirstPass, MAX_PASSES};
-use super::radix::{written, Port, Work};
+use super::radix::{run, written, Port, Work};
 use super::tables::Tables;
 use crate::with_const::with_const;
-use crate::{Complex, FftRoots, FftScalar};
+use crate::{Complex, FftScalar};
 use core::mem::MaybeUninit;
 
 // Finish the early passes on one block of this size before the next block.
@@ -84,7 +84,7 @@ fn first<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize, const INV
         // The input is immutable, so the last group can repeat columns.
         let base = base.min(columns - W);
         port.base = base;
-        V::run::<R, INV, _>(&mut port, &mut work);
+        run::<T, V, W, R, INV, _>(&mut port, &mut work);
         // SAFETY: Kernels write every bin.
         let bins = unsafe { written(&port.bins) };
         let blocks: &[u32; W] = blocks[base..].first_chunk().unwrap();
@@ -94,7 +94,7 @@ fn first<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize, const INV
 
 /// `first` with a standalone kernel, one column at a time.
 #[inline(never)]
-pub(super) fn solo<T: FftRoots<R>, const R: usize, const INV: bool>(
+pub(super) fn solo<T: FftScalar, const R: usize, const INV: bool>(
     input: &[Complex<T>],
     output: &mut [Complex<T>],
     blocks: &[u32],
@@ -114,7 +114,7 @@ pub(super) type Start<T> = fn(&mut [Complex<T>]);
 
 /// `solo` for samples that are already in block order.
 #[inline(never)]
-pub(super) fn solo_in_place<T: FftRoots<R>, const R: usize>(data: &mut [Complex<T>]) {
+pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>]) {
     let mut samples = [Complex::new(T::zero(), T::zero()); R];
     for block in data.as_chunks_mut::<R>().0 {
         samples.copy_from_slice(block);
@@ -132,7 +132,7 @@ pub(super) fn start<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize
     let mut work = [MaybeUninit::uninit(); R];
     let mut run = |data: &[Complex<T>]| {
         let mut bins = read_rows::<T, V, W, R>(data);
-        V::run::<R, false, _>(&mut bins, &mut work);
+        run::<T, V, W, R, false, _>(&mut bins, &mut work);
         bins
     };
     // Transform an overlapping last group before its blocks are overwritten.
@@ -258,7 +258,7 @@ fn pad<T: FftScalar, V: Lanes<T, W>, const W: usize, const R: usize, const INV: 
             *v = unsafe { v.rotate::<INV>(arrange(&roots, V::SPLIT).as_ptr()) };
         }
     }
-    V::run::<R, INV, _>(&mut bins, &mut work);
+    run::<T, V, W, R, INV, _>(&mut bins, &mut work);
     for (r, v) in bins.iter().enumerate() {
         v.store(&mut row);
         block[r * len..][..len].copy_from_slice(&row[..len]);
@@ -305,7 +305,7 @@ fn pass<
                 roots: edges,
                 bins: &mut bins,
             };
-            V::run::<R, INV, _>(&mut port, &mut work);
+            run::<T, V, W, R, INV, _>(&mut port, &mut work);
         }
         for g in 0..len / W {
             let mut port = Group::<T, V, W, R, INV, IN, OUT, false> {
@@ -316,7 +316,7 @@ fn pass<
                 roots: unsafe { twiddles.get_unchecked(g * group..(g + 1) * group) },
                 bins: &mut bins,
             };
-            V::run::<R, INV, _>(&mut port, &mut work);
+            run::<T, V, W, R, INV, _>(&mut port, &mut work);
         }
         if partial && len > W {
             // SAFETY: The kernel for the edge wrote every bin.
@@ -497,9 +497,9 @@ pub(super) const fn later<
 
 /// Run every pass after the first in place, on samples in block order.
 #[inline(always)]
-pub(super) fn join<T: FftScalar, V, const W: usize, const N: usize>(
+pub(super) fn join<T: FftScalar, const N: usize>(
     later: &Later<T>,
-    tables: &Tables<T, V, W, N>,
+    tables: &Tables<T, N>,
     y: &mut [Complex<T>],
 ) {
     let run = |step: &Step<T>, data: &mut [Complex<T>]| {

@@ -16,25 +16,26 @@ const fn push<T: Copy, const N: usize>(out: &mut Flat<T, N>, at: &mut usize, val
 /// Interleaved values store both rows of each `Rotation`, and split ones the
 /// first. Blocks shorter than W keep plain roots.
 #[repr(C, align(64))]
-pub(super) struct Tables<T, V, const W: usize, const N: usize> {
+pub struct Tables<T, const N: usize> {
     pub(super) twiddles: Flat<T, N>,
     /// The last W columns of passes that do not divide into full vectors, or
     /// all of them in natural order if there are fewer than W.
     pub(super) edges: Flat<T, N>,
     /// Output block for each column of the first pass.
     pub(super) blocks: [u32; N],
-    lanes: core::marker::PhantomData<V>,
 }
 
-impl<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize> Tables<T, V, W, N> {
+impl<T: FftScalar, const N: usize> Tables<T, N> {
     /// Tables for length n, given its real and imaginary roots.
-    pub(super) const fn new(n: usize, roots: &[Complex<T>; N]) -> Self {
+    pub(super) const fn new<V: Lanes<T, W>, const W: usize>(
+        n: usize,
+        roots: &[Complex<T>; N],
+    ) -> Self {
         let plan = chosen::<T>(n, W);
         let mut out = Self {
             twiddles: [[roots[0]; N]; 2],
             edges: [[roots[0]; N]; 2],
             blocks: [0; N],
-            lanes: core::marker::PhantomData,
         };
         let mut len = plan.radices[0];
         let (mut at, mut edge, mut s) = (0, 0, 1);
@@ -99,8 +100,8 @@ impl<T: FftScalar, V: Lanes<T, W>, const W: usize, const N: usize> Tables<T, V, 
 
     /// The sample each position starts with when the first pass is in place.
     /// `load` orders the samples within a column for a nested large prime.
-    pub(super) const fn order(&self, n: usize, load: &[u32; N]) -> [u32; N] {
-        let plan = chosen::<T>(n, W);
+    pub(super) const fn order(&self, n: usize, lanes: usize, load: &[u32; N]) -> [u32; N] {
+        let plan = chosen::<T>(n, lanes);
         let mut order = [0; N];
         let mut i = 0;
         while i < n {
