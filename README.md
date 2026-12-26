@@ -14,7 +14,7 @@ use monarch_butterfly::{fft, ifft, Complex};
 let input = [Complex::new(1.0_f32, 0.0); 8];
 let mut output = [Complex::ZERO; 8];
 
-fft::<8, _>(&input, &mut output);
+fft::<8, f32>(&input, &mut output);
 ```
 
 Batched FFTs are supported (for an FFT length of 40, passing in a input and output slice of length 160 will do 4 FFTs).
