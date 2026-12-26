@@ -59,8 +59,8 @@ jobs:
           rustup target add thumbv7em-none-eabihf
           cargo build --target thumbv7em-none-eabihf
 
-  # Checks for the benchmark code. Timing runs elsewhere.
-  benchmarks:
+  # Lengths above 200 use the staged engine.
+  large:
     strategy:
       fail-fast: false
       matrix:
@@ -68,16 +68,16 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_BUILD_JOBS: "1"
+      # The accuracy test keeps whole transforms in arrays.
+      RUST_MIN_STACK: "16777216"
     steps:
       - uses: actions/checkout@v4
-      - name: Check report calculations
-        run: python3 -B -m unittest discover -s crates/benches
-      - name: Check the staged engine
+      - name: Run library tests in release mode
+        run: cargo test --release --lib
+      - name: Check lengths above 200
         run: |
-          cargo test --release --lib
-          FFT_SIZES=243,256,343,512,611,1024,1155,2048,2310,4096,5555,8192,16384,45000 cargo test --release --locked --manifest-path crates/benches/Cargo.toml --bin staged
-      - name: Check public lengths above 200
-        run: FFT_SIZES=201,202,210,222,240,256,343,398,611,769,1000,2879,4099,1155,2048,5555,16384 cargo test --release --test accuracy
+          FFT_SIZES=201,202,210,222,240,243,256,343,398,512,611,769 cargo test --release --test accuracy
+          FFT_SIZES=1000,1024,1155,2048,2310,2879,4096,4099,5555,8192,16384,45000 cargo test --release --test accuracy
 
   arm:
     runs-on: ubuntu-24.04-arm

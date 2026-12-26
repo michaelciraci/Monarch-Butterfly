@@ -97,3 +97,26 @@ fn matches_rustfft() {
         check
     );
 }
+
+fn run_on_heap<const N: usize, T: FftScalar>() {
+    let input = vec![Complex::new(T::one(), T::zero()); N];
+    let mut output = input.clone();
+    fft::<N, T>(&input, &mut output);
+    ifft::<N, T>(&input, &mut output);
+    std::hint::black_box(output);
+}
+
+fn run_both<const N: usize>() {
+    run_on_heap::<N, f32>();
+    run_on_heap::<N, f64>();
+}
+
+#[test]
+fn runs_on_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| support::for_sizes!("8,97,192,200", run_both))
+        .unwrap()
+        .join()
+        .unwrap();
+}

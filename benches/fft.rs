@@ -118,7 +118,7 @@ fn run<const N: usize>(trial: Option<usize>) {
 }
 
 fn main() {
-    // CI alternates the order across launches and saves the raw timings.
+    // FFT_TRIAL prints CSV and alternates which library runs first.
     let trial = std::env::var("FFT_TRIAL").ok().map(|n| n.parse().unwrap());
     if trial.is_none() {
         println!("Time in ns per transform. Ratios below 1 favor Monarch.");

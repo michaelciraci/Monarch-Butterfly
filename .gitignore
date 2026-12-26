@@ -1,5 +1,3 @@
 target/
 Cargo.lock
-!crates/benches/Cargo.lock
 .DS_Store
-crates/benches/results/
