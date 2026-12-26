@@ -3,9 +3,14 @@ use super::schedule::plan_radix;
 #[cfg(target_arch = "x86_64")]
 use super::short_first;
 use super::{single, Row};
-use crate::butterflies::{butterflies, butterfly, unrolled};
+use crate::butterflies::{butterfly, unrolled};
+use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar, SimdBackend};
 use core::array::from_fn;
+
+type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+type TryTiles<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]) -> bool;
 
 #[inline(always)]
 fn load<T: FftScalar, const N: usize>(input: &[Complex<T>; N], offset: usize) -> Row<T> {
@@ -51,29 +56,23 @@ pub(super) fn apply<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    macro_rules! select_height {
-        ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
-            const {
-                let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match plan_radix(N, T::Simd::LANES, RADER_INNER) {
-                    $(Some($h) => plan::<T, N, INVERSE, RADER_INNER, $h, { ($h as usize).div_ceil(4) }>,)+
-                    _ => |_, _| unreachable!(),
-                };
-                kernel
-            }
-        };
-    }
-    let kernel = const {
-        let default = butterflies!(select_height, at);
+    let kernel: Kernel<T, N> = const {
         #[cfg(target_arch = "x86_64")]
-        let default = if RADER_INNER {
-            default
+        let short = if RADER_INNER {
+            None
         } else {
-            match short_first::select::<T, N, INVERSE>() {
-                Some(schedule) => schedule,
-                None => default,
-            }
+            short_first::select::<T, N, INVERSE>()
         };
-        default
+        #[cfg(not(target_arch = "x86_64"))]
+        let short: Option<Kernel<T, N>> = None;
+        match (short, plan_radix(N, T::Simd::LANES, RADER_INNER)) {
+            (Some(kernel), _) => kernel,
+            (None, Some(height)) => {
+                with_const!(height, H => plan::<T, N, INVERSE, RADER_INNER, H, { H.div_ceil(4) }>)
+            }
+            // The compiler also evaluates this for lengths that never get here.
+            (None, None) => |_, _| unreachable!(),
+        }
     };
     kernel(input, output)
 }
@@ -92,43 +91,23 @@ fn plan<
 ) {
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     {
-        // Resolve both array dimensions before instantiating the tiled passes.
-        macro_rules! select_tiles {
-            ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
-                const {
-                    let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) -> bool = match N / HEIGHT {
-                        $($w => T::try_tiles::<INVERSE, HEIGHT, $w>,)+
-                        _ => unreachable!(),
-                    };
-                    kernel
-                }
-            };
-        }
-        let try_tiles = butterflies!(select_tiles, at);
+        let try_tiles: TryTiles<T, N> =
+            const { with_const!(N / HEIGHT, W => T::try_tiles::<INVERSE, HEIGHT, W>) };
         if try_tiles(input, output) {
             return;
         }
     }
-    macro_rules! select_width {
-        ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
-            const {
-                let kernel: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = match N / HEIGHT {
-                    $($w => if single::preferred(N, T::Simd::LANES, RADER_INNER) {
-                        if RADER_INNER && crate::planner::sse2_rader_columns(N, T::Simd::LANES) {
-                            single::apply::<T, N, INVERSE, HEIGHT, $w, true>
-                        } else {
-                            single::apply::<T, N, INVERSE, HEIGHT, $w, false>
-                        }
-                    } else {
-                        compose::<T, N, INVERSE, HEIGHT, $w, GROUPS, { ($w as usize).div_ceil(4) }>
-                    },)+
-                    _ => unreachable!(),
-                };
-                kernel
-            }
-        };
-    }
-    let kernel = butterflies!(select_width, at);
+    let kernel: Kernel<T, N> = const {
+        if !single::preferred(N, T::Simd::LANES, RADER_INNER) {
+            with_const!(N / HEIGHT, W => {
+                compose::<T, N, INVERSE, HEIGHT, W, GROUPS, { W.div_ceil(4) }>
+            })
+        } else if RADER_INNER && crate::planner::sse2_rader_columns(N, T::Simd::LANES) {
+            with_const!(N / HEIGHT, W => single::apply::<T, N, INVERSE, HEIGHT, W, true>)
+        } else {
+            with_const!(N / HEIGHT, W => single::apply::<T, N, INVERSE, HEIGHT, W, false>)
+        }
+    };
     kernel(input, output)
 }
 

@@ -33,28 +33,8 @@ pub enum FirstPass {
 
 /// Primes whose standalone kernels can run a first pass. One column fills
 /// whole vectors by itself, so these need no minimum number of columns.
-pub(super) const SOLO: [usize; 48] = {
-    let mut primes = [1; 48];
-    let (mut n, mut count) = (29, 0);
-    while n <= crate::MAX_LEN {
-        if is_prime(n) {
-            primes[count] = n;
-            count += 1;
-        }
-        n += 2;
-    }
-    primes
-};
-
-pub(super) const fn solo_slot(r: usize) -> Option<usize> {
-    let mut slot = 0;
-    while slot < SOLO.len() {
-        if r > 1 && SOLO[slot] == r {
-            return Some(slot);
-        }
-        slot += 1;
-    }
-    None
+const fn has_solo(r: usize) -> bool {
+    r >= 29 && r <= crate::MAX_LEN && is_prime(r)
 }
 
 // Work per point in the units of `cost`, fitted to the standalone primes.
@@ -119,7 +99,7 @@ const fn nested_plan(n: usize, lanes: usize, bytes: usize, levels: usize) -> Opt
                     + 30 * (len.next_multiple_of(lanes) - len) / len;
                 radices[count] = len;
             }
-            if solo_slot(len).is_some() && solo_cost(len) < costs[count] {
+            if has_solo(len) && solo_cost(len) < costs[count] {
                 costs[count] = solo_cost(len);
                 radices[count] = len;
                 firsts[count] = FirstPass::Solo;

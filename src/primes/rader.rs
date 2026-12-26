@@ -1,7 +1,7 @@
 //! Prime transforms via cyclic convolution.
 use crate::factors::{factorize, generator, smallest_factor};
 use crate::fallback::Split;
-use crate::planner::{supports_rader, InnerFft, RADER_PLANS};
+use crate::planner::{supports_rader, InnerFft, HAS_RADER};
 use crate::roots::Roots;
 use crate::simd::{gather, mul_add};
 use crate::{two_pass, Complex, FftRoots, FftScalar, SimdBackend, MAX_SIMD_LANES};
@@ -51,7 +51,7 @@ impl RaderProduct for f32 {
 }
 
 impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
-    const ACTIVE: bool = RADER_PLANS.slot[N] != usize::MAX || (N >= 160 && supports_rader(N));
+    const ACTIVE: bool = HAS_RADER[N] || (N >= 160 && supports_rader(N));
     const LEN: usize = if N > 1 { N - 1 } else { 1 };
 
     const NEED_POWERS: bool = Self::ACTIVE || crate::planner::supports_cyclic(N);

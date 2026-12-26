@@ -1,9 +1,9 @@
 //! The first pass, which transposes, and the later ones, which run in place.
 use super::lanes::{arrange, Lanes};
 use super::plan::{chosen, length_before, FirstPass, MAX_PASSES};
-use super::radix::{direct_slot, with_rader_slots, written, Port, Work, DIRECT};
+use super::radix::{written, Port, Work};
 use super::tables::Tables;
-use crate::planner::RADER_PLANS;
+use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar};
 use core::mem::MaybeUninit;
 
@@ -392,32 +392,6 @@ pub(super) fn fixed_first<
     first::<T, V, W, R, INV>(input, output, blocks);
 }
 
-// The only literals: one arm per radix kernel. Selecting in a const block
-// instantiates the radices a length uses and no others.
-macro_rules! radices {
-    ($radix:expr, $kernel:ident) => {
-        with_rader_slots!(select_radix
-            [2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 23 24 25 28 29 31]
-            $radix, $kernel)
-    };
-}
-macro_rules! select_radix {
-    ([$($slot:literal)*] [$($direct:literal)*] [$($r:literal)*] $radix:expr, $kernel:ident) => {
-        match $radix {
-            $($r => $kernel!($r),)*
-            // Longer primes use Rader, or a direct kernel if it does not apply.
-            p => match direct_slot(p) {
-                $(Some($direct) => $kernel!({ DIRECT[$direct] }),)*
-                _ => match RADER_PLANS.slot[p] {
-                    $($slot => $kernel!({ RADER_PLANS.inner[$slot] + 1 }),)*
-                    _ => panic!("missing radix kernel"),
-                },
-            },
-        }
-    };
-}
-pub(super) use {radices, select_radix};
-
 pub(super) struct Later<T: FftScalar> {
     count: usize,
     steps: [Step<T>; MAX_PASSES],
@@ -433,6 +407,28 @@ struct Step<T: FftScalar> {
     /// Ranges of the tables.
     twiddles: (usize, usize),
     edges: (usize, usize),
+}
+
+/// The function for pass s, compiled for its length if `fixed`.
+const fn select_pass<
+    T: FftScalar,
+    V: Lanes<T, W>,
+    const W: usize,
+    const R: usize,
+    const INV: bool,
+    const IN: bool,
+    const OUT: bool,
+    const N: usize,
+>(
+    s: usize,
+    fixed: bool,
+) -> Pass<T> {
+    match s {
+        1 if fixed => fixed_pass::<T, V, W, R, INV, IN, OUT, N, 1>,
+        2 if fixed => fixed_pass::<T, V, W, R, INV, IN, OUT, N, 2>,
+        3 if fixed => fixed_pass::<T, V, W, R, INV, IN, OUT, N, 3>,
+        _ => shared_pass::<T, V, W, R, INV, IN, OUT>,
+    }
 }
 
 /// Every pass after the first, for length n.
@@ -466,24 +462,6 @@ pub(super) const fn later<
     let mut s = 1;
     while s < plan.passes {
         let out = V::SPLIT && len.is_multiple_of(W) && s + 1 < plan.passes;
-        macro_rules! next {
-            ($r:expr) => {
-                match (split, out) {
-                    (true, true) => next!($r, true, true),
-                    (true, false) => next!($r, true, false),
-                    (false, true) => next!($r, false, true),
-                    (false, false) => next!($r, false, false),
-                }
-            };
-            ($r:expr, $in:literal, $out:literal) => {
-                match s {
-                    1 if fixed => fixed_pass::<T, V, W, $r, INV, $in, $out, N, 1> as Pass<T>,
-                    2 if fixed => fixed_pass::<T, V, W, $r, INV, $in, $out, N, 2>,
-                    3 if fixed => fixed_pass::<T, V, W, $r, INV, $in, $out, N, 3>,
-                    _ => shared_pass::<T, V, W, $r, INV, $in, $out>,
-                }
-            };
-        }
         let radix = plan.radices[s];
         let twiddles = at + len / W * W * (radix - 1) * V::ROWS;
         let edges = edge
@@ -495,7 +473,12 @@ pub(super) const fn later<
                 W * (radix - 1) * V::ROWS
             };
         steps[s - 1] = Step {
-            pass: radices!(radix, next),
+            pass: with_const!(radix, R => match (split, out) {
+                (true, true) => select_pass::<T, V, W, R, INV, true, true, N>(s, fixed),
+                (true, false) => select_pass::<T, V, W, R, INV, true, false, N>(s, fixed),
+                (false, true) => select_pass::<T, V, W, R, INV, false, true, N>(s, fixed),
+                (false, false) => select_pass::<T, V, W, R, INV, false, false, N>(s, fixed),
+            }),
             len,
             joined: len * radix,
             twiddles: (at, twiddles),

@@ -198,42 +198,46 @@ impl<const N: usize, const INVERSE: bool> CooleyTukey<N, INVERSE> {
     }
 
     #[inline(always)]
+    fn run_stage<T: FftRoots<N>, const STAGE: usize>(data: &mut Split<T, N>) {
+        let len = const { Self::LENGTHS[STAGE] };
+        match const { Self::RADICES[STAGE] } {
+            1 => {}
+            2 => Self::stage::<T, 2>(data, len),
+            3 => Self::stage::<T, 3>(data, len),
+            4 => Self::stage::<T, 4>(data, len),
+            5 => Self::stage::<T, 5>(data, len),
+            7 => Self::stage::<T, 7>(data, len),
+            9 => Self::stage::<T, 9>(data, len),
+            11 => Self::stage::<T, 11>(data, len),
+            13 => Self::stage::<T, 13>(data, len),
+            prime => {
+                // Only one factor can be this large, so it comes first.
+                assert!(STAGE == 0);
+                let mut buffer = CooleyBuffer::from_split(*data);
+                for start in (0..N).step_by(prime) {
+                    PrimeButterfly::<T, N, INVERSE>::combine_in_place::<T::Simd>(
+                        &mut buffer,
+                        start,
+                        prime,
+                    );
+                }
+                *data = buffer.into_split();
+            }
+        }
+    }
+
+    #[inline(always)]
     pub(crate) fn split<T: FftRoots<N>>(input: Split<T, N>) -> Split<T, N> {
         let mut data = Split {
             re: from_fn(|i| input.re[Self::DIGIT_REVERSED[i]]),
             im: from_fn(|i| input.im[Self::DIGIT_REVERSED[i]]),
         };
-        // Stable Rust needs literal radices.
-        macro_rules! stages {
-            ($($stage:literal)*) => {$(
-                let len = const { Self::LENGTHS[$stage] };
-                match const { Self::RADICES[$stage] } {
-                    1 => {}
-                    2 => Self::stage::<T, 2>(&mut data, len),
-                    3 => Self::stage::<T, 3>(&mut data, len),
-                    4 => Self::stage::<T, 4>(&mut data, len),
-                    5 => Self::stage::<T, 5>(&mut data, len),
-                    7 => Self::stage::<T, 7>(&mut data, len),
-                    9 => Self::stage::<T, 9>(&mut data, len),
-                    11 => Self::stage::<T, 11>(&mut data, len),
-                    13 => Self::stage::<T, 13>(&mut data, len),
-                    prime => {
-                        // Only one factor can be this large, so it comes first.
-                        assert!($stage == 0);
-                        let mut buffer = CooleyBuffer::from_split(data);
-                        for start in (0..N).step_by(prime) {
-                            PrimeButterfly::<T, N, INVERSE>::combine_in_place::<T::Simd>(
-                                &mut buffer,
-                                start,
-                                prime,
-                            );
-                        }
-                        data = buffer.into_split();
-                    }
-                }
-            )*};
-        }
-        stages!(0 1 2 3 4 5);
+        Self::run_stage::<T, 0>(&mut data);
+        Self::run_stage::<T, 1>(&mut data);
+        Self::run_stage::<T, 2>(&mut data);
+        Self::run_stage::<T, 3>(&mut data);
+        Self::run_stage::<T, 4>(&mut data);
+        Self::run_stage::<T, 5>(&mut data);
         data
     }
 }

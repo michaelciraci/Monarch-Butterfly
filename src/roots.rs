@@ -5,8 +5,8 @@
 //! implemented per scalar and the `run_` methods start those kernels here.
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use crate::planner;
-use crate::planner::RADER_PLANS;
 use crate::primes::{cyclic, Rader};
+use crate::with_const::with_const;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use crate::{staged, two_pass, SimdBackend};
 use crate::{Complex, FftScalar};
@@ -84,21 +84,6 @@ pub trait FftRoots<const N: usize>: FftScalar {
             i += 1;
         }
         values
-    };
-}
-
-// Stable Rust cannot use { N - 1 } as a const argument. Resolve the
-// function pointer *inside* const evaluation so even debug builds only
-// instantiate the selected convolution, not every arm of a runtime match.
-macro_rules! rader_kernel {
-    ($($slot:literal),*) => {
-        const {
-            type Kernel<T, const P: usize> = fn(&[Complex<T>; P], &mut [Complex<T>; P]);
-            match RADER_PLANS.slot[N] {
-                $($slot => Rader::<N, INVERSE>::convolve::<Self, { RADER_PLANS.inner[$slot] }> as Kernel<Self, N>,)*
-                _ => panic!("no Rader plan for this length"),
-            }
-        }
     };
 }
 
@@ -200,11 +185,8 @@ macro_rules! impl_fft_roots {
                 input: &[Complex<Self>; N],
                 output: &mut [Complex<Self>; N],
             ) {
-                let run = rader_kernel!(
-                    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-                    22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
-                    42, 43, 44, 45, 46, 47
-                );
+                let run: fn(&[Complex<Self>; N], &mut [Complex<Self>; N]) =
+                    const { with_const!(N, P => Rader::<N, INVERSE>::convolve::<Self, { P - 1 }>) };
                 run(input, output);
             }
 

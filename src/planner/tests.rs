@@ -284,15 +284,11 @@ mod rader_planner_tests {
     #[test]
     fn interleaved_rader_scope() {
         for n in 1..=super::MAX_LEN {
-            let slot = super::RADER_PLANS.slot[n];
             let packed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
                 && matches!(n, 149 | 173);
             let eligible =
                 packed || (n >= 17 && super::is_prime(n) && super::two_pass::supports(n - 1));
-            assert_eq!(slot != usize::MAX, eligible);
-            if eligible {
-                assert_eq!(super::RADER_PLANS.inner[slot] + 1, n);
-            }
+            assert_eq!(super::HAS_RADER[n], eligible);
             for lanes in [1, 2, 4, 8] {
                 let single = super::prefer_interleaved_rader::<f32>(n, lanes);
                 let double = super::prefer_interleaved_rader::<f64>(n, lanes);

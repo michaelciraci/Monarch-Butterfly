@@ -9,15 +9,12 @@
 //! [`passes`] runs them and [`radix`] has the butterflies. [`large`] handles
 //! primes above `MAX_LEN`.
 use crate::factors::factorize;
-use crate::planner::RADER_PLANS;
+use crate::with_const::with_const;
 use crate::{Complex, FftScalar, SimdBackend};
 use lanes::{keeps_interleaved, Layout, Select};
 use large::{schedule, Convolution, Schedule};
-use passes::{
-    fixed_first, join, later, radices, select_radix, solo, solo_in_place, start, First, Start,
-};
-use plan::{chosen, solo_slot, SOLO};
-use radix::{direct_slot, with_rader_slots, DIRECT};
+use passes::{fixed_first, join, later, solo, solo_in_place, start, First, Start};
+use plan::chosen;
 use tables::Tables;
 
 mod interleaved;
@@ -51,16 +48,6 @@ const fn large_prime(mut n: usize, level: usize) -> usize {
     }
 }
 
-// First passes need roots of other lengths, so the scalar must be concrete.
-macro_rules! solo_kernel {
-    ([$($slot:literal)*] [$($direct:literal)*] $radix:expr, $kernel:ident) => {
-        match solo_slot($radix) {
-            $(Some($slot) => $kernel!({ SOLO[$slot] }),)*
-            _ => unreachable!(),
-        }
-    };
-}
-
 // One level of nested large primes: a convolution of length P - 1 whose own
 // first pass can use the next level.
 macro_rules! level {
@@ -86,21 +73,15 @@ macro_rules! level {
             };
 
             fn inner(data: &mut [Complex<$t>]) {
-                let first = const {
+                let first: Start<$t> = const {
                     let plan = chosen::<$t>(Self::M, $lanes);
-                    macro_rules! lanes {
-                        ($r:expr) => {
-                            start::<$t, Value, $lanes, $r> as Start<$t>
-                        };
-                    }
-                    macro_rules! solo {
-                        ($r:expr) => {
-                            solo_in_place::<$t, $r> as Start<$t>
-                        };
-                    }
                     match plan.first {
-                        FirstPass::Lanes => radices!(plan.radices[0], lanes),
-                        FirstPass::Solo => with_rader_slots!(solo_kernel plan.radices[0], solo),
+                        FirstPass::Lanes => {
+                            with_const!(plan.radices[0], R => start::<$t, Value, $lanes, R>)
+                        }
+                        FirstPass::Solo => {
+                            with_const!(plan.radices[0], R => solo_in_place::<$t, R>)
+                        }
                         FirstPass::Large => $nested,
                     }
                 };
@@ -185,21 +166,15 @@ macro_rules! implement {
                 ) {
                     assert!(x.len() == N && y.len() == N);
                     // Selecting in a const block instantiates one first pass.
-                    let first = const {
+                    let first: First<$t> = const {
                         let plan = chosen::<$t>(N, W);
-                        macro_rules! lanes {
-                            ($r:expr) => {
-                                fixed_first::<$t, Value, W, $r, INV, N> as First<$t>
-                            };
-                        }
-                        macro_rules! solo {
-                            ($r:expr) => {
-                                solo::<$t, $r, INV> as First<$t>
-                            };
-                        }
                         match plan.first {
-                            FirstPass::Lanes => radices!(plan.radices[0], lanes),
-                            FirstPass::Solo => with_rader_slots!(solo_kernel plan.radices[0], solo),
+                            FirstPass::Lanes => with_const!(
+                                plan.radices[0], R => fixed_first::<$t, Value, W, R, INV, N>
+                            ),
+                            FirstPass::Solo => {
+                                with_const!(plan.radices[0], R => solo::<$t, R, INV>)
+                            }
                             FirstPass::Large => large_first::<N, INV>,
                         }
                     };

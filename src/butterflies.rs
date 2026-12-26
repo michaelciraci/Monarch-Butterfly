@@ -1,7 +1,9 @@
 //! Small butterflies shared by every engine. They are written once for any
 //! [`ComplexVector`], so the caller decides what a lane holds.
 //!
-//! `butterflies!` lists the lengths. `butterfly` selects one by its length.
+//! `catalogue` has one for every length in [`RADICES`]. `butterfly`,
+//! `inlined_butterfly` and `array_butterfly` run it, and differ only in how
+//! LLVM inlines it.
 use crate::planner::FUSED_RADIX3;
 use crate::roots::scalar_twiddle;
 use crate::simd::ComplexVector;
@@ -9,53 +11,10 @@ use crate::{Complex, FftRoots, FftScalar};
 use core::array::from_fn;
 use num_traits::FloatConst;
 
-// One catalogue for both passes. Stable Rust needs literal array sizes at
-// each call site, so expand it for planning and for kernel selection.
-macro_rules! butterflies {
-    ($visit:ident, $at:ident) => {
-        $visit! {$at,
-            2 => {
-                let (a, b) = ($at(0), $at(1));
-                [a + b, a - b]
-            },
-            3 => three::<_, INVERSE>($at(0), $at(1), $at(2)),
-            4 => four::<_, INVERSE>(unrolled($at)),
-            5 => five::<_, N, INVERSE>(from_fn($at)),
-            6 => six::<_, INVERSE>(from_fn($at)),
-            7 => odd::<_, N, INVERSE, 7, 3>($at),
-            8 => eight::<_, INVERSE>(from_fn($at)),
-            9 => nine::<_, N, INVERSE>(from_fn($at)),
-            10 => ten::<_, N, INVERSE>($at),
-            11 => odd::<_, N, INVERSE, 11, 5>($at),
-            12 => twelve::<_, INVERSE>($at),
-            13 => odd::<_, N, INVERSE, 13, 6>($at),
-            14 => coprime::<_, N, INVERSE, 14>($at),
-            15 => coprime::<_, N, INVERSE, 15>($at),
-            16 => {
-                let bins = sixteen::<_, N, INVERSE>(from_fn(|i| from_fn(|j| $at(4 * i + j))));
-                let ordered: [_; 16] = from_fn(|k| bins[k % 2][k / 2]);
-                ordered
-            },
-            17 => odd::<_, N, INVERSE, 17, 8>($at),
-            18 => coprime::<_, N, INVERSE, 18>($at),
-            19 => odd::<_, N, INVERSE, 19, 9>($at),
-            20 => coprime::<_, N, INVERSE, 20>($at),
-            21 => coprime::<_, N, INVERSE, 21>($at),
-            23 => odd::<_, N, INVERSE, 23, 11>($at),
-            24 => coprime::<_, N, INVERSE, 24>($at),
-            25 => twenty_five::<_, N, INVERSE>($at),
-            28 => coprime::<_, N, INVERSE, 28>($at),
-            29 => odd::<_, N, INVERSE, 29, 14>($at),
-            31 => odd::<_, N, INVERSE, 31, 15>($at),
-        }
-    };
-}
-pub(crate) use butterflies;
-
-macro_rules! sizes {
-    ($at:ident, $($size:literal => $bins:expr),+ $(,)?) => { &[$($size),+] };
-}
-pub(crate) const RADICES: &[usize] = butterflies!(sizes, at);
+/// The lengths that `catalogue` has a butterfly for.
+pub(crate) const RADICES: &[usize] = &[
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 28, 29, 31,
+];
 
 pub(crate) const fn has_butterfly(radix: usize) -> bool {
     let mut i = 0;
@@ -272,8 +231,9 @@ pub(crate) fn odd<
     const INVERSE: bool,
     const LEN: usize,
     const PAIRS: usize,
+    F: Fn(usize) -> V,
 >(
-    at: impl Fn(usize) -> V,
+    at: F,
 ) -> [V; LEN] {
     const { assert!(LEN == 2 * PAIRS + 1) }
     let x0 = at(0);
@@ -314,8 +274,88 @@ pub(crate) fn odd_pair<V: ComplexVector, const INVERSE: bool, const PAIRS: usize
     [even + odd, even - odd]
 }
 
-// Resolve the concrete array type before monomorphization. The closure
-// reads exactly LEN rows and LLVM can inline the selected butterfly.
+/// Selects the butterfly of length LEN, a function that reads its inputs with
+/// `at`. Roots come from the table of the whole transform, so LEN must divide N.
+///
+/// Call this in a const block. Then only the chosen function is compiled, and
+/// LLVM sees a direct call. The arms are named functions, because LLVM does not
+/// always inline closures here.
+const fn catalogue<
+    V: ComplexVector<Scalar: FftRoots<N>>,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    const UNROLL: bool,
+    F: Fn(usize) -> V,
+>() -> fn(F) -> [V; LEN] {
+    match LEN {
+        2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 12 | 16 | 25 => short::<V, N, INVERSE, LEN, UNROLL, F>,
+        14 | 15 | 18 | 20 | 21 | 24 | 28 => coprime::<V, N, INVERSE, LEN, F>,
+        7 => odd::<V, N, INVERSE, LEN, 3, F>,
+        11 => odd::<V, N, INVERSE, LEN, 5, F>,
+        13 => odd::<V, N, INVERSE, LEN, 6, F>,
+        17 => odd::<V, N, INVERSE, LEN, 8, F>,
+        19 => odd::<V, N, INVERSE, LEN, 9, F>,
+        23 => odd::<V, N, INVERSE, LEN, 11, F>,
+        29 => odd::<V, N, INVERSE, LEN, 14, F>,
+        31 => odd::<V, N, INVERSE, LEN, 15, F>,
+        _ => panic!("no butterfly of this length"),
+    }
+}
+
+/// The lengths with a butterfly of their own. UNROLL reads the inputs with
+/// `unrolled`, because LLVM can outline the library's `from_fn`.
+#[inline(always)]
+fn short<
+    V: ComplexVector<Scalar: FftRoots<N>>,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    const UNROLL: bool,
+    F: Fn(usize) -> V,
+>(
+    at: F,
+) -> [V; LEN] {
+    match LEN {
+        2 => {
+            let (a, b) = (at(0), at(1));
+            resize([a + b, a - b])
+        }
+        3 => resize(three::<_, INVERSE>(at(0), at(1), at(2))),
+        4 => resize(four::<_, INVERSE>(unrolled(at))),
+        5 => resize(five::<_, N, INVERSE>(collect::<_, _, UNROLL>(at))),
+        6 => resize(six::<_, INVERSE>(collect::<_, _, UNROLL>(at))),
+        8 => resize(eight::<_, INVERSE>(collect::<_, _, UNROLL>(at))),
+        9 => resize(nine::<_, N, INVERSE>(collect::<_, _, UNROLL>(at))),
+        10 => resize(ten::<_, N, INVERSE>(at)),
+        12 => resize(twelve::<_, INVERSE>(at)),
+        16 => {
+            let rows = collect::<_, _, UNROLL>(|i| collect::<_, _, UNROLL>(|j| at(4 * i + j)));
+            let bins = sixteen::<_, N, INVERSE>(rows);
+            resize(collect::<_, 16, UNROLL>(|k| bins[k % 2][k / 2]))
+        }
+        25 => resize(twenty_five::<_, N, INVERSE>(at)),
+        _ => unreachable!(),
+    }
+}
+
+// Both lengths are equal. The compiler cannot see that LEN is 5 in the arm for 5.
+// `coprime` could avoid this copy, but that changed the code LLVM makes.
+#[inline(always)]
+fn resize<V: Copy, const FROM: usize, const TO: usize>(bins: [V; FROM]) -> [V; TO] {
+    *bins.first_chunk().unwrap()
+}
+
+#[inline(always)]
+fn collect<V: Copy, const K: usize, const UNROLL: bool>(at: impl Fn(usize) -> V) -> [V; K] {
+    if UNROLL {
+        unrolled(at)
+    } else {
+        from_fn(at)
+    }
+}
+
+/// The butterfly of length LEN. LLVM decides whether to inline it.
 #[inline(always)]
 pub(crate) fn butterfly<
     V: ComplexVector<Scalar: FftRoots<N>>,
@@ -324,28 +364,20 @@ pub(crate) fn butterfly<
     const LEN: usize,
     F: Fn(usize) -> V,
 >(
-    read: F,
+    at: F,
 ) -> [V; LEN] {
-    macro_rules! select {
-        ($at:ident, $($size:literal => $bins:expr),+ $(,)?) => {
-            const {
-                let kernel: fn(F) -> [V; LEN] = match LEN {
-                    $($size => |$at: F| {
-                        let bins: [V; $size] = $bins;
-                        *bins.first_chunk::<LEN>().unwrap()
-                    },)+
-                    _ => unreachable!(),
-                };
-                kernel
-            }
-        };
-    }
-    let kernel = butterflies!(select, at);
-    kernel(read)
+    // A direct call gives LLVM other choices and changed many kernels.
+    let run: fn(F) -> [V; LEN] = const {
+        |at| {
+            let run = const { catalogue::<V, N, INVERSE, LEN, false, F>() };
+            run(at)
+        }
+    };
+    run(at)
 }
 
-/// `butterfly` that is always inlined. LLVM outlines a selected closure once
-/// several lengths share it, and then returns every column through memory.
+/// `butterfly` that is always inlined. LLVM outlines one that several lengths
+/// share, and then returns every column through memory.
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[inline(always)]
 pub(crate) fn inlined_butterfly<
@@ -355,37 +387,37 @@ pub(crate) fn inlined_butterfly<
     const LEN: usize,
     F: Fn(usize) -> V,
 >(
-    read: F,
+    at: F,
 ) -> [V; LEN] {
-    macro_rules! select {
-        ($at:ident, $($size:literal => $bins:expr),+ $(,)?) => {
-            const {
-                let kernel: fn(F) -> [V; LEN] = match LEN {
-                    $($size => {
-                        #[inline(always)]
-                        fn named<
-                            V: ComplexVector<Scalar: FftRoots<N>>,
-                            const N: usize,
-                            const INVERSE: bool,
-                            const LEN: usize,
-                            F: Fn(usize) -> V,
-                        >($at: F) -> [V; LEN] {
-                            // The library version can be outlined as well.
-                            #[allow(unused_imports)]
-                            use unrolled as from_fn;
-                            let bins: [V; $size] = $bins;
-                            *bins.first_chunk::<LEN>().unwrap()
-                        }
-                        named::<V, N, INVERSE, LEN, F>
-                    })+
-                    _ => unreachable!(),
-                };
-                kernel
-            }
-        };
+    let run = const { catalogue::<V, N, INVERSE, LEN, true, F>() };
+    run(at)
+}
+
+/// `butterfly` for inputs that are already in an array, always inlined.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) fn array_butterfly<
+    V: ComplexVector<Scalar: FftRoots<N>>,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+>(
+    x: [V; LEN],
+) -> [V; LEN] {
+    #[inline(always)]
+    fn run<
+        V: ComplexVector<Scalar: FftRoots<N>>,
+        const N: usize,
+        const INVERSE: bool,
+        const LEN: usize,
+        F: Fn(usize) -> V,
+    >(
+        at: F,
+    ) -> [V; LEN] {
+        let run = const { catalogue::<V, N, INVERSE, LEN, false, F>() };
+        run(at)
     }
-    let kernel = butterflies!(select, at);
-    kernel(read)
+    run::<_, N, INVERSE, LEN, _>(|i| x[i])
 }
 
 // Good-Thomas transforms composed from two coprime butterflies.
@@ -397,32 +429,41 @@ pub(crate) fn coprime<
     const N: usize,
     const INVERSE: bool,
     const WIDTH: usize,
+    F: Fn(usize) -> V,
 >(
-    at: impl Fn(usize) -> V,
+    at: F,
 ) -> [V; WIDTH] {
-    let seven = |values: [V; 7]| odd::<_, N, INVERSE, 7, 3>(|i| values[i]);
+    let seven = |values: [V; 7]| odd::<_, N, INVERSE, 7, 3, _>(|i| values[i]);
     match WIDTH {
-        14 => compose::<_, WIDTH, 2, 7>(at, |[a, b]| [a + b, a - b], seven),
-        21 => compose::<_, WIDTH, 3, 7>(at, |[a, b, c]| three::<_, INVERSE>(a, b, c), seven),
-        24 => compose::<_, WIDTH, 3, 8>(
+        14 => resize(compose::<_, 14, 2, 7>(at, |[a, b]| [a + b, a - b], seven)),
+        21 => resize(compose::<_, 21, 3, 7>(
+            at,
+            |[a, b, c]| three::<_, INVERSE>(a, b, c),
+            seven,
+        )),
+        24 => resize(compose::<_, 24, 3, 8>(
             at,
             |[a, b, c]| three::<_, INVERSE>(a, b, c),
             eight::<_, INVERSE>,
-        ),
-        28 => compose::<_, WIDTH, 4, 7>(at, four::<_, INVERSE>, seven),
-        15 => compose::<_, WIDTH, 3, 5>(
+        )),
+        28 => resize(compose::<_, 28, 4, 7>(at, four::<_, INVERSE>, seven)),
+        15 => resize(compose::<_, 15, 3, 5>(
             at,
             |[a, b, c]| three::<_, INVERSE>(a, b, c),
             five::<_, N, INVERSE>,
-        ),
-        18 => compose::<_, WIDTH, 2, 9>(
+        )),
+        18 => resize(compose::<_, 18, 2, 9>(
             at,
             |[a, b]| [a + b, a - b],
             // A bare function item leaves the Fn shim out of line on ARM.
             #[inline(always)]
             |values| nine::<_, N, INVERSE>(values),
-        ),
-        20 => compose::<_, WIDTH, 4, 5>(at, four::<_, INVERSE>, five::<_, N, INVERSE>),
+        )),
+        20 => resize(compose::<_, 20, 4, 5>(
+            at,
+            four::<_, INVERSE>,
+            five::<_, N, INVERSE>,
+        )),
         _ => unreachable!(),
     }
 }
@@ -470,6 +511,36 @@ pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -
     fill!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
     fill!(20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30);
     out
+}
+
+// `RADICES` and the arms of `catalogue` are separate lists.
+#[test]
+fn every_listed_length_has_a_butterfly() {
+    use crate::simd::{Pack, ScalarBackend};
+    fn check<const N: usize>() {
+        let input: [f64; N] = from_fn(|i| (i * i % 7) as f64);
+        let at = |i: usize| Pack::new(ScalarBackend(input[i]), ScalarBackend(0.0));
+        let bins = butterfly::<_, N, false, N, _>(at);
+        for (k, bin) in bins.iter().enumerate() {
+            let expected: Complex<f64> = (0..N)
+                .map(|i| scalar_twiddle::<N, false, f64>(i * k) * input[i])
+                .sum();
+            assert!((Complex::new(bin.re.0, bin.im.0) - expected).norm() < 1e-11);
+        }
+    }
+    // Selected in const evaluation, so that no other length is compiled.
+    const CHECKS: [fn(); RADICES.len()] = {
+        let mut checks: [fn(); RADICES.len()] = [|| (); RADICES.len()];
+        let mut i = 0;
+        while i < RADICES.len() {
+            checks[i] = crate::with_const::with_const!(RADICES[i], N => check::<N>);
+            i += 1;
+        }
+        checks
+    };
+    for check in CHECKS {
+        check();
+    }
 }
 
 #[test]

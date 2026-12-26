@@ -1,33 +1,11 @@
 //! Standalone interleaved schedule with statically selected butterflies.
 use super::schedule::allow_pair;
 use super::Row;
-use crate::butterflies::*;
-use crate::{Complex, FftRoots, FftScalar, SimdBackend};
-use core::array::from_fn;
-
-// Static dispatch by array length keeps the butterfly inline even for
-// large transforms where LLVM outlines a function-pointer call.
-trait Transform: Sized {
-    type Scalar;
-    fn transform<const N: usize, const INVERSE: bool>(self) -> Self
-    where
-        Self::Scalar: FftRoots<N>;
-}
-
-macro_rules! impl_transforms {
-    ($at:ident, $($size:literal => $bins:expr),+ $(,)?) => {
-        $(impl<T: FftScalar> Transform for [Row<T>; $size] {
-            type Scalar = T;
-            #[inline(always)]
-            fn transform<const N: usize, const INVERSE: bool>(self) -> Self
-            where T: FftRoots<N> {
-                let $at = |i: usize| self[i];
-                $bins
-            }
-        })+
-    };
-}
-butterflies!(impl_transforms, at);
+#[cfg(test)]
+use crate::butterflies::has_butterfly;
+use crate::butterflies::{array_butterfly, unrolled, RADICES};
+use crate::with_const::with_const;
+use crate::{Complex, FftRoots, SimdBackend};
 
 type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
@@ -72,15 +50,12 @@ pub(super) const fn select<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
     if !AVX && !crate::planner::sse2_short(N, T::Simd::LANES) {
         return None;
     }
-    macro_rules! select_height {
-        ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
-            match selected_height(N, T::Simd::LANES) {
-                $(Some($h) => Some(select_width::<T, N, INVERSE, $h, { ($h as usize).div_ceil(4) }>()),)+
-                _ => None,
-            }
-        };
+    match selected_height(N, T::Simd::LANES) {
+        Some(height) => {
+            Some(with_const!(height, H => select_width::<T, N, INVERSE, H, { H.div_ceil(4) }>()))
+        }
+        None => None,
     }
-    butterflies!(select_height, at)
 }
 
 const fn select_width<
@@ -89,19 +64,8 @@ const fn select_width<
     const INVERSE: bool,
     const H: usize,
     const GROUPS: usize,
->() -> Kernel<T, N>
-where
-    [Row<T>; H]: Transform<Scalar = T>,
-{
-    macro_rules! select {
-        ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
-            match N / H {
-                $($w => apply::<T, N, INVERSE, H, $w, { ($w as usize).div_ceil(4) }, GROUPS>,)+
-                _ => unreachable!(),
-            }
-        };
-    }
-    butterflies!(select, at)
+>() -> Kernel<T, N> {
+    with_const!(N / H, W => apply::<T, N, INVERSE, H, W, { W.div_ceil(4) }, GROUPS>)
 }
 
 #[test]
@@ -151,10 +115,7 @@ fn apply<
 >(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
-) where
-    [Row<T>; H]: Transform<Scalar = T>,
-    [Row<T>; W]: Transform<Scalar = T>,
-{
+) {
     const {
         assert!(N == H * W && W >= 4);
         assert!(TILES == W.div_ceil(4) && GROUPS == H.div_ceil(4));
@@ -172,7 +133,7 @@ fn apply<
                 #[inline(always)]
                 |r| Row(unrolled(|lane| input[r * W + start + lane.min(count - 1)])),
             );
-            let bins = rows.transform::<N, INVERSE>();
+            let bins = array_butterfly::<_, N, INVERSE, _>(rows);
             unrolled(
                 #[inline(always)]
                 |r| {
@@ -204,7 +165,7 @@ fn apply<
                     Row(unrolled(|j| tiles[tile][start + j.min(count - 1)].0[lane]))
                 },
             );
-            let bins = rows.transform::<N, INVERSE>();
+            let bins = array_butterfly::<_, N, INVERSE, _>(rows);
             unrolled::<(), W>(
                 #[inline(always)]
                 |r| {

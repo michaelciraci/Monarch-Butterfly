@@ -5,9 +5,10 @@
 use super::interleaved::Interleaved;
 use crate::butterflies::{has_butterfly, inlined_butterfly as butterfly};
 use crate::factors::is_prime;
-use crate::planner::RADER_PLANS;
+use crate::planner::HAS_RADER;
 use crate::primes::Rader;
 use crate::simd::{ComplexVector, Pack};
+use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar};
 use core::mem::MaybeUninit;
 
@@ -29,52 +30,18 @@ const fn split(n: usize) -> Option<(usize, usize)> {
     best
 }
 
-// Unused slots and lengths without a split are never instantiated.
-const fn factor(slot: usize, second: bool) -> usize {
-    match split(RADER_PLANS.inner[slot]) {
-        Some((p, q)) => {
-            if second {
-                q
-            } else {
-                p
-            }
-        }
-        None => 1,
-    }
+const fn has_rader(r: usize) -> bool {
+    r <= crate::MAX_LEN && HAS_RADER[r] && split(r - 1).is_some()
 }
 
-const fn has_rader(r: usize) -> bool {
-    r < RADER_PLANS.slot.len() && RADER_PLANS.slot[r] != usize::MAX && split(r - 1).is_some()
+/// Primes whose length N - 1 has no split. They use the direct kernel.
+const fn uses_direct(r: usize) -> bool {
+    r >= 37 && r <= crate::MAX_LEN && is_prime(r) && !has_rader(r)
 }
 
 /// Whether a pass can use this radix.
 pub(super) const fn has_radix(r: usize) -> bool {
-    has_butterfly(r) || has_rader(r) || direct_slot(r).is_some()
-}
-
-/// Primes whose length N - 1 has no split. They use the direct kernel.
-pub(super) const DIRECT: [usize; 8] = {
-    let mut primes = [1; 8];
-    let (mut n, mut count) = (37, 0);
-    while n <= crate::MAX_LEN {
-        if is_prime(n) && !has_rader(n) {
-            primes[count] = n;
-            count += 1;
-        }
-        n += 2;
-    }
-    primes
-};
-
-pub(super) const fn direct_slot(r: usize) -> Option<usize> {
-    let mut slot = 0;
-    while slot < DIRECT.len() {
-        if r > 1 && DIRECT[slot] == r {
-            return Some(slot);
-        }
-        slot += 1;
-    }
-    None
+    has_butterfly(r) || has_rader(r) || uses_direct(r)
 }
 
 /// Storage that is written before it is read. Clearing it would cost a call to
@@ -357,56 +324,12 @@ fn direct<V: ComplexVector, const D: usize, const INV: bool>(
     }
 }
 
-// Every slot of RADER_PLANS. Stable Rust needs literals to index it in a
-// const argument.
-macro_rules! with_rader_slots {
-    ($visit:ident $($args:tt)*) => {
-        $visit!([0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23
-                 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44
-                 45 46 47] [0 1 2 3 4 5 6 7] $($args)*)
-    };
-}
-pub(super) use with_rader_slots;
-
-// Select before monomorphization, so only the chosen kernel is instantiated.
-macro_rules! select {
-    ([$($slot:literal)*] [$($direct:literal)*] $whole:literal) => {
-        const {
-            let f: fn(&mut IO, &mut Work<Self, D>) = if D == 16 {
-                if $whole {
-                    two::<_, D, INV, 4, 4>
-                } else {
-                    two::<_, D, INV, 2, 8>
-                }
-            } else if has_butterfly(D) {
-                whole::<_, D, INV, IO>
-            } else if let Some(slot) = direct_slot(D) {
-                match slot {
-                    $($direct => |io, work| {
-                        // The same length as D, but known to be prime.
-                        const P: usize = DIRECT[$direct];
-                        let powers = const { &Rader::<P, false>::POWERS };
-                        let roots = const { &Powers::<Self::Scalar, P>::TABLE };
-                        direct::<_, D, INV>(io, work, powers, roots)
-                    },)*
-                    _ => unreachable!(),
-                }
-            } else {
-                match RADER_PLANS.slot[D] {
-                    $($slot => prime::<
-                        _,
-                        D,
-                        INV,
-                        { RADER_PLANS.inner[$slot] },
-                        { factor($slot, false) },
-                        { factor($slot, true) },
-                    >,)*
-                    _ => panic!("missing radix kernel"),
-                }
-            };
-            f
-        }
-    };
+// The two factors of Rader's inner length. Other lengths never use the result.
+const fn rader_split(p: usize) -> (usize, usize) {
+    match split(p - 1) {
+        Some(factors) => factors,
+        None => (1, 1),
+    }
 }
 
 macro_rules! implement {
@@ -419,7 +342,32 @@ macro_rules! implement {
                 io: &mut IO,
                 work: &mut Work<Self, D>,
             ) {
-                with_rader_slots!(select $whole)(io, work)
+                // Selecting in a const block instantiates one kernel.
+                let run: fn(&mut IO, &mut Work<Self, D>) = const {
+                    if D == 16 && $whole {
+                        two::<_, D, INV, 4, 4>
+                    } else if D == 16 {
+                        two::<_, D, INV, 2, 8>
+                    } else if has_butterfly(D) {
+                        whole::<_, D, INV, IO>
+                    } else if uses_direct(D) {
+                        |io, work| {
+                            let powers = const { &Rader::<D, false>::POWERS };
+                            let roots = const { &Powers::<$t, D>::TABLE };
+                            direct::<_, D, INV>(io, work, powers, roots)
+                        }
+                    } else {
+                        with_const!(D, P => prime::<
+                            _,
+                            D,
+                            INV,
+                            { P - 1 },
+                            { rader_split(P).0 },
+                            { rader_split(P).1 },
+                        >)
+                    }
+                };
+                run(io, work)
             }
         }
     };

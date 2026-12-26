@@ -1,6 +1,7 @@
 //! Pack three or four independent large prime transforms into SIMD rows.
 use super::Row;
 use crate::butterflies::{butterfly, odd_pair};
+use crate::with_const::with_const;
 use crate::{Complex, FftRoots};
 use core::array::from_fn;
 
@@ -27,18 +28,9 @@ pub(crate) const fn supports(n: usize) -> bool {
 
 pub(crate) const fn kernel<T: FftRoots<N>, const N: usize, const INVERSE: bool>(
 ) -> Option<Kernel<T, N>> {
-    // Stable Rust needs literal widths. Only the selected kernel is instantiated.
-    macro_rules! widths {
-        ($h:literal, $($w:literal),*) => {
-            match N / $h {
-                $($w => Some(transform::<T, N, INVERSE, $h, $w, { $w / 2 }>),)*
-                _ => None,
-            }
-        };
-    }
     match height(N) {
-        Some(4) => widths!(4, 37, 41, 43, 47, 53, 59, 61),
-        Some(3) => widths!(3, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83),
+        Some(4) => Some(with_const!(N / 4, W => transform::<T, N, INVERSE, 4, W, { W / 2 }>)),
+        Some(3) => Some(with_const!(N / 3, W => transform::<T, N, INVERSE, 3, W, { W / 2 }>)),
         _ => None,
     }
 }

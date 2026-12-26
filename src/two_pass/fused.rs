@@ -1,7 +1,8 @@
 //! Grouped Rader inverse with spectral multiplication on load.
 use super::schedule::scheduled_radix;
 use super::Row;
-use crate::butterflies::{butterflies, butterfly, unrolled};
+use crate::butterflies::{butterfly, unrolled};
+use crate::with_const::with_const;
 #[cfg(test)]
 use crate::FftScalar;
 use crate::{Complex, FftRoots, SimdBackend};
@@ -19,27 +20,12 @@ pub(crate) const fn select<T: FftRoots<N>, const N: usize>() -> Option<Kernel<T,
 }
 
 const fn grouped<T: FftRoots<N>, const N: usize>() -> Kernel<T, N> {
-    macro_rules! heights {
-        ($at:ident, $($h:literal => $bins:expr),+ $(,)?) => {
-            match scheduled_radix(N,T::Simd::LANES) {
-                $(Some($h) => width::<T,N,$h>(),)+
-                _ => unreachable!(),
-            }
-        };
-    }
-    butterflies!(heights, at)
+    let height = scheduled_radix(N, T::Simd::LANES).unwrap();
+    with_const!(height, H => width::<T, N, H>())
 }
 
 const fn width<T: FftRoots<N>, const N: usize, const H: usize>() -> Kernel<T, N> {
-    macro_rules! widths {
-        ($at:ident, $($w:literal => $bins:expr),+ $(,)?) => {
-            match N/H {
-                $($w => run::<T,N,H,$w,{($w as usize).div_ceil(4)}>,)+
-                _ => unreachable!(),
-            }
-        };
-    }
-    butterflies!(widths, at)
+    with_const!(N / H, W => run::<T, N, H, W, { W.div_ceil(4) }>)
 }
 
 #[inline(always)]

@@ -1,5 +1,6 @@
 //! Small odd transforms with up to seven symmetric input pairs.
 //! Larger standalone transforms and large prime stages use PrimeButterfly.
+use crate::butterflies::unrolled;
 use crate::fallback::Split;
 use crate::roots::Roots;
 use crate::simd::mul_add;
@@ -88,27 +89,20 @@ impl<const N: usize, const SWAP: bool> OddButterfly<N, SWAP> {
         let mut dc_re = input.re[0];
         let mut dc_im = input.im[0];
 
-        macro_rules! prepare_pair {
-            ($r:literal) => {
-                if half > $r {
-                    let (a_idx, b_idx) = Self::pair($r);
-                    sums_re[$r] = input.re[a_idx] + input.re[b_idx];
-                    sums_im[$r] = input.im[a_idx] + input.im[b_idx];
-                    diffs_re[$r] = input.re[a_idx] - input.re[b_idx];
-                    diffs_im[$r] = input.im[a_idx] - input.im[b_idx];
-                    dc_re = dc_re + sums_re[$r];
-                    dc_im = dc_im + sums_im[$r];
+        unrolled::<_, MAX_PAIRS>(
+            #[inline(always)]
+            |r| {
+                if r < half {
+                    let (a, b) = Self::pair(r);
+                    sums_re[r] = input.re[a] + input.re[b];
+                    sums_im[r] = input.im[a] + input.im[b];
+                    diffs_re[r] = input.re[a] - input.re[b];
+                    diffs_im[r] = input.im[a] - input.im[b];
+                    dc_re = dc_re + sums_re[r];
+                    dc_im = dc_im + sums_im[r];
                 }
-            };
-        }
-
-        prepare_pair!(0);
-        prepare_pair!(1);
-        prepare_pair!(2);
-        prepare_pair!(3);
-        prepare_pair!(4);
-        prepare_pair!(5);
-        prepare_pair!(6);
+            },
+        );
 
         let mut out = Split {
             re: [zero; N],
@@ -117,48 +111,34 @@ impl<const N: usize, const SWAP: bool> OddButterfly<N, SWAP> {
         out.re[0] = dc_re;
         out.im[0] = dc_im;
 
-        macro_rules! store_row {
-            ($k:literal) => {
-                if half > $k {
-                    let mut even_re = input.re[0];
-                    let mut even_im = input.im[0];
-                    let mut odd_re = zero;
-                    let mut odd_im = zero;
-                    macro_rules! term {
-                        ($r:literal) => {
-                            let root = Roots::<N>::VALUES[((($k + 1) * ($r + 1)) % N)];
-                            let wr = T::from_f64(root.re);
-                            let wi = T::from_f64(root.im);
-                            even_re = mul_add(sums_re[$r], wr, even_re);
-                            even_im = mul_add(sums_im[$r], wr, even_im);
-                            odd_re = mul_add(diffs_re[$r], wi, odd_re);
-                            odd_im = mul_add(diffs_im[$r], wi, odd_im);
-                        };
-                    }
-                    term!(0);
-                    term!(1);
-                    term!(2);
-                    term!(3);
-                    term!(4);
-                    term!(5);
-                    term!(6);
-                    let even = Complex::new(even_re, even_im);
-                    let odd = rotate_odd::<INVERSE, T>(Complex::new(odd_re, odd_im));
-                    out.re[$k + 1] = even.re + odd.re;
-                    out.im[$k + 1] = even.im + odd.im;
-                    out.re[N - 1 - $k] = even.re - odd.re;
-                    out.im[N - 1 - $k] = even.im - odd.im;
+        unrolled::<_, MAX_PAIRS>(
+            #[inline(always)]
+            |k| {
+                if k >= half {
+                    return;
                 }
-            };
-        }
-
-        store_row!(0);
-        store_row!(1);
-        store_row!(2);
-        store_row!(3);
-        store_row!(4);
-        store_row!(5);
-        store_row!(6);
+                let mut even = Complex::new(input.re[0], input.im[0]);
+                let mut odd = Complex::new(zero, zero);
+                // Unused pairs are zero.
+                unrolled::<_, MAX_PAIRS>(
+                    #[inline(always)]
+                    |r| {
+                        let root = Roots::<N>::VALUES[(k + 1) * (r + 1) % N];
+                        let wr = T::from_f64(root.re);
+                        let wi = T::from_f64(root.im);
+                        even.re = mul_add(sums_re[r], wr, even.re);
+                        even.im = mul_add(sums_im[r], wr, even.im);
+                        odd.re = mul_add(diffs_re[r], wi, odd.re);
+                        odd.im = mul_add(diffs_im[r], wi, odd.im);
+                    },
+                );
+                let odd = rotate_odd::<INVERSE, T>(odd);
+                out.re[k + 1] = even.re + odd.re;
+                out.im[k + 1] = even.im + odd.im;
+                out.re[N - 1 - k] = even.re - odd.re;
+                out.im[N - 1 - k] = even.im - odd.im;
+            },
+        );
         out
     }
 }

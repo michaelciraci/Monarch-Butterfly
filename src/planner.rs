@@ -277,33 +277,19 @@ const fn rader_inner(m: usize) -> Option<RaderInner> {
     None
 }
 
-// Reserve more slots than there are primes in 17..=MAX_LEN so extending the
-// butterfly catalog does not require adding a dispatch case.
-pub(crate) struct RaderPlans {
-    pub(crate) slot: [usize; MAX_LEN + 1],
-    pub(crate) inner: [usize; 48],
-}
-
-pub(crate) const RADER_PLANS: RaderPlans = {
-    let mut plans = RaderPlans {
-        slot: [usize::MAX; MAX_LEN + 1],
-        inner: [0; 48],
-    };
-    let mut count = 0;
+/// Whether Rader's algorithm has an inner transform for each prime length.
+pub(crate) const HAS_RADER: [bool; MAX_LEN + 1] = {
+    let mut has = [false; MAX_LEN + 1];
     let mut n = 17;
     while n <= MAX_LEN {
-        if is_prime(n) && rader_inner(n - 1).is_some() {
-            plans.slot[n] = count;
-            plans.inner[count] = n - 1;
-            count += 1;
-        }
+        has[n] = is_prime(n) && rader_inner(n - 1).is_some();
         n += 2;
     }
-    plans
+    has
 };
 
 const fn prefer_interleaved_rader<T: FftScalar>(n: usize, lanes: usize) -> bool {
-    if !matches!(lanes, 2 | 4 | 8) || RADER_PLANS.slot[n] == usize::MAX {
+    if !matches!(lanes, 2 | 4 | 8) || !HAS_RADER[n] {
         return false;
     }
     // Four packed prime transforms improved both directions consistently

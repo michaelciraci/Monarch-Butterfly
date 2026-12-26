@@ -28,6 +28,7 @@ mod simd;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 mod staged;
 mod two_pass;
+mod with_const;
 
 use num_complex::Complex;
 use planner::transform;
