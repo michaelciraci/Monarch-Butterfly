@@ -2,6 +2,25 @@
 //! ascending order, and generators for Rader's algorithm.
 use crate::MAX_FACTORS;
 
+/// An index below N. Tables of them are checked while compiling, so that arrays
+/// of N elements need no bounds checks at run time.
+#[derive(Copy, Clone)]
+pub(crate) struct Below<const N: usize>(usize);
+
+impl<const N: usize> Below<N> {
+    pub(crate) const fn new(index: usize) -> Self {
+        assert!(index < N);
+        Self(index)
+    }
+
+    #[inline(always)]
+    pub(crate) const fn get(self) -> usize {
+        // SAFETY: Only `new` makes these.
+        unsafe { core::hint::assert_unchecked(self.0 < N) }
+        self.0
+    }
+}
+
 #[derive(Copy, Clone)]
 pub(crate) struct Factorization {
     pub(crate) factors: [usize; MAX_FACTORS],

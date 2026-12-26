@@ -13,6 +13,8 @@ pub(crate) trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     /// Whether butterflies should fold sign changes and scales into fused
     /// multiply-adds. That takes fewer instructions but more registers.
     const FUSED: bool = false;
+    /// Whether a turn costs a sign change that a constant factor can absorb.
+    const SIGNED: bool = false;
 
     /// Multiply by -i, or by i for the inverse.
     fn turn<const INVERSE: bool>(self) -> Self;
@@ -20,6 +22,16 @@ pub(crate) trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     /// `self * factor + acc`.
     fn mul_add(self, factor: Self::Scalar, acc: Self) -> Self;
     fn mul_root(self, root: Complex<Self::Scalar>) -> Self;
+    /// `self.turn() * factor`.
+    #[inline(always)]
+    fn turned_scaled<const INVERSE: bool>(self, factor: Self::Scalar) -> Self {
+        self.turn::<INVERSE>().scaled(factor)
+    }
+    /// `self.turn() * factor + acc`.
+    #[inline(always)]
+    fn turned_add<const INVERSE: bool>(self, factor: Self::Scalar, acc: Self) -> Self {
+        self.turn::<INVERSE>().mul_add(factor, acc)
+    }
     /// `self + x` and `self - x`, where x is `other.turn()`.
     #[inline(always)]
     fn add_turned<const INVERSE: bool>(self, other: Self) -> [Self; 2] {
@@ -82,9 +94,8 @@ impl<T: FftScalar, B: SimdBackend<T>> Mul for Pack<T, B> {
     type Output = Self;
     #[inline(always)]
     fn mul(self, rhs: Self) -> Self {
-        let minus_im = B::splat(-T::zero()) - rhs.im;
         Self::new(
-            self.re.mul_add(rhs.re, self.im * minus_im),
+            self.im.neg_mul_add(rhs.im, self.re * rhs.re),
             self.im.mul_add(rhs.re, self.re * rhs.im),
         )
     }

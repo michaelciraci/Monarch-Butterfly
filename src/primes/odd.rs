@@ -3,9 +3,8 @@
 //! Larger standalone transforms and large prime stages use PrimeButterfly.
 use crate::butterflies::unrolled;
 use crate::fallback::Split;
-use crate::roots::Roots;
 use crate::simd::mul_add;
-use crate::{Complex, FftScalar};
+use crate::{Complex, FftRoots, FftScalar};
 use num_traits::Float;
 
 const MAX_PAIRS: usize = 7;
@@ -51,9 +50,8 @@ impl<const N: usize> OddButterfly<N> {
                 let sum_im = input[a].im + input[b].im;
                 let diff_re = input[a].re - input[b].re;
                 let diff_im = input[a].im - input[b].im;
-                let root = Roots::<N>::VALUES[((k + 1) * (r + 1)) % N];
-                let wr = T::from_f64(root.re);
-                let wi = T::from_f64(root.im);
+                let Complex { re: wr, im: wi } =
+                    <T as FftRoots<N>>::VALUES[((k + 1) * (r + 1)) % N];
                 even_re = mul_add(sum_re, wr, even_re);
                 even_im = mul_add(sum_im, wr, even_im);
                 odd_re = mul_add(diff_re, wi, odd_re);
@@ -113,9 +111,8 @@ impl<const N: usize> OddButterfly<N> {
                 unrolled::<_, MAX_PAIRS>(
                     #[inline(always)]
                     |r| {
-                        let root = Roots::<N>::VALUES[(k + 1) * (r + 1) % N];
-                        let wr = T::from_f64(root.re);
-                        let wi = T::from_f64(root.im);
+                        let Complex { re: wr, im: wi } =
+                            <T as FftRoots<N>>::VALUES[(k + 1) * (r + 1) % N];
                         even.re = mul_add(sums_re[r], wr, even.re);
                         even.im = mul_add(sums_im[r], wr, even.im);
                         odd.re = mul_add(diffs_re[r], wi, odd.re);

@@ -52,7 +52,6 @@ pub(crate) const fn round<T: FftScalar>(value: f64) -> T {
 }
 
 /// `-value` for const evaluation, like `round`.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(crate) const fn negated<T: FftScalar>(mut value: T) -> T {
     let bits = &raw mut value;
     // SAFETY: As for `round`.
@@ -76,6 +75,43 @@ pub(crate) const fn round_all<T: FftScalar, const N: usize>(
         i += 1;
     }
     out
+}
+
+/// A root in two rows, for products of interleaved samples without shuffles or
+/// sign changes: `x * w` is `x * row[0] + swapped(x) * row[1]`, part by part.
+pub(crate) const fn spread<T: FftScalar>(w: Complex<T>) -> [Complex<T>; 2] {
+    [
+        Complex { re: w.re, im: w.re },
+        Complex {
+            re: negated(w.im),
+            im: w.im,
+        },
+    ]
+}
+
+/// `spread` for a whole table, one array per row.
+pub(crate) const fn spread_all<T: FftScalar, const N: usize>(
+    roots: &[Complex<T>; N],
+) -> [[Complex<T>; N]; 2] {
+    let mut out = [*roots; 2];
+    let mut i = 0;
+    while i < N {
+        [out[0][i], out[1][i]] = spread(roots[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Roots with the sign of the direction, so that no kernel applies it.
+pub(crate) const fn directed<T: FftScalar, const N: usize, const INVERSE: bool>(
+    mut roots: [Complex<T>; N],
+) -> [Complex<T>; N] {
+    let mut i = 0;
+    while i < N && !INVERSE {
+        roots[i].im = negated(roots[i].im);
+        i += 1;
+    }
+    roots
 }
 
 /// Fills `out` with the first `count` roots of order n. Symmetry leaves an

@@ -4,7 +4,7 @@
 //! registers. Primes beyond the butterfly catalogue use Rader's algorithm.
 use super::lanes::Lanes;
 use crate::butterflies::{has_butterfly, inlined_butterfly as butterfly};
-use crate::factors::is_prime;
+use crate::factors::{is_prime, Below};
 use crate::primes::Rader;
 use crate::simd::ComplexVector;
 use crate::statics::Statics;
@@ -175,15 +175,15 @@ fn two<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const 
 }
 
 // Read Rader's inputs in the scalar planner's order and keep its bins.
-struct Permuted<'a, IO, V, const M: usize> {
+struct Permuted<'a, IO, V, const D: usize, const M: usize> {
     outer: &'a IO,
-    powers: &'a [usize; M],
+    powers: &'a [Below<D>; M],
     inner: Work<V, M>,
 }
-impl<V: Copy, IO: Port<V>, const M: usize> Port<V> for Permuted<'_, IO, V, M> {
+impl<V: Copy, IO: Port<V>, const D: usize, const M: usize> Port<V> for Permuted<'_, IO, V, D, M> {
     #[inline(always)]
     fn read(&self, i: usize) -> V {
-        self.outer.read(self.powers[i])
+        self.outer.read(self.powers[i].get())
     }
     #[inline(always)]
     fn write(&mut self, k: usize, v: V) {
@@ -205,7 +205,7 @@ fn prime<
     work: &mut Work<V, D>,
 ) {
     const {
-        assert!(D == M + 1 && Rader::<D, INV>::POWERS[1] != 0);
+        assert!(D == M + 1 && Rader::<D, INV>::POWERS[1].get() != 0);
     }
     let work = work.first_chunk_mut::<M>().unwrap();
     let powers = Rader::<D, INV>::POWERS.first_chunk::<M>().unwrap();
@@ -219,16 +219,13 @@ fn prime<
     // SAFETY: `two` writes all M bins.
     let mut inner = *unsafe { written(&port.inner) };
     let sum = dc + inner[0];
-    for (v, w) in inner.iter_mut().zip(&Rader::<D, INV>::NORMALIZED) {
-        *v = v.mul_root(Complex::new(
-            V::Scalar::from_f64(w.re),
-            V::Scalar::from_f64(w.im),
-        ));
+    for (v, &w) in inner.iter_mut().zip(V::Scalar::rader_spectrum::<D, INV>()) {
+        *v = v.mul_root(w);
     }
     two::<_, M, true, P, Q>(&mut inner, work);
     io.write(0, sum);
     for (j, &v) in inner.iter().enumerate() {
-        io.write(powers[(M - j) % M], dc + v);
+        io.write(powers[(M - j) % M].get(), dc + v);
     }
 }
 
@@ -239,7 +236,7 @@ impl<T: FftScalar, const D: usize> Powers<T, D> {
         let mut table = [[<T as FftRoots<D>>::ROOT_IM[0]; 2]; D];
         let mut i = 0;
         while i + 1 < D {
-            let k = Rader::<D, false>::POWERS[i];
+            let k = Rader::<D, false>::POWERS[i].get();
             table[i] = [
                 <T as FftRoots<D>>::ROOT_RE[k],
                 <T as FftRoots<D>>::ROOT_IM[k],
@@ -256,7 +253,7 @@ impl<T: FftScalar, const D: usize> Powers<T, D> {
 fn direct<V: ComplexVector, const D: usize, const INV: bool>(
     io: &mut impl Port<V>,
     work: &mut Work<V, D>,
-    powers: &[usize],
+    powers: &[Below<D>],
     roots: &[[V::Scalar; 2]],
 ) {
     // Bins that share a pass over the samples. Each needs four accumulators.
@@ -268,7 +265,7 @@ fn direct<V: ComplexVector, const D: usize, const INV: bool>(
     let mut dc = first;
     let (sums, diffs) = work[..2 * half].split_at_mut(half);
     for (i, (sum, diff)) in sums.iter_mut().zip(&mut *diffs).enumerate() {
-        let (a, b) = (io.read(powers[i]), io.read(powers[i + half]));
+        let (a, b) = (io.read(powers[i].get()), io.read(powers[i + half].get()));
         dc = dc + *sum.write(a + b);
         diff.write(a - b);
     }
@@ -291,8 +288,8 @@ fn direct<V: ComplexVector, const D: usize, const INV: bool>(
         }
         for b in 0..BINS {
             let odd = odd[b].turn::<INV>();
-            io.write(powers[base + b], even[b] + odd);
-            io.write(powers[base + b + half], even[b] - odd);
+            io.write(powers[base + b].get(), even[b] + odd);
+            io.write(powers[base + b + half].get(), even[b] - odd);
         }
         k += BINS;
     }

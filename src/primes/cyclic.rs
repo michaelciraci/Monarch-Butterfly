@@ -20,7 +20,7 @@ pub(crate) const fn roots<T: FftScalar, const N: usize>() -> CyclicRoots<T> {
     let mut table = [[<T as FftRoots<N>>::ROOT_RE[0]; MAX_LEN + MAX_SIMD_LANES]; 2];
     let mut i = 0;
     while i < N - 1 + MAX_SIMD_LANES {
-        let k = Rader::<N, false>::POWERS[i % (N - 1)];
+        let k = Rader::<N, false>::POWERS[i % (N - 1)].get();
         table[0][i] = <T as FftRoots<N>>::ROOT_RE[k];
         table[1][i] = <T as FftRoots<N>>::ROOT_IM[k];
         i += 1;

@@ -33,6 +33,7 @@ macro_rules! vector {
         xor $xor:expr,
         interleave $low:ident $high:ident,
         mul_add $mul_add:expr,
+        neg_mul_add $neg_mul_add:expr,
         transpose $transpose:expr,
         transpose_samples $samples:expr
         $(, pair_halves $low_half:expr, $high_half:expr)?
@@ -92,6 +93,11 @@ macro_rules! vector {
                 // SAFETY: The type only exists on targets with its registers,
                 // and USE_FMA requires FMA.
                 Self(unsafe { $mul_add(self.0, b.0, c.0) })
+            }
+            #[inline(always)]
+            fn neg_mul_add(self, b: Self, c: Self) -> Self {
+                // SAFETY: As for `mul_add`.
+                Self(unsafe { $neg_mul_add(self.0, b.0, c.0) })
             }
             #[inline(always)]
             fn negate_alternate<const EVEN: bool>(self) -> Self {
@@ -180,6 +186,7 @@ mod native {
         xor |a, b| vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(a), vreinterpretq_u32_f32(b))),
         interleave vzip1q_f32 vzip2q_f32,
         mul_add |a, b, c| vfmaq_f32(c, a, b),
+        neg_mul_add |a, b, c| vfmsq_f32(c, a, b),
         transpose square4,
         transpose_samples samples2);
     vector!(F64: f64, 2, float64x2_t, narrow Self,
@@ -188,6 +195,7 @@ mod native {
         xor |a, b| vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(a), vreinterpretq_u64_f64(b))),
         interleave vzip1q_f64 vzip2q_f64,
         mul_add |a, b, c| vfmaq_f64(c, a, b),
+        neg_mul_add |a, b, c| vfmsq_f64(c, a, b),
         transpose square2,
         transpose_samples |rows: [Self; 1]| rows);
 }
@@ -199,7 +207,7 @@ macro_rules! x86_mul_add {
             if crate::simd::USE_FMA {
                 $fused(a, b, c)
             } else {
-                $add($mul(a, b), c)
+                $add(c, $mul(a, b))
             }
         }
     };
@@ -216,6 +224,7 @@ mod sse2 {
         xor _mm_xor_ps,
         interleave _mm_unpacklo_ps _mm_unpackhi_ps,
         mul_add x86_mul_add!(_mm_add_ps, _mm_mul_ps, _mm_fmadd_ps),
+        neg_mul_add x86_mul_add!(_mm_sub_ps, _mm_mul_ps, _mm_fnmadd_ps),
         transpose square4,
         transpose_samples samples2);
     vector!(F64: f64, 2, __m128d, narrow Self,
@@ -224,6 +233,7 @@ mod sse2 {
         xor _mm_xor_pd,
         interleave _mm_unpacklo_pd _mm_unpackhi_pd,
         mul_add x86_mul_add!(_mm_add_pd, _mm_mul_pd, _mm_fmadd_pd),
+        neg_mul_add x86_mul_add!(_mm_sub_pd, _mm_mul_pd, _mm_fnmadd_pd),
         transpose square2,
         transpose_samples |rows: [Self; 1]| rows);
 }
@@ -239,6 +249,7 @@ mod avx {
         xor _mm256_xor_ps,
         interleave _mm256_unpacklo_ps _mm256_unpackhi_ps,
         mul_add x86_mul_add!(_mm256_add_ps, _mm256_mul_ps, _mm256_fmadd_ps),
+        neg_mul_add x86_mul_add!(_mm256_sub_ps, _mm256_mul_ps, _mm256_fnmadd_ps),
         transpose transpose8,
         transpose_samples transpose_samples4,
         pair_halves _mm256_permute2f128_ps::<0x20>, _mm256_permute2f128_ps::<0x31>);
@@ -251,6 +262,7 @@ mod avx {
         xor _mm256_xor_pd,
         interleave _mm256_unpacklo_pd _mm256_unpackhi_pd,
         mul_add x86_mul_add!(_mm256_add_pd, _mm256_mul_pd, _mm256_fmadd_pd),
+        neg_mul_add x86_mul_add!(_mm256_sub_pd, _mm256_mul_pd, _mm256_fnmadd_pd),
         transpose transpose4,
         transpose_samples square_of_halves,
         pair_halves _mm256_permute2f128_pd::<0x20>, _mm256_permute2f128_pd::<0x31>);

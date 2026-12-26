@@ -42,8 +42,16 @@ impl<T: FftScalar> Row<T> {
 
     #[inline(always)]
     pub(super) fn mul_roots(self, roots: [Complex<T>; 4]) -> Self {
-        let re = Self(roots.map(|w| Complex::new(w.re, w.re)));
-        let im = Self(roots.map(|w| Complex::new(-w.im, w.im)));
+        self.mul_spread(&[
+            roots.map(|w| Complex::new(w.re, w.re)),
+            roots.map(|w| Complex::new(-w.im, w.im)),
+        ])
+    }
+
+    /// Multiply by roots in the rows of `spread`.
+    #[inline(always)]
+    pub(super) fn mul_spread(self, roots: &[[Complex<T>; 4]; 2]) -> Self {
+        let [re, im] = roots.map(Self);
         let swapped = Self(self.0.map(|x| Complex::new(x.im, x.re)));
         Self::combine([self, re, swapped, im], |[a, r, b, i]| {
             T::Simd::mul_add(a, r, b * i)

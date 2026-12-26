@@ -1,5 +1,6 @@
 //! Vector types for the compilation target. Wide vectors need AVX at compile
 //! time. AVX targets also use the 128-bit types for narrow tails.
+use crate::factors::Below;
 use crate::FftScalar;
 use core::mem::MaybeUninit;
 use core::ops::{Add, Mul, Sub};
@@ -41,6 +42,8 @@ pub trait SimdBackend<T: FftScalar>:
     }
     /// `self * b + c`, fused where the target can.
     fn mul_add(self, b: Self, c: Self) -> Self;
+    /// `c - self * b`, fused where the target can.
+    fn neg_mul_add(self, b: Self, c: Self) -> Self;
     /// Changes the sign of the even lanes, or of the odd ones.
     fn negate_alternate<const EVEN: bool>(self) -> Self;
     /// Lane i of the result is lane `from(i)` of `self` followed by `other`.
@@ -191,9 +194,9 @@ pub(crate) fn store_samples<T: FftScalar, B: SimdBackend<T>, const W: usize>(
 /// several times slower than separate loads on some CPUs. It leaves whole
 /// 128-bit vectors alone.
 #[inline(always)]
-pub(crate) fn gather<T: FftScalar>(
-    input: &[Complex<T>],
-    order: &[usize],
+pub(crate) fn gather<T: FftScalar, const N: usize>(
+    input: &[Complex<T>; N],
+    order: &[Below<N>],
     out: &mut [MaybeUninit<Complex<T>>],
 ) {
     assert_eq!(order.len(), out.len());
@@ -207,7 +210,7 @@ pub(crate) fn gather<T: FftScalar>(
             .iter()
             .zip(out.as_chunks_mut::<2>().0)
         {
-            let [a, b] = [&raw const input[at[0]], &raw const input[at[1]]];
+            let [a, b] = [&raw const input[at[0].get()], &raw const input[at[1].get()]];
             // SAFETY: The size selects the scalar type. Each pointer reads or
             // writes whole samples inside checked references.
             unsafe {
@@ -229,7 +232,7 @@ pub(crate) fn gather<T: FftScalar>(
     }
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     for (&at, out) in order.iter().zip(out) {
-        out.write(input[at]);
+        out.write(input[at.get()]);
     }
 }
 
@@ -237,12 +240,12 @@ pub(crate) fn gather<T: FftScalar>(
 #[inline(always)]
 pub(crate) fn scatter<T: FftScalar, const N: usize>(
     parts: &[[T; N]; 2],
-    order: &[usize],
-    out: &mut [Complex<T>],
+    order: &[Below<N>],
+    out: &mut [Complex<T>; N],
 ) {
     let [re, im] = parts;
     for (&at, (&re, &im)) in order.iter().zip(re.iter().zip(im)) {
-        out[at] = Complex::new(re, im);
+        out[at.get()] = Complex::new(re, im);
     }
 }
 
@@ -295,6 +298,10 @@ impl<T: FftScalar> SimdBackend<T> for ScalarBackend<T> {
     #[inline(always)]
     fn mul_add(self, b: Self, c: Self) -> Self {
         Self(mul_add(self.0, b.0, c.0))
+    }
+    #[inline(always)]
+    fn neg_mul_add(self, b: Self, c: Self) -> Self {
+        Self(mul_add(-self.0, b.0, c.0))
     }
     #[inline(always)]
     fn negate_alternate<const EVEN: bool>(self) -> Self {

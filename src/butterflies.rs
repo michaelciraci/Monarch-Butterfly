@@ -124,8 +124,7 @@ pub(crate) fn three<V: ComplexVector, const INVERSE: bool>(a: V, b: V, c: V) -> 
         let [x, y] = (b - c).turned_mul_add::<INVERSE>(V::Scalar::SQRT3_OVER_2, even);
         return [a + sum, x, y];
     }
-    let diff = (b - c).turn::<INVERSE>();
-    let odd = diff.scaled(V::Scalar::SQRT3_OVER_2);
+    let odd = (b - c).turned_scaled::<INVERSE>(V::Scalar::SQRT3_OVER_2);
     [a + sum, even + odd, even - odd]
 }
 
@@ -177,7 +176,7 @@ pub(crate) fn five<V: ComplexVector, const N: usize, const INVERSE: bool>(
     let (d1, d2) = (b - e, c - d);
     // Bins k and 5-k share the cosine sum and have opposite sine terms.
     let cosine = |p, q| s2.mul_add(q, s1.mul_add(p, a));
-    let sine = |p, q| d2.mul_add(q, d1.scaled(p)).turn::<INVERSE>();
+    let sine = |p, q| turned_sum::<_, INVERSE, 2>(&[d1, d2], [p, q]);
     let (c1, c2) = (cosine(w1.re, w2.re), cosine(w2.re, w1.re));
     let (s1_rot, s2_rot) = (sine(w1.im, w2.im), sine(w2.im, -w1.im));
     [
@@ -290,12 +289,35 @@ pub(crate) fn odd_pair<V: ComplexVector, const INVERSE: bool, const PAIRS: usize
     for j in 0..PAIRS {
         even = sums[j].mul_add(roots[j].re, even);
     }
-    let mut odd = diffs[0].scaled(roots[0].im);
-    for j in 1..PAIRS {
-        odd = diffs[j].mul_add(roots[j].im, odd);
-    }
-    let odd = odd.turn::<INVERSE>();
+    let odd = turned_sum::<_, INVERSE, PAIRS>(
+        diffs,
+        from_fn(
+            #[inline(always)]
+            |j| roots[j].im,
+        ),
+    );
     [even + odd, even - odd]
+}
+
+/// The sum of `values[j] * factors[j]`, multiplied by -i, or by i for the inverse.
+#[inline(always)]
+fn turned_sum<V: ComplexVector, const INVERSE: bool, const K: usize>(
+    values: &[V; K],
+    factors: [V::Scalar; K],
+) -> V {
+    if V::SIGNED {
+        // Bins share the turned values, and the signs go into the factors.
+        let mut sum = values[0].turned_scaled::<INVERSE>(factors[0]);
+        for j in 1..K {
+            sum = values[j].turned_add::<INVERSE>(factors[j], sum);
+        }
+        return sum;
+    }
+    let mut sum = values[0].scaled(factors[0]);
+    for j in 1..K {
+        sum = values[j].mul_add(factors[j], sum);
+    }
+    sum.turn::<INVERSE>()
 }
 
 /// Selects the butterfly of length LEN, a function that reads its inputs with

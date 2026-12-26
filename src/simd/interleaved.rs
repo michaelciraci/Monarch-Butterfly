@@ -20,7 +20,12 @@ impl<T: FftScalar, const FUSED: bool> Interleaved<T, FUSED> {
     /// signs go into the roots, where they cost nothing if those are constants.
     #[inline(always)]
     pub(crate) fn product(self, re: T::Simd, im: T::Simd) -> Self {
-        let im = im.negate_alternate::<true>();
+        self.signed_product(re, im.negate_alternate::<true>())
+    }
+
+    /// Multiply by roots in the rows of `spread`.
+    #[inline(always)]
+    pub(crate) fn signed_product(self, re: T::Simd, im: T::Simd) -> Self {
         Self(self.0.mul_add(re, self.0.swap_parts() * im))
     }
 }
@@ -43,6 +48,7 @@ impl<T: FftScalar, const FUSED: bool> Sub for Interleaved<T, FUSED> {
 impl<T: FftScalar, const FUSED: bool> ComplexVector for Interleaved<T, FUSED> {
     type Scalar = T;
     const FUSED: bool = FUSED && super::USE_FMA;
+    const SIGNED: bool = true;
     #[inline(always)]
     fn turn<const INVERSE: bool>(self) -> Self {
         Self(self.0.swap_parts().negate_alternate::<INVERSE>())
@@ -58,6 +64,15 @@ impl<T: FftScalar, const FUSED: bool> ComplexVector for Interleaved<T, FUSED> {
     #[inline(always)]
     fn mul_root(self, root: Complex<T>) -> Self {
         self.product(T::Simd::splat(root.re), T::Simd::splat(root.im))
+    }
+    #[inline(always)]
+    fn turned_scaled<const INVERSE: bool>(self, factor: T) -> Self {
+        Self(self.0.swap_parts() * T::Simd::splat(factor).negate_alternate::<INVERSE>())
+    }
+    #[inline(always)]
+    fn turned_add<const INVERSE: bool>(self, factor: T, acc: Self) -> Self {
+        let signed = T::Simd::splat(factor).negate_alternate::<INVERSE>();
+        Self(self.0.swap_parts().mul_add(signed, acc.0))
     }
     #[inline(always)]
     fn turned_mul_add<const INVERSE: bool>(self, factor: T, acc: Self) -> [Self; 2] {

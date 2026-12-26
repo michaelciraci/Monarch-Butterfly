@@ -127,11 +127,11 @@ impl<T: FftScalar, S: SimdBackend<T> + 'static, const W: usize> Lanes<T, W> for 
     unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<T>; W]) -> Self {
         // SAFETY: The caller provides one row.
         let Pack { re: c, im: s, .. } = Self::load_split(unsafe { &*roots });
-        let neg = S::splat(-T::zero()) - s;
-        let (minus, plus) = if INV { (neg, s) } else { (s, neg) };
-        Pack::new(
-            S::mul_add(self.re, c, self.im * minus),
-            S::mul_add(self.im, c, self.re * plus),
-        )
+        let (re, im) = (self.re * c, self.im * c);
+        if INV {
+            Pack::new(self.im.neg_mul_add(s, re), self.re.mul_add(s, im))
+        } else {
+            Pack::new(self.im.mul_add(s, re), self.re.neg_mul_add(s, im))
+        }
     }
 }

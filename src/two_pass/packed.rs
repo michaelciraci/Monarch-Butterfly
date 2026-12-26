@@ -1,6 +1,7 @@
 //! Pack three or four independent large prime transforms into SIMD rows.
 use super::Row;
 use crate::butterflies::{butterfly, odd_pair};
+use crate::roots::{directed, spread};
 use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar};
 use core::array::from_fn;
@@ -49,10 +50,31 @@ fn transform<
     const {
         assert!(N == H * W && W == 2 * HALF + 1);
     }
+    // Twiddles of each column, in the rows of `spread`.
+    let twiddles = &const {
+        let all = directed::<T, N, INV>(<T as FftRoots<N>>::VALUES);
+        let mut table = [[[all[0]; 4]; 2]; W];
+        let mut c = 0;
+        while c < W {
+            let mut lane = 0;
+            while lane < 4 {
+                let row = spread(all[c * lane]);
+                [table[c][0][lane], table[c][1][lane]] = row;
+                lane += 1;
+            }
+            c += 1;
+        }
+        table
+    };
     // Three rows pad the last lane. Only the live lanes reach the output.
     let rows: [Row<T>; W] = from_fn(|c| {
         let bins = butterfly::<_, N, INV, H, _>(|i| Row([input[i * W + c]; 4]));
-        Row(from_fn(|lane| bins[lane.min(H - 1)].0[0])).twiddle::<N, INV>(c, 0)
+        let row = Row(from_fn(|lane| bins[lane.min(H - 1)].0[0]));
+        if c == 0 {
+            row
+        } else {
+            row.mul_spread(&twiddles[c])
+        }
     });
     let mut store = |k: usize, row: Row<T>| {
         output[k * H..(k + 1) * H].copy_from_slice(&row.0[..H]);

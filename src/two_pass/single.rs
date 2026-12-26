@@ -2,7 +2,8 @@
 //! the matrix between the passes, and few values are live at once.
 use super::schedule::radix;
 use crate::butterflies::butterfly;
-use crate::simd::{ComplexVector, Interleaved};
+use crate::roots::{directed, spread};
+use crate::simd::Interleaved;
 use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar, SimdBackend};
 
@@ -31,10 +32,11 @@ fn apply<
 ) {
     let load = |x: &Complex<T>| Interleaved::<T, false>(T::Simd::splat_sample(x));
     let roots = &const {
-        let mut table = <T as FftRoots<N>>::VALUES;
+        let all = directed::<T, N, INVERSE>(<T as FftRoots<N>>::VALUES);
+        let mut table = [spread(all[0]); N];
         let mut i = 0;
         while i < N {
-            table[i] = <T as FftRoots<N>>::VALUES[(i / HEIGHT) * (i % HEIGHT)];
+            table[i] = spread(all[(i / HEIGHT) * (i % HEIGHT)]);
             i += 1;
         }
         table
@@ -46,8 +48,8 @@ fn apply<
             let value = if i == 0 {
                 bin
             } else {
-                let w = roots[index];
-                bin.mul_root(if INVERSE { w } else { w.conj() })
+                let [re, im] = roots[index].each_ref().map(T::Simd::splat_sample);
+                bin.signed_product(re, im)
             };
             output[index] = value.0.first_sample();
         }

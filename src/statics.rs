@@ -7,7 +7,7 @@
 //! This is the only code that needs a concrete scalar.
 use crate::primes::cyclic::{self, CyclicRoots};
 use crate::primes::Rader;
-use crate::roots::round_all;
+use crate::roots::{round_all, spread_all};
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use crate::staged::{stage_roots, Convolution, Powers, StagedTables, Tables};
 use crate::Complex;
@@ -26,9 +26,13 @@ pub trait Statics: Sized + 'static {
     /// Coefficients of a standalone prime transform.
     fn cyclic_roots<const N: usize>() -> &'static CyclicRoots<Self>;
 
-    /// Spectrum for Rader's convolution of length M.
+    /// Spectrum for Rader's convolution of length M, as the rows of `spread`.
     fn rader_kernel<const N: usize, const M: usize, const INVERSE: bool>(
-    ) -> &'static [Complex<Self>; M];
+    ) -> &'static [[Complex<Self>; M]; 2];
+
+    /// The same at length N - 1 for the staged engine, one coefficient each.
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    fn rader_spectrum<const N: usize, const INVERSE: bool>() -> &'static [Complex<Self>; N];
 
     /// Twiddles and order of a staged transform.
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
@@ -62,9 +66,16 @@ macro_rules! implement {
 
             #[inline(always)]
             fn rader_kernel<const N: usize, const M: usize, const INVERSE: bool>(
-            ) -> &'static [Complex<Self>; M] {
+            ) -> &'static [[Complex<Self>; M]; 2] {
                 // Round only after normalizing in f64.
-                const { &round_all::<$t, M>(&Rader::<N, INVERSE>::kernel::<M>()) }
+                const { &spread_all(&round_all::<$t, M>(&Rader::<N, INVERSE>::kernel::<M>())) }
+            }
+
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+            #[inline(always)]
+            fn rader_spectrum<const N: usize, const INVERSE: bool>() -> &'static [Complex<Self>; N]
+            {
+                const { &round_all::<$t, N>(&Rader::<N, INVERSE>::NORMALIZED) }
             }
 
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]

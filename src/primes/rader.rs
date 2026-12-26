@@ -1,12 +1,12 @@
 //! Prime transforms via cyclic convolution.
-use crate::factors::{factorize, generator, is_prime, smallest_factor};
+use crate::factors::{factorize, generator, is_prime, smallest_factor, Below};
 use crate::fallback::Split;
 #[cfg(target_arch = "x86_64")]
 use crate::planner::PADDED_RADER;
-use crate::roots::Roots;
+use crate::roots::{directed, round_all, Roots};
 use crate::simd::{gather, mul_add};
 use crate::with_const::with_const;
-use crate::{Complex, FftScalar, SimdBackend, MAX_SIMD_LANES};
+use crate::{Complex, FftScalar, SimdBackend};
 use core::mem::MaybeUninit;
 
 // Rader reduces a prime-length transform to a cyclic convolution of length N-1.
@@ -24,12 +24,12 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
 
     const GENERATOR: usize = if Self::ACTIVE { generator(N) } else { 0 };
 
-    pub(crate) const POWERS: [usize; N] = {
-        let mut values = [0; N];
+    pub(crate) const POWERS: [Below<N>; N] = {
+        let mut values = [Below::new(0); N];
         let mut value = 1;
         let mut i = 0;
         while Self::ACTIVE && i < Self::LEN {
-            values[i] = value;
+            values[i] = Below::new(value);
             value = value * Self::GENERATOR % N;
             i += 1;
         }
@@ -65,7 +65,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             let mut im = 0.0;
             let mut t = 0;
             while t < N - 1 {
-                let exponent = Self::POWERS[(Self::LEN - t) % Self::LEN];
+                let exponent = Self::POWERS[(Self::LEN - t) % Self::LEN].get();
                 let outer = Roots::<N>::VALUES[exponent];
                 let wi = if INVERSE { outer.im } else { -outer.im };
                 let inner = roots[(k * t) % length];
@@ -89,8 +89,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         Self::normalize(Self::kernel_fft::<M>(M, &Roots::<M>::VALUES), M)
     }
 
-    /// The same at length N - 1, for the prime passes of the staged engine.
-    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    /// The same at length N - 1, for `split` and the prime passes of the staged
+    /// engine.
     pub(crate) const NORMALIZED: [Complex<f64>; N] = Self::normalize(Self::KERNEL_FFT, Self::LEN);
 
     // Fold normalization into the spectrum before rounding.
@@ -127,6 +127,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
     ) {
+        // Registers hold up to four samples, and `multiply` needs one of two to finish.
+        const { assert!(M % 2 == 0) }
         const { assert!(Self::ACTIVE && (M == Self::LEN || M >= 2 * Self::LEN - 1)) }
         let zero = Complex::new(T::zero(), T::zero());
         let powers = &Self::POWERS[..Self::LEN];
@@ -148,16 +150,20 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         forward(values, spectrum);
         // The inner DC bin already sums every sample except input[0].
         let dc = input[0] + spectrum[0];
-        for (x, k) in spectrum.iter_mut().zip(T::rader_kernel::<N, M, INVERSE>()) {
-            *x = Complex::new(x.re * k.re - x.im * k.im, x.re * k.im + x.im * k.re);
-        }
+        let kernel = T::rader_kernel::<N, M, INVERSE>();
+        let at = multiply::<T, T::Simd>(spectrum, kernel.each_ref().map(|row| &row[..]), 0);
+        multiply::<T, <T::Simd as SimdBackend<T>>::Narrow>(
+            spectrum,
+            kernel.each_ref().map(|row| &row[..]),
+            at,
+        );
         // A constant added to the DC bin reaches every result.
         spectrum[0] = spectrum[0] + input[0];
         forward(spectrum, values);
         output[0] = dc;
         output[1] = values[0];
         for (&at, &y) in powers[1..].iter().zip(&values[M - Self::LEN + 1..]) {
-            output[at] = y;
+            output[at.get()] = y;
         }
     }
 
@@ -172,35 +178,30 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             re: [zero; N],
             im: [zero; N],
         };
-        let mut roots_re = [zero; N];
-        let mut roots_im = [zero; N];
+        // Round only after normalizing in f64.
+        let kernel = &const { round_all::<T, N>(&Self::NORMALIZED) };
         let mut dc_re = input.re[0];
         let mut dc_im = input.im[0];
         let mut i = 0;
         while i < N - 1 {
-            let index = Self::POWERS[i];
+            let index = Self::POWERS[i].get();
             values.re[i] = input.re[index];
             values.im[i] = input.im[index];
             dc_re = dc_re + values.re[i];
             dc_im = dc_im + values.im[i];
-            roots_re[i] = T::from_f64(Self::INNER_ROOTS[i].re);
-            roots_im[i] = T::from_f64(Self::INNER_ROOTS[i].im);
             i += 1;
         }
-        Self::inner_fft::<T, T::Simd, false>(&values, &mut scratch, &roots_re, &roots_im);
+        Self::inner_fft::<T, false>(&values, &mut scratch);
         i = 0;
         while i < N - 1 {
-            let kernel = Self::KERNEL_FFT[i];
-            let wr = T::from_f64(kernel.re);
-            let wi = T::from_f64(kernel.im);
+            let Complex { re: wr, im: wi } = kernel[i];
             let ar = scratch.re[i];
             let ai = scratch.im[i];
             scratch.re[i] = mul_add(ar, wr, -ai * wi);
             scratch.im[i] = mul_add(ai, wr, ar * wi);
             i += 1;
         }
-        Self::inner_fft::<T, T::Simd, true>(&scratch, &mut values, &roots_re, &roots_im);
-        let scale = T::one() / T::from_f64((N - 1) as f64);
+        Self::inner_fft::<T, true>(&scratch, &mut values);
         let mut output = Split {
             re: [zero; N],
             im: [zero; N],
@@ -209,9 +210,9 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         output.im[0] = dc_im;
         i = 0;
         while i < N - 1 {
-            let index = Self::POWERS[(Self::LEN - i) % Self::LEN];
-            output.re[index] = input.re[0] + values.re[i] * scale;
-            output.im[index] = input.im[0] + values.im[i] * scale;
+            let index = Self::POWERS[(Self::LEN - i) % Self::LEN].get();
+            output.re[index] = input.re[0] + values.re[i];
+            output.im[index] = input.im[0] + values.im[i];
             i += 1;
         }
         output
@@ -242,12 +243,12 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     };
 
     #[inline(never)]
-    fn inner_fft<T: FftScalar, B: SimdBackend<T>, const BACKWARD: bool>(
+    fn inner_fft<T: FftScalar, const BACKWARD: bool>(
         input: &Split<T, N>,
         output: &mut Split<T, N>,
-        roots_re: &[T; N],
-        roots_im: &[T; N],
     ) {
+        // The direction is part of the table.
+        let roots = &const { directed::<T, N, BACKWARD>(round_all::<T, N>(&Self::INNER_ROOTS)) };
         let mut i = 0;
         while i < Self::LEN {
             let source = Self::PERMUTATION[i];
@@ -258,11 +259,6 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         let plan = const { factorize(Self::LEN) };
         let factors = plan.factors;
         let mut count = plan.len;
-        const { assert!(B::LANES > 0 && B::LANES <= MAX_SIMD_LANES) };
-        let mut w1_re = [T::zero(); N];
-        let mut w1_im = [T::zero(); N];
-        let mut w2_re = [T::zero(); N];
-        let mut w2_im = [T::zero(); N];
         let mut len = 1;
         while count > 0 {
             count -= 1;
@@ -270,16 +266,6 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             len *= radix;
             let sub = len / radix;
             let root_scale = (N - 1) / len;
-            let mut q = 0;
-            while q < sub {
-                w1_re[q] = roots_re[q * root_scale];
-                w1_im[q] = roots_im[q * root_scale];
-                if radix == 3 {
-                    w2_re[q] = roots_re[2 * q * root_scale];
-                    w2_im[q] = roots_im[2 * q * root_scale];
-                }
-                q += 1;
-            }
             let mut base = 0;
             while base < Self::LEN {
                 if radix > 3 {
@@ -300,12 +286,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                                 vi[j] = xi;
                             } else {
                                 let exponent = j * q * root_scale;
-                                let wr = roots_re[exponent];
-                                let wi = if BACKWARD {
-                                    roots_im[exponent]
-                                } else {
-                                    -roots_im[exponent]
-                                };
+                                let Complex { re: wr, im: wi } = roots[exponent];
                                 vr[j] = mul_add(xr, wr, -xi * wi);
                                 vi[j] = mul_add(xi, wr, xr * wi);
                             }
@@ -337,15 +318,14 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                             let mut even_im = vi[0];
                             let mut odd_re = T::zero();
                             let mut odd_im = T::zero();
+                            let mut exponent = 0;
                             j = 0;
                             while j < half {
-                                let exponent = (k * (j + 1) * (Self::LEN / radix)) % Self::LEN;
-                                let wr = roots_re[exponent];
-                                let wi = if BACKWARD {
-                                    roots_im[exponent]
-                                } else {
-                                    -roots_im[exponent]
-                                };
+                                exponent += k * (Self::LEN / radix);
+                                if exponent >= Self::LEN {
+                                    exponent -= Self::LEN;
+                                }
+                                let Complex { re: wr, im: wi } = roots[exponent];
                                 even_re = mul_add(sums_re[j], wr, even_re);
                                 even_im = mul_add(sums_im[j], wr, even_im);
                                 odd_re = mul_add(diffs_re[j], wi, odd_re);
@@ -366,67 +346,10 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                     continue;
                 }
                 let mut q = 0;
-                while q + B::LANES <= sub {
-                    let a = base + q;
-                    let b = a + sub;
-                    let zero = B::splat(T::zero());
-                    // SAFETY: each batch fits in its stage row and the twiddle arrays.
-                    unsafe {
-                        let wr = B::load(w1_re.as_ptr().add(q));
-                        let raw_wi = B::load(w1_im.as_ptr().add(q));
-                        let wi = if BACKWARD { raw_wi } else { zero - raw_wi };
-                        let ar = B::load(output.re.as_ptr().add(a));
-                        let ai = B::load(output.im.as_ptr().add(a));
-                        let br = B::load(output.re.as_ptr().add(b));
-                        let bi = B::load(output.im.as_ptr().add(b));
-                        let b_re = B::mul_add(br, wr, bi * (zero - wi));
-                        let b_im = B::mul_add(bi, wr, br * wi);
-                        if radix == 2 {
-                            B::store(output.re.as_mut_ptr().add(a), ar + b_re);
-                            B::store(output.im.as_mut_ptr().add(a), ai + b_im);
-                            B::store(output.re.as_mut_ptr().add(b), ar - b_re);
-                            B::store(output.im.as_mut_ptr().add(b), ai - b_im);
-                        } else {
-                            let c = b + sub;
-                            let wr2 = B::load(w2_re.as_ptr().add(q));
-                            let raw_wi2 = B::load(w2_im.as_ptr().add(q));
-                            let wi2 = if BACKWARD { raw_wi2 } else { zero - raw_wi2 };
-                            let cr = B::load(output.re.as_ptr().add(c));
-                            let ci = B::load(output.im.as_ptr().add(c));
-                            let c_re = B::mul_add(cr, wr2, ci * (zero - wi2));
-                            let c_im = B::mul_add(ci, wr2, cr * wi2);
-                            let sum_re = b_re + c_re;
-                            let sum_im = b_im + c_im;
-                            let half = B::splat(T::HALF);
-                            let scale = B::splat(T::SQRT3_OVER_2);
-                            let base_re = ar - half * sum_re;
-                            let base_im = ai - half * sum_im;
-                            let diff_re = scale * (b_re - c_re);
-                            let diff_im = scale * (b_im - c_im);
-                            let (rot_re, rot_im) = if BACKWARD {
-                                (zero - diff_im, diff_re)
-                            } else {
-                                (diff_im, zero - diff_re)
-                            };
-                            B::store(output.re.as_mut_ptr().add(a), ar + sum_re);
-                            B::store(output.im.as_mut_ptr().add(a), ai + sum_im);
-                            B::store(output.re.as_mut_ptr().add(b), base_re + rot_re);
-                            B::store(output.im.as_mut_ptr().add(b), base_im + rot_im);
-                            B::store(output.re.as_mut_ptr().add(c), base_re - rot_re);
-                            B::store(output.im.as_mut_ptr().add(c), base_im - rot_im);
-                        }
-                    }
-                    q += B::LANES;
-                }
                 while q < sub {
                     let a = base + q;
                     let b = a + sub;
-                    let wr = roots_re[q * root_scale];
-                    let wi = if BACKWARD {
-                        roots_im[q * root_scale]
-                    } else {
-                        -roots_im[q * root_scale]
-                    };
+                    let Complex { re: wr, im: wi } = roots[q * root_scale];
                     let br = output.re[b];
                     let bi = output.im[b];
                     let b_re = mul_add(br, wr, -bi * wi);
@@ -440,12 +363,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
                         output.im[b] = a_im - b_im;
                     } else {
                         let c = b + sub;
-                        let wr2 = roots_re[2 * q * root_scale];
-                        let wi2 = if BACKWARD {
-                            roots_im[2 * q * root_scale]
-                        } else {
-                            -roots_im[2 * q * root_scale]
-                        };
+                        let Complex { re: wr2, im: wi2 } = roots[2 * q * root_scale];
                         let cr = output.re[c];
                         let ci = output.im[c];
                         let c_re = mul_add(cr, wr2, -ci * wi2);
@@ -474,6 +392,29 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             }
         }
     }
+}
+
+/// Multiplies whole registers of samples from `at` on by the rows of `spread`,
+/// and returns where the rest starts.
+#[inline(always)]
+fn multiply<T: FftScalar, V: SimdBackend<T>>(
+    x: &mut [Complex<T>],
+    [re, im]: [&[Complex<T>]; 2],
+    mut at: usize,
+) -> usize {
+    let samples = V::LANES / 2;
+    assert!(samples > 0 && re.len() == x.len() && im.len() == x.len());
+    while at + samples <= x.len() {
+        // SAFETY: Complex<T> is a repr(C) pair, and all slices hold the samples.
+        unsafe {
+            let out = x.as_mut_ptr().add(at).cast();
+            let v = V::load(out);
+            let turned = v.swap_parts() * V::load(im.as_ptr().add(at).cast());
+            V::store(out, v.mul_add(V::load(re.as_ptr().add(at).cast()), turned));
+        }
+        at += samples;
+    }
+    at
 }
 
 // One copy for both calls. Two inlined copies would share their butterfly
