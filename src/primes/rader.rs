@@ -85,7 +85,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         output: &mut [Complex<T>; N],
     ) {
         // Registers hold up to four samples, and `multiply` needs one of two to finish.
-        const { assert!(M % 2 == 0) }
+        const { assert!(M.is_multiple_of(2)) }
         const { assert!(Self::ACTIVE && (M == Self::LEN || M >= 2 * Self::LEN - 1)) }
         let zero = Complex::new(T::zero(), T::zero());
         let powers = &Self::POWERS[..Self::LEN];
