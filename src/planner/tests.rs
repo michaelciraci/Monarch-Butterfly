@@ -1,5 +1,6 @@
 use super::*;
 use crate::factors::largest_factor;
+use crate::scalar::Arithmetic;
 extern crate std;
 use std::{vec, vec::Vec};
 
@@ -94,13 +95,13 @@ fn routes_follow_the_pattern() {
             "f32",
             routes!(f32),
             &exceptions()[0],
-            <f32 as FftScalar>::Simd::LANES,
+            <f32 as Arithmetic>::Simd::LANES,
         ),
         (
             "f64",
             routes!(f64),
             &exceptions()[1],
-            <f64 as FftScalar>::Simd::LANES,
+            <f64 as Arithmetic>::Simd::LANES,
         ),
     ] {
         for (i, &route) in routes.iter().enumerate() {

@@ -2,20 +2,19 @@
 //! time. AVX targets also use the 128-bit types for narrow tails.
 use crate::FftScalar;
 use crate::factors::Below;
+use crate::scalar::Arithmetic;
 use core::mem::MaybeUninit;
 use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
 
 /// A vector of scalars with elementwise `+`, `-` and `*`.
 ///
-/// This is public only because it appears in the hidden trait `FftScalar`.
-#[doc(hidden)]
-pub trait SimdBackend<T: FftScalar>:
+/// It is public only because `Arithmetic` names it. Other crates cannot.
+pub trait SimdBackend<T: Arithmetic>:
     Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self>
 {
     const LANES: usize;
     /// Lanes in 128 bits. AVX shuffles faster within each half of a register.
-    #[doc(hidden)]
     const HALF: usize = 16 / size_of::<T>();
     /// A 128-bit vector for partial groups, or the same type if already narrow.
     type Narrow: SimdBackend<T>;

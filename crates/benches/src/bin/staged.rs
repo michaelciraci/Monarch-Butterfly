@@ -4,6 +4,7 @@
 //! number of paired trials against RustFFT when running.
 use monarch_butterfly::{FftScalar, fft, ifft};
 use num_complex::Complex;
+use rustfft::num_traits::FromPrimitive;
 use rustfft::{FftDirection, FftNum, FftPlanner};
 use std::{
     hint::black_box,
@@ -40,7 +41,7 @@ fn study<T: FftNum + FftScalar>(n: usize, direction: FftDirection, run: Kernel<T
     let mut seed = 123u32;
     let mut sample = || {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        <T as FftScalar>::from_f64(seed as f64 / 2147483648. - 1.)
+        <T as FromPrimitive>::from_f64(seed as f64 / 2147483648. - 1.).unwrap()
     };
     let x: Vec<_> = (0..n).map(|_| Complex::new(sample(), sample())).collect();
     let mut y = vec![nan; n];

@@ -11,7 +11,8 @@ use crate::primes::cyclic::{self, CyclicRoots};
 use crate::roots::{round_all, spread_all};
 use crate::staged::{Convolution, Powers, StagedTables, Tables, stage_roots};
 
-/// Seals `FftScalar`, since no other crate can name this trait.
+/// Tables for one scalar. Like `Arithmetic`, no other crate can name it, which
+/// seals `FftScalar`.
 pub trait Statics: Sized + 'static {
     /// Twiddles to join R transforms of length S inside a butterfly.
     fn stage_roots<const D: usize, const INV: bool, const S: usize, const R: usize>()

@@ -255,7 +255,7 @@ pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FftRoots, ScalarBackend};
+    use crate::{FftRoots, simd::ScalarBackend};
 
     // Small enough for Miri. 98 and 343 pad with eight lanes, 135 overlaps
     // its last columns and 64 divides into full vectors throughout. 74 runs

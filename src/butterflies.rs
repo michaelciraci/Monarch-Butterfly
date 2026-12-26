@@ -5,6 +5,7 @@
 //! and `inlined_butterfly` run it, and differ only in how LLVM inlines it.
 use crate::planner::FUSED_RADIX3;
 use crate::roots::scalar_twiddle;
+use crate::scalar::Arithmetic;
 use crate::simd::{ComplexVector, Interleaved, Pack, ScalarBackend, SimdBackend};
 use crate::{Complex, FftScalar};
 use core::array::from_fn;

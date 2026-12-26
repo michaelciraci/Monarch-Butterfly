@@ -2,8 +2,7 @@
 use crate::{Complex, FftScalar};
 
 /// The N-th roots of unity in a scalar type, for every length and scalar.
-#[doc(hidden)]
-pub trait FftRoots<const N: usize>: FftScalar {
+pub(crate) trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 }
 
@@ -11,7 +10,7 @@ impl<T: FftScalar, const N: usize> FftRoots<N> for T {
     const VALUES: [Complex<T>; N] = round_all(&Roots::<N>::VALUES);
 }
 
-/// `FftScalar::from_f64` for const evaluation, which cannot call trait methods.
+/// Converts a coefficient. Const evaluation cannot call trait methods.
 /// Every call counts towards the evaluation limit of the compiler, so this uses
 /// `as` casts and takes the size from a constant.
 pub(crate) const fn round<T: FftScalar>(value: f64) -> T {
@@ -91,8 +90,9 @@ pub(crate) const fn directed<T: FftScalar, const N: usize, const INVERSE: bool>(
 }
 
 /// Fills `out` with the first `count` roots of order n. Symmetry leaves an
-/// eighth to compute if n is a multiple of 4. Trigonometry takes many steps,
-/// which the compiler limits per constant.
+/// eighth to compute if n is a multiple of 4. That is more accurate, since
+/// small angles round less and quarter turns are exact. It also takes fewer
+/// steps, which the compiler limits per constant.
 pub(crate) const fn fill_roots(out: &mut [Complex<f64>], count: usize, n: usize) {
     let mut k = 0;
     while k < count {
@@ -137,12 +137,33 @@ impl<const N: usize> Roots<N> {
     pub(crate) const VALUES: [Complex<f64>; N] = {
         const { assert!(N >= 1, "FFT root table requires N >= 1") };
         let mut roots = [Complex::new(0.0, 0.0); N];
-        let mut i = 0;
-        while i < N {
-            let angle = core::f64::consts::TAU * i as f64 / N as f64;
-            roots[i] = Complex::new(trig_const::cos(angle), trig_const::sin(angle));
-            i += 1;
-        }
+        fill_roots(&mut roots, N, N);
         roots
     };
+}
+
+#[test]
+fn roots_are_accurate() {
+    fn check<const N: usize>() {
+        for (k, root) in Roots::<N>::VALUES.iter().enumerate() {
+            // The distance to the nearest quarter turn keeps the angle small.
+            let quarter = (4 * k + N / 2) / N;
+            let rest = (4 * k) as f64 - (quarter * N) as f64;
+            let angle = core::f64::consts::FRAC_PI_2 * rest / N as f64;
+            let (sin, cos) = num_traits::Float::sin_cos(angle);
+            let [re, im] = [[cos, sin], [-sin, cos], [-cos, -sin], [sin, -cos]][quarter % 4];
+            let error = (root.re - re).abs().max((root.im - im).abs());
+            assert!(error <= 3.0 * f64::EPSILON, "root {k} of {N}: {error:e}");
+            // Quarter turns have no error at all.
+            assert!(rest != 0.0 || error == 0.0, "root {k} of {N}");
+        }
+    }
+    check::<1>();
+    check::<2>();
+    check::<12>();
+    check::<31>();
+    check::<97>();
+    check::<128>();
+    check::<199>();
+    check::<200>();
 }

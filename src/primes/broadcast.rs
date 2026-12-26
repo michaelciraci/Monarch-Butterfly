@@ -5,7 +5,7 @@
 //! are repeated across a register, and only the coefficients differ by lane.
 use crate::butterflies::unrolled;
 use crate::planner::Kernel;
-use crate::roots::Roots;
+use crate::roots::{Roots, round};
 use crate::{Complex, FftScalar, SimdBackend};
 
 const MAX_PAIRS: usize = 15;
@@ -75,13 +75,13 @@ fn coefficients<T: FftScalar, V: SimdBackend<T>, const N: usize, const INVERSE: 
     let root = |lane: usize| Roots::<N>::VALUES[pair * (bin + lane / 2) % N];
     let cos: [T; MAX_LANES] = core::array::from_fn(
         #[inline(always)]
-        |lane| T::from_f64(root(lane).re),
+        |lane| round::<T>(root(lane).re),
     );
     let sin: [T; MAX_LANES] = core::array::from_fn(
         #[inline(always)]
         |lane| {
             let sin = root(lane).im;
-            T::from_f64(if (lane % 2 == 1) == INVERSE {
+            round::<T>(if (lane % 2 == 1) == INVERSE {
                 sin
             } else {
                 -sin

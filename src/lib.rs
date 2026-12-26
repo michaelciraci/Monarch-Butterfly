@@ -22,13 +22,12 @@ mod statics;
 mod two_pass;
 mod with_const;
 
-use num_complex::Complex;
-#[doc(hidden)]
-pub use roots::FftRoots;
-#[doc(hidden)]
+/// A sample. This is the type of the `num-complex` crate, version 0.4.
+pub use num_complex::Complex;
 pub use scalar::FftScalar;
-#[doc(hidden)]
-pub use simd::{ScalarBackend, SimdBackend};
+
+use roots::FftRoots;
+use simd::SimdBackend;
 
 // The planner tunes each length up to here. Longer ones use the staged engine.
 const MAX_LEN: usize = 200;
@@ -41,7 +40,7 @@ const MAX_SIMD_LANES: usize = 16;
 /// input samples becomes the same block of the output. Empty slices hold none.
 ///
 /// ```
-/// # use num_complex::Complex;
+/// # use monarch_butterfly::Complex;
 /// // Ten transforms of length 40.
 /// let input = [Complex::new(1.0_f32, 0.0); 400];
 /// let mut output = [Complex::ZERO; 400];
@@ -52,7 +51,7 @@ const MAX_SIMD_LANES: usize = 16;
 /// The [crate documentation](crate) lists the supported lengths.
 ///
 /// ```compile_fail
-/// # use num_complex::Complex;
+/// # use monarch_butterfly::Complex;
 /// // The first length without a plan.
 /// let input = [Complex::new(0.0_f32, 0.0); 44521];
 /// let mut output = input;

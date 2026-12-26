@@ -1,6 +1,7 @@
 //! Run with cargo bench, or FFT_SIZES=21,33 cargo bench.
-use monarch_butterfly::{FftRoots, FftScalar, fft, ifft};
+use monarch_butterfly::{FftScalar, fft, ifft};
 use num_complex::Complex;
+use rustfft::num_traits::FromPrimitive;
 use rustfft::{FftDirection, FftNum, FftPlanner};
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -37,8 +38,8 @@ fn measure<T, const N: usize>(
     samples[1]
 }
 
-fn compare<T: FftRoots<N> + FftNum, const N: usize, const INVERSE: bool>(trial: Option<usize>) {
-    let cast = <T as FftScalar>::from_f64;
+fn compare<T: FftScalar + FftNum, const N: usize, const INVERSE: bool>(trial: Option<usize>) {
+    let cast = |v| <T as FromPrimitive>::from_f64(v).unwrap();
     let input = Aligned(std::array::from_fn(|i| {
         let i = cast(i as f64);
         Complex::new(i * cast(0.1) + cast(0.25), -(i * cast(0.05) + cast(0.1)))

@@ -1,5 +1,6 @@
 use monarch_butterfly::*;
 use num_complex::Complex;
+use rustfft::num_traits::FromPrimitive;
 // RustFFT 6.4.1's AVX Butterfly12 uses an 8-byte load on a 4-byte-aligned
 // f32 pair under Miri. Keep Monarch's SIMD enabled and use a scalar reference.
 #[cfg(not(all(miri, target_arch = "x86_64", target_feature = "avx")))]
@@ -12,8 +13,8 @@ type Transform<T> = fn(&[Complex<T>], &mut [Complex<T>]);
 #[path = "../benches/support/mod.rs"]
 mod support;
 
-fn compare<const N: usize, T: FftRoots<N> + rustfft::FftNum>(tolerance: T) {
-    let cast = <T as FftScalar>::from_f64;
+fn compare<const N: usize, T: FftScalar + rustfft::FftNum>(tolerance: T) {
+    let cast = |v| <T as FromPrimitive>::from_f64(v).unwrap();
     // A long ramp has a large DC term and severe cancellation in individual
     // components. Exercise every bin with bounded, broadband input as well.
     let large = N > 200;

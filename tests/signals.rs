@@ -1,5 +1,6 @@
 use monarch_butterfly::*;
 use num_complex::Complex;
+use rustfft::num_traits::FromPrimitive;
 // RustFFT 6.4.1's AVX Butterfly12 uses an 8-byte load on a 4-byte-aligned
 // f32 pair under Miri. Keep Monarch's SIMD enabled and use a scalar reference.
 #[cfg(not(all(miri, target_arch = "x86_64", target_feature = "avx")))]
@@ -11,8 +12,8 @@ type Transform<T> = fn(&[Complex<T>], &mut [Complex<T>]);
 
 #[test]
 fn optimized_paths_match_rustfft_in_both_directions() {
-    fn check<const N: usize, T: FftRoots<N> + rustfft::FftNum>(tolerance: T) {
-        let cast = <T as FftScalar>::from_f64;
+    fn check<const N: usize, T: FftScalar + rustfft::FftNum>(tolerance: T) {
+        let cast = |v| <T as FromPrimitive>::from_f64(v).unwrap();
         let dense: [Complex<T>; N] = core::array::from_fn(|i| {
             let re = (i * 13 % 31) as f64 / 31.0 - 0.5;
             let im = (i * i % 17) as f64 / 17.0 - 0.5;
