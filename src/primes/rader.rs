@@ -1,10 +1,7 @@
 //! Rader's algorithm: a prime transform as a cyclic convolution of length N - 1.
 use crate::factors::{Below, generator, is_prime};
-use crate::planner::Kernel;
 use crate::roots::Roots;
 use crate::simd::{gather, mul_add};
-use crate::tuning::PADDED_RADER;
-use crate::with_const::with_const;
 use crate::{Complex, FftScalar, Vector};
 use core::mem::MaybeUninit;
 
@@ -36,45 +33,39 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     /// N - 1, the kernel wraps around the end.
     pub(crate) const fn spectrum<const M: usize>() -> [Complex<f64>; M] {
         let mut spectrum = [Complex::new(0.0, 0.0); M];
-        let mut k = 0;
-        while k < M {
-            let mut re = 0.0;
-            let mut im = 0.0;
-            let mut t = 0;
-            while t < N - 1 {
-                let exponent = Self::POWERS[(Self::LEN - t) % Self::LEN].get();
-                let outer = Roots::<N>::VALUES[exponent];
-                let wi = if INVERSE { outer.im } else { -outer.im };
+        let mut t = 0;
+        while t < Self::LEN {
+            let exponent = Self::POWERS[(Self::LEN - t) % Self::LEN].get();
+            let outer = Roots::<N>::VALUES[exponent];
+            let wi = if INVERSE { outer.im } else { -outer.im };
+            let mut k = 0;
+            while k < M {
+                let bin = &mut spectrum[k];
                 let inner = Roots::<M>::VALUES[(k * t) % M];
-                re += outer.re * inner.re + wi * inner.im;
-                im += wi * inner.re - outer.re * inner.im;
+                bin.re += outer.re * inner.re + wi * inner.im;
+                bin.im += wi * inner.re - outer.re * inner.im;
                 if M > Self::LEN && t > 0 {
                     let inner = Roots::<M>::VALUES[(k * (M - Self::LEN + t)) % M];
-                    re += outer.re * inner.re + wi * inner.im;
-                    im += wi * inner.re - outer.re * inner.im;
+                    bin.re += outer.re * inner.re + wi * inner.im;
+                    bin.im += wi * inner.re - outer.re * inner.im;
                 }
-                t += 1;
+                k += 1;
             }
-            spectrum[k] = Complex::new(re / M as f64, im / M as f64);
+            t += 1;
+        }
+        let mut k = 0;
+        while k < M {
+            spectrum[k].re /= M as f64;
+            spectrum[k].im /= M as f64;
             k += 1;
         }
         spectrum
     }
 
-    #[inline(always)]
-    pub(crate) fn run<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        let run: Kernel<T, N> = const { with_const!(const P = N; Self::convolve::<T, { P - 1 }>) };
-        run(input, output);
-    }
-
-    pub(crate) fn run_padded<T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
-        Self::convolve::<T, PADDED_RADER>(input, output);
-    }
-
     // The second transform is forward too. Its results in reverse order are those of
     // the inverse.
-    fn convolve<T: FftScalar, const M: usize>(
-        input: &[Complex<T>; N],
+    pub(crate) fn convolve<'a, T: FftScalar, const M: usize>(
+        input: impl Fn(usize) -> &'a Complex<T>,
         output: &mut [Complex<T>; N],
     ) {
         // So that `multiply` leaves no rest.
@@ -93,12 +84,12 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             }
         };
         let (samples, padding) = values.0.split_at_mut(Self::LEN);
-        gather(input, powers, samples);
+        gather(&input, powers, samples);
         padding.fill(MaybeUninit::new(zero));
         // SAFETY: Both parts are initialized now.
         let values = unsafe { &mut *(&raw mut values.0).cast::<[Complex<T>; M]>() };
         forward(values, spectrum);
-        let dc = input[0] + spectrum[0];
+        let dc = *input(0) + spectrum[0];
         let kernel = T::rader_kernel::<N, M, INVERSE>();
         let at = multiply::<T, T::Simd>(spectrum, kernel.each_ref().map(|row| &row[..]), 0);
         multiply::<T, <T::Simd as Vector<T>>::Narrow>(
@@ -107,7 +98,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             at,
         );
         // A constant added to the DC bin reaches every result.
-        spectrum[0] = spectrum[0] + input[0];
+        spectrum[0] = spectrum[0] + *input(0);
         forward(spectrum, values);
         output[0] = dc;
         output[1] = values[0];

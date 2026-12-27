@@ -80,10 +80,41 @@ pub(crate) const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() 
         Route::TwoPass => two_pass::apply::<T, N, INVERSE>,
         Route::Staged => staged::<N, INVERSE, T>,
         Route::Packed => packed::<N, INVERSE, T>,
-        Route::Rader => Rader::<N, INVERSE>::run::<T>,
-        Route::PaddedRader => Rader::<N, INVERSE>::run_padded::<T>,
-        Route::Cyclic => |input, output| cyclic::run::<T, N, INVERSE>(input, output),
+        Route::Rader | Route::PaddedRader | Route::Cyclic => {
+            |input, output| prime::<T, N, INVERSE, _>(|i| &input[i], output)
+        }
     }
+}
+
+/// Read either a contiguous prime transform or a column of a staged transform.
+#[inline(always)]
+pub(crate) fn prime<
+    'a,
+    T: FftScalar,
+    const N: usize,
+    const INVERSE: bool,
+    F: Fn(usize) -> &'a Complex<T>,
+>(
+    input: F,
+    output: &mut [Complex<T>; N],
+) {
+    use crate::tuning::PADDED_RADER;
+    use crate::with_const::with_const;
+    let run: fn(F, &mut [Complex<T>; N]) = const {
+        match route::<T>(N) {
+            Route::Rader => with_const!(const P = N; Rader::<N, INVERSE>::convolve::<T, { P - 1 }>),
+            Route::PaddedRader => Rader::<N, INVERSE>::convolve::<T, PADDED_RADER>,
+            Route::Cyclic => {
+                |read, out| cyclic::run::<T, N, INVERSE>(read, out, T::cyclic_roots::<N>())
+            }
+            // Short prime columns can still use a butterfly or a broadcast kernel.
+            _ => |read, out| {
+                let samples: [_; N] = core::array::from_fn(|r| *read(r));
+                crate::transform::<N, INVERSE, T>(&samples, out);
+            },
+        }
+    };
+    run(input, output)
 }
 
 fn identity<const N: usize, T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {

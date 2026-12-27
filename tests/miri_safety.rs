@@ -61,3 +61,7 @@ round_trip!(large_prime, 103);
 round_trip!(large_rader_or_prime, 163);
 round_trip!(rader_eligible, 73);
 round_trip!(padded_rader_or_prime, 167);
+// The prime kernels read strided columns directly.
+round_trip!(solo_cyclic, 214);
+round_trip!(solo_rader, 218);
+round_trip!(solo_padded_or_cyclic, 334);

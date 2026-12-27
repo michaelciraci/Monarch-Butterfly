@@ -35,8 +35,8 @@ fn permute<T: FftScalar>(
     }
 }
 
-/// Positions in the order `Moves` visits them, for `to[i] = from[source[i]]`.
-const fn cycles<const N: usize>(source: &[usize; N], len: usize) -> [u32; N] {
+/// Positions in the order `permute` visits them, for `to[i] = from[source[i]]`.
+const fn cycles<const N: usize>(source: &[u32; N], len: usize) -> [u32; N] {
     let mut out = [0; N];
     let mut seen = [false; N];
     let (mut count, mut start) = (0, 0);
@@ -47,7 +47,7 @@ const fn cycles<const N: usize>(source: &[usize; N], len: usize) -> [u32; N] {
                 seen[i] = true;
                 out[count] = i as u32;
                 count += 1;
-                i = source[i];
+                i = source[i] as usize;
             }
             out[count - 1] |= END;
         }
@@ -281,21 +281,20 @@ pub(super) const fn schedule<const N: usize>(
     }
     let bins = spectrum(kernel, m);
     let mut load = [0; N];
-    let mut source = [0; N];
     let mut finish = [0; N];
     let mut i = 0;
     while i < m {
         load[i + 1] = powers[order[i] as usize] as u32;
-        source[i] = order[i] as usize;
         // The second transform is forward too, which reverses its results.
-        finish[powers[i] - 1] = i;
+        finish[powers[i] - 1] = i as u32;
         i += 1;
     }
-    let product = cycles(&source, m);
+    let product = cycles(order, m);
     let mut factors = [ZERO; N];
     let mut i = 0;
     while i < m {
-        factors[i] = bins[source[(product[i] & !END) as usize]];
+        let position = (product[i] & !END) as usize;
+        factors[i] = bins[order[position] as usize];
         i += 1;
     }
     Schedule {

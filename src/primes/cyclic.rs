@@ -81,16 +81,8 @@ fn block<T: FftScalar, const N: usize, const B: usize>(
     }
 }
 
-#[inline(always)]
-pub(crate) fn run<T: FftScalar, const N: usize, const INVERSE: bool>(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-) {
-    transform::<T, N, INVERSE>(input, output, T::cyclic_roots::<N>());
-}
-
-fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
-    input: &[Complex<T>; N],
+pub(crate) fn run<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
+    input: impl Fn(usize) -> &'a Complex<T>,
     output: &mut [Complex<T>; N],
     roots: &CyclicRoots<T>,
 ) {
@@ -100,10 +92,10 @@ fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     let powers = &Rader::<N, false>::POWERS;
     let (low, high) = powers[..N - 1].split_at(half);
     let (sums, diffs) = output[..N - 1].split_at_mut(half);
-    let mut dc = input[0];
+    let mut dc = *input(0);
     for i in 0..half {
-        let a = input[low[i].get()];
-        let b = input[high[i].get()];
+        let a = *input(low[i].get());
+        let b = *input(high[i].get());
         sums[i] = a + b;
         diffs[i] = a - b;
         dc = dc + sums[i];
@@ -125,7 +117,7 @@ fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
             3 => block::<T, N, 3>,
             _ => block::<T, N, BLOCK>,
         };
-        run(k, input[0], sums, diffs, roots, &mut bins);
+        run(k, *input(0), sums, diffs, roots, &mut bins);
         k += width * T::Simd::LANES;
     }
 

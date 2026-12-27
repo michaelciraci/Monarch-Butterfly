@@ -91,8 +91,8 @@ fn first<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, con
     }
 }
 
-/// `first` with a standalone kernel, one column at a time.
-#[inline(never)]
+/// Inline so the prime kernel can read a column with a constant stride.
+#[inline(always)]
 pub(super) fn solo<T: FftScalar, const R: usize, const INV: bool>(
     input: &[Complex<T>],
     output: &mut [Complex<T>],
@@ -100,12 +100,9 @@ pub(super) fn solo<T: FftScalar, const R: usize, const INV: bool>(
 ) {
     let columns = blocks.len();
     assert!(input.len() == R * columns);
-    let mut samples = [Complex::new(T::zero(), T::zero()); R];
     for (c, &block) in blocks.iter().enumerate() {
-        for (x, &y) in samples.iter_mut().zip(input[c..].iter().step_by(columns)) {
-            *x = y;
-        }
-        crate::transform::<R, INV, T>(&samples, &mut output[block as usize..][..R]);
+        let out = output[block as usize..].first_chunk_mut::<R>().unwrap();
+        crate::planner::prime::<T, R, INV, _>(|r| &input[r * columns + c], out);
     }
 }
 
@@ -114,9 +111,8 @@ pub(super) type FirstInPlace<T> = fn(&mut [Complex<T>]);
 /// `solo` for samples that are already in block order.
 #[inline(never)]
 pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>]) {
-    let mut samples = [Complex::new(T::zero(), T::zero()); R];
     for block in data.as_chunks_mut::<R>().0 {
-        samples.copy_from_slice(block);
+        let samples = *block;
         crate::transform::<R, false, T>(&samples, block);
     }
 }
