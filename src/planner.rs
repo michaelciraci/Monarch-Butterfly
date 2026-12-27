@@ -199,7 +199,7 @@ mod tests {
         match n {
             145 | 155 | 174 | 186 if ARM && !double => Some(Route::Staged),
             128 if ARM && double => Some(Route::Staged),
-            167 | 179 if X86 && !FMA => Some(Route::PaddedRader),
+            167 | 179 if X86 => Some(Route::PaddedRader),
             58 | 62 | 87 | 93 if X86 && !AVX && double => Some(Route::Staged),
             _ => None,
         }

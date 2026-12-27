@@ -47,8 +47,9 @@ pub(crate) const PADDED_RADER: usize = 360;
 pub(crate) const fn prime_route(n: usize) -> Route {
     let x86 = cfg!(target_arch = "x86_64");
     let fma = crate::simd::X86_FMA;
-    // With FMA the direct kernel is as fast as padding.
-    if x86 && !fma && matches!(n, 167 | 179) {
+    // Without FMA the direct kernel is slower than padding. With FMA this is an
+    // experiment for AMD: on an Intel i7-9750H, f64 167 takes 28% longer.
+    if x86 && matches!(n, 167 | 179) {
         return Route::PaddedRader;
     }
     let first = if !x86 {
