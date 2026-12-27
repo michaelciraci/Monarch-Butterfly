@@ -47,12 +47,12 @@ pub enum FirstPass {
     Lanes,
     /// One column at a time, with the kernel of a prime length.
     Solo,
-    /// The same for a prime above `MAX_LEN`, with Rader's algorithm.
+    /// The same for a prime above `MAX_TUNED_LEN`, with Rader's algorithm.
     Large,
 }
 
 const fn has_solo(r: usize) -> bool {
-    r >= 29 && r <= crate::MAX_LEN && is_prime(r)
+    r >= 29 && r <= crate::MAX_TUNED_LEN && is_prime(r)
 }
 
 // The costs below are work per point, fitted to timings.
@@ -162,7 +162,7 @@ const fn best_first(n: usize, len: usize, lanes: usize, bytes: usize, levels: us
         best.cost = solo;
         best.first = FirstPass::Solo;
     }
-    if len > crate::MAX_LEN
+    if len > crate::MAX_TUNED_LEN
         && levels > 0
         && is_prime(len)
         && let Some(inner) = nested_plan(len - 1, lanes, bytes, levels - 1)
@@ -256,7 +256,7 @@ pub(super) const fn chosen<T>(n: usize, lanes: usize) -> Plan {
 #[cfg_attr(miri, ignore)]
 fn every_length_to_20000_has_a_plan() {
     let step = if cfg!(debug_assertions) { 97 } else { 1 };
-    for n in (crate::MAX_LEN + 1..=20_000)
+    for n in (crate::MAX_TUNED_LEN + 1..=20_000)
         .step_by(step)
         .chain([2879, 9839])
     {

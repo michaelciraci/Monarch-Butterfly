@@ -3,8 +3,9 @@
 //! Samples and bins are in the order of powers of a generator g. Then sample i
 //! meets bin k at root g^(i + k), which one table of N - 1 roots holds.
 use super::Rader;
+use crate::simd::MAX_LANES;
 use crate::tuning::PRIME_GROUPS as BLOCK;
-use crate::{Complex, FftRoots, FftScalar, MAX_LEN, MAX_SIMD_LANES, Vector};
+use crate::{Complex, FftRoots, FftScalar, MAX_TUNED_LEN, Vector};
 use core::mem::MaybeUninit;
 
 /// Cosines and sines at g^i, repeated to fill the last vector. Page aligned,
@@ -14,12 +15,12 @@ use core::mem::MaybeUninit;
     any(target_arch = "x86_64", target_arch = "aarch64"),
     repr(align(4096))
 )]
-pub struct CyclicRoots<T>([[T; MAX_LEN + MAX_SIMD_LANES]; 2]);
+pub struct CyclicRoots<T>([[T; MAX_TUNED_LEN + MAX_LANES]; 2]);
 
 pub(crate) const fn roots<T: FftScalar, const N: usize>() -> CyclicRoots<T> {
-    let mut table = [[<T as FftRoots<N>>::VALUES[0].re; MAX_LEN + MAX_SIMD_LANES]; 2];
+    let mut table = [[<T as FftRoots<N>>::VALUES[0].re; MAX_TUNED_LEN + MAX_LANES]; 2];
     let mut i = 0;
-    while i < N - 1 + MAX_SIMD_LANES {
+    while i < N - 1 + MAX_LANES {
         let k = Rader::<N, false>::POWERS[i % (N - 1)].get();
         let root = <T as FftRoots<N>>::VALUES[k];
         [table[0][i], table[1][i]] = [root.re, root.im];
@@ -44,6 +45,7 @@ fn block<T: FftScalar, const N: usize, const B: usize>(
     roots: &CyclicRoots<T>,
     bins: &mut Bins<T, N>,
 ) {
+    const { assert!(T::Simd::LANES <= MAX_LANES) }
     let lanes = T::Simd::LANES;
     let half = N / 2;
     assert!(lanes <= half && k + (B - 1) * lanes < half);

@@ -5,10 +5,10 @@
 use crate::butterflies::unrolled;
 use crate::planner::Kernel;
 use crate::roots::{Roots, round};
+use crate::simd::MAX_LANES;
 use crate::{Complex, FftScalar, Vector};
 
 const MAX_PAIRS: usize = 15;
-const MAX_LANES: usize = 8;
 const MAX_REGISTERS: usize = 8;
 
 /// Registers for the bins from 1 to N / 2.

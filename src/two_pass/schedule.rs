@@ -76,7 +76,7 @@ fn every_compatible_pair_has_a_plan() {
     for &h in RADICES {
         for &w in RADICES {
             let n = h * w;
-            if w < 4 || n > crate::MAX_LEN {
+            if w < 4 || n > crate::MAX_TUNED_LEN {
                 continue;
             }
             let selected = radix(n).unwrap();
@@ -99,7 +99,7 @@ fn radix25_only_fills_gaps() {
 
 #[test]
 fn every_two_pass_length_has_a_shape() {
-    for n in 1..=crate::MAX_LEN {
+    for n in 1..=crate::MAX_TUNED_LEN {
         for samples in [1, 2, 4] {
             let Some(h) = height(n, samples) else {
                 assert!(radix(n).is_none(), "{n}");

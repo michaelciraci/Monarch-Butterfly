@@ -28,7 +28,7 @@
 /// const block or const fn: then the match is gone at run time, and only the chosen
 /// function is compiled.
 macro_rules! with_const {
-    // The literals are the lengths of the butterflies and the primes up to `MAX_LEN`.
+    // The literals are the lengths of the butterflies and the primes up to `MAX_TUNED_LEN`.
     (const $NAME:ident = $value:expr; $body:expr) => {
         $crate::with_const::with_const!(@match const $NAME = $value; $body;
             2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 23 24 25 28 29 31
@@ -52,7 +52,7 @@ fn covers_butterflies_and_primes() {
     const fn literal(n: usize) -> usize {
         with_const!(const P = n; P)
     }
-    for n in 2..=crate::MAX_LEN {
+    for n in 2..=crate::MAX_TUNED_LEN {
         if crate::butterflies::has_butterfly(n) || crate::factors::is_prime(n) {
             assert_eq!(literal(n), n);
         }

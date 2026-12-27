@@ -29,12 +29,12 @@ const fn split(n: usize) -> Option<(usize, usize)> {
 /// If (r - 1) / 2 is prime too, as for 47 and 59, Rader needs a butterfly of that
 /// length, and the direct sum takes up to a third less time.
 pub(super) const fn has_rader(r: usize) -> bool {
-    r > 2 && r <= crate::MAX_LEN && is_prime(r) && !is_prime(r / 2) && split(r - 1).is_some()
+    r > 2 && r <= crate::MAX_TUNED_LEN && is_prime(r) && !is_prime(r / 2) && split(r - 1).is_some()
 }
 
 /// Large primes without a good split of N - 1.
 const fn uses_direct(r: usize) -> bool {
-    r >= 37 && r <= crate::MAX_LEN && is_prime(r) && !has_rader(r)
+    r >= 37 && r <= crate::MAX_TUNED_LEN && is_prime(r) && !has_rader(r)
 }
 
 pub(super) const fn has_radix(r: usize) -> bool {

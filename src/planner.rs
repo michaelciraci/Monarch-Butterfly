@@ -12,13 +12,13 @@
 //! | composite, P from 37 | `Staged` |
 //! | prime, from 37 | `Rader` or `Cyclic`, depending on the CPU and factors of N - 1 |
 //!
-//! `tuning.rs` and `tests.rs` list the exceptions.
+//! `tuning.rs` and the tests below list the exceptions.
 use crate::butterflies::{self, has_butterfly};
 use crate::factors::{is_prime, largest_factor};
 use crate::primes::{Rader, broadcast, cyclic};
 use crate::tuning::{PADDED_RADER, prefer_staged, prime_route};
 use crate::with_const::with_const;
-use crate::{Complex, FftScalar, MAX_LEN, Vector, staged, two_pass};
+use crate::{Complex, FftScalar, MAX_TUNED_LEN, Vector, staged, two_pass};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
@@ -40,7 +40,7 @@ const fn route<T: FftScalar>(n: usize) -> Route {
     let lanes = T::Simd::LANES;
     let scalar = size_of::<T>();
     assert!(n >= 1, "FFT length must be at least 1");
-    if n > MAX_LEN {
+    if n > MAX_TUNED_LEN {
         assert!(
             staged::plan(n, staged::lanes::<T>(n), size_of::<Complex<T>>()).is_some(),
             "unsupported FFT length: a few above 44,000 with several large prime factors are missing"
@@ -152,7 +152,7 @@ mod tests {
     const AVX: bool = cfg!(target_feature = "avx");
     const FMA: bool = crate::simd::X86_FMA;
 
-    /// The table at the top of `planner/mod.rs`.
+    /// The table at the top of this file.
     fn pattern(n: usize, lanes: usize) -> Route {
         let p = largest_factor(n);
         if n == 1 {
@@ -209,7 +209,7 @@ mod tests {
     fn routes_follow_the_pattern() {
         fn check<T: FftScalar>() {
             let name = core::any::type_name::<T>();
-            for n in 1..=MAX_LEN {
+            for n in 1..=MAX_TUNED_LEN {
                 let usual = pattern(n, T::Simd::LANES);
                 let exception = exception(n, size_of::<T>() == 8);
                 assert_ne!(
@@ -223,7 +223,7 @@ mod tests {
                     "{name} length {n}"
                 );
             }
-            assert_eq!(route::<T>(MAX_LEN + 1), Route::Staged);
+            assert_eq!(route::<T>(MAX_TUNED_LEN + 1), Route::Staged);
         }
         check::<f32>();
         check::<f64>();
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn single_column_scope() {
-        for n in 1..=MAX_LEN {
+        for n in 1..=MAX_TUNED_LEN {
             assert!(!sse2_single(n, 4) && !sse2_single(n, 8));
             assert_eq!(sse2_single(n, 2), X86 && n > 64 && n != 128);
         }

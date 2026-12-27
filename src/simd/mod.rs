@@ -13,6 +13,9 @@ use core::mem::MaybeUninit;
 use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
 
+/// Lanes of the widest vector, f32 on AVX.
+pub(crate) const MAX_LANES: usize = 8;
+
 /// A vector of scalars. Public only because `Arithmetic` names it.
 pub trait Vector<T: Arithmetic>:
     Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self>

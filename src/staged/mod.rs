@@ -34,7 +34,7 @@ const fn large_prime(mut n: usize, level: usize) -> usize {
     let mut i = 0;
     loop {
         let p = largest_factor(n);
-        if p <= crate::MAX_LEN {
+        if p <= crate::MAX_TUNED_LEN {
             return 0;
         }
         i += 1;
@@ -51,7 +51,7 @@ pub trait StagedTables<T: 'static, const N: usize> {
     const CONVOLUTION: Convolution<T, N>;
 }
 
-/// A first pass over columns of a prime length above `MAX_LEN`.
+/// A first pass over columns of a prime length above `MAX_TUNED_LEN`.
 trait Columns<T, const N: usize> {
     /// How many levels may follow.
     const DEPTH: usize;

@@ -1,4 +1,4 @@
-//! Two butterflies with a transpose in between, for most lengths up to `MAX_LEN`.
+//! Two butterflies with a transpose in between, for most lengths up to `MAX_TUNED_LEN`.
 use crate::{Complex, FftScalar, Vector};
 
 mod interleaved;

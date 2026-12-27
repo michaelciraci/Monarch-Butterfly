@@ -44,9 +44,9 @@ pub use scalar::FftScalar;
 use roots::FftRoots;
 use simd::Vector;
 
-// The planner tunes each length up to here. Longer ones use the staged engine.
-const MAX_LEN: usize = 200;
-const MAX_SIMD_LANES: usize = 16;
+// Not a limit: the planner has tuned kernels up to here, and longer lengths use
+// the staged engine.
+const MAX_TUNED_LEN: usize = 200;
 
 /// Writes the forward FFT of `input` into `output`.
 ///

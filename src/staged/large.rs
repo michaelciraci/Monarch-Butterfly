@@ -1,4 +1,4 @@
-//! Rader's algorithm for primes above `MAX_LEN`, inside the output buffer.
+//! Rader's algorithm for primes above `MAX_TUNED_LEN`, inside the output buffer.
 //!
 //! Both transforms of length M = P - 1 are the same forward FFT, run in place. The
 //! permutations follow their cycles, so nothing needs more storage. M can have a
