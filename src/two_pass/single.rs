@@ -1,5 +1,5 @@
 //! One column at a time, with the matrix in the output.
-use super::schedule::radix;
+use super::schedule::height;
 use crate::butterflies::butterfly;
 use crate::planner::Kernel;
 use crate::roots::{directed, spread};
@@ -8,8 +8,8 @@ use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar, Vector};
 
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
-    let height = radix(N).expect("a length with two butterflies");
-    with_const!(const H = height; with_width::<T, N, INVERSE, H>())
+    let rows = height(N, 1).expect("a length with two butterflies");
+    with_const!(const H = rows; with_width::<T, N, INVERSE, H>())
 }
 
 const fn with_width<T: FftScalar, const N: usize, const INVERSE: bool, const H: usize>()
@@ -28,7 +28,7 @@ fn apply<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    let load = |x: &Complex<T>| Interleaved::<T, false>(T::Simd::splat_sample(x));
+    let load = |x: &Complex<T>| Interleaved::<T>(T::Simd::splat_sample(x));
     let roots = &const {
         let all = directed::<T, N, INVERSE>(<T as FftRoots<N>>::VALUES);
         let mut table = [spread(all[0]); N];

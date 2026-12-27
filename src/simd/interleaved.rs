@@ -4,9 +4,9 @@ use crate::FftScalar;
 use core::ops::{Add, Sub};
 use num_complex::Complex;
 
-/// One register of samples. FUSED asks for `ComplexVector::FUSED`.
+/// One register of samples.
 #[derive(Clone, Copy)]
-pub(crate) struct Interleaved<T: FftScalar, const FUSED: bool>(pub(crate) T::Simd);
+pub(crate) struct Interleaved<T: FftScalar>(pub(crate) T::Simd);
 
 #[inline(always)]
 pub(crate) fn load<T: FftScalar, const L: usize>(x: &[Complex<T>]) -> T::Simd {
@@ -17,17 +17,14 @@ pub(crate) fn load<T: FftScalar, const L: usize>(x: &[Complex<T>]) -> T::Simd {
 }
 
 #[inline(always)]
-pub(crate) fn store<T: FftScalar, const L: usize, const FUSED: bool>(
-    value: Interleaved<T, FUSED>,
-    out: &mut [Complex<T>],
-) {
+pub(crate) fn store<T: FftScalar, const L: usize>(value: Interleaved<T>, out: &mut [Complex<T>]) {
     const { assert!(T::Simd::LANES == 2 * L) }
     let out: &mut [_; L] = out.first_chunk_mut().unwrap();
     // SAFETY: A register fills exactly L repr(C) pairs.
     unsafe { T::Simd::store(out.as_mut_ptr().cast(), value.0) }
 }
 
-impl<T: FftScalar, const FUSED: bool> Interleaved<T, FUSED> {
+impl<T: FftScalar> Interleaved<T> {
     /// Multiply by roots whose parts are repeated across each pair of lanes.
     #[inline(always)]
     pub(crate) fn product(self, re: T::Simd, im: T::Simd) -> Self {
@@ -41,14 +38,14 @@ impl<T: FftScalar, const FUSED: bool> Interleaved<T, FUSED> {
     }
 }
 
-impl<T: FftScalar, const FUSED: bool> Add for Interleaved<T, FUSED> {
+impl<T: FftScalar> Add for Interleaved<T> {
     type Output = Self;
     #[inline(always)]
     fn add(self, rhs: Self) -> Self {
         Self(self.0 + rhs.0)
     }
 }
-impl<T: FftScalar, const FUSED: bool> Sub for Interleaved<T, FUSED> {
+impl<T: FftScalar> Sub for Interleaved<T> {
     type Output = Self;
     #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
@@ -56,9 +53,9 @@ impl<T: FftScalar, const FUSED: bool> Sub for Interleaved<T, FUSED> {
     }
 }
 
-impl<T: FftScalar, const FUSED: bool> ComplexVector for Interleaved<T, FUSED> {
+impl<T: FftScalar> ComplexVector for Interleaved<T> {
     type Scalar = T;
-    const FUSED: bool = FUSED && (super::X86_FMA || cfg!(target_arch = "aarch64"));
+    const FUSED: bool = super::X86_FMA || cfg!(target_arch = "aarch64");
     const SIGNED: bool = true;
     #[inline(always)]
     fn turn<const INVERSE: bool>(self) -> Self {

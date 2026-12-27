@@ -1,7 +1,6 @@
 //! Choices that follow timings on particular CPUs instead of a general rule.
 use crate::factors::is_prime;
 use crate::planner::Route;
-use crate::{Complex, FftScalar, Vector};
 
 /// One column at a time reduces register pressure for SSE2 f64.
 /// The general kernel took up to 29% longer on x86.
@@ -43,26 +42,6 @@ pub(crate) const fn prime_route(n: usize) -> Route {
     } else {
         Route::Cyclic
     }
-}
-
-/// Whether to use `ComplexVector::FUSED`, from timings.
-pub(crate) const fn fuse_two_pass<T: FftScalar>(n: usize) -> bool {
-    if cfg!(target_arch = "aarch64") {
-        n * size_of::<Complex<T>>() <= 1024
-    } else {
-        T::Simd::LANES == 8
-    }
-}
-
-/// Whether the output holds the matrix between the passes. Tiles must not overlap
-/// then. The rest follows timings.
-pub(crate) const fn reuse_output(height: usize, columns: usize, samples: usize) -> bool {
-    crate::simd::X86_FMA
-        && samples == 2
-        && height * columns > 128
-        && height.is_multiple_of(samples)
-        && columns <= 12
-        && columns != 11
 }
 
 /// Independent accumulators in both direct prime kernels. Each group needs

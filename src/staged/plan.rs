@@ -252,16 +252,21 @@ pub(super) const fn chosen<T>(n: usize, lanes: usize) -> Plan {
     plan(n, lanes, size_of::<Complex<T>>()).expect("no radix kernels for this length")
 }
 
-#[test]
-#[cfg_attr(miri, ignore)]
-fn every_length_to_20000_has_a_plan() {
-    let step = if cfg!(debug_assertions) { 97 } else { 1 };
-    for n in (crate::MAX_TUNED_LEN + 1..=20_000)
-        .step_by(step)
-        .chain([2879, 9839])
-    {
-        for (lanes, bytes) in [(1, 16), (2, 16), (4, 16), (1, 8), (4, 8), (8, 8)] {
-            assert!(plan(n, lanes, bytes).is_some(), "{n} with {lanes} lanes");
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn every_length_to_20000_has_a_plan() {
+        let step = if cfg!(debug_assertions) { 97 } else { 1 };
+        for n in (crate::MAX_TUNED_LEN + 1..=20_000)
+            .step_by(step)
+            .chain([2879, 9839])
+        {
+            for (lanes, bytes) in [(1, 16), (2, 16), (4, 16), (1, 8), (4, 8), (8, 8)] {
+                assert!(plan(n, lanes, bytes).is_some(), "{n} with {lanes} lanes");
+            }
         }
     }
 }

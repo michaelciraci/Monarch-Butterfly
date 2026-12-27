@@ -134,18 +134,23 @@ impl<const N: usize> Roots<N> {
     };
 }
 
-#[test]
-fn roots_are_accurate() {
-    fn check<const N: usize>() {
-        for (k, root) in Roots::<N>::VALUES.iter().enumerate() {
-            let angle = core::f64::consts::TAU * k as f64 / N as f64;
-            assert!((root - Complex::from_polar(1.0, angle)).norm() < 2e-15);
-            // Every quarter turn is exact.
-            assert!(!(4 * k).is_multiple_of(N) || root.re * root.im == 0.0);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roots_are_accurate() {
+        fn check<const N: usize>() {
+            for (k, root) in Roots::<N>::VALUES.iter().enumerate() {
+                let angle = core::f64::consts::TAU * k as f64 / N as f64;
+                assert!((root - Complex::from_polar(1.0, angle)).norm() < 2e-15);
+                // Every quarter turn is exact.
+                assert!(!(4 * k).is_multiple_of(N) || root.re * root.im == 0.0);
+            }
         }
+        check::<1>();
+        check::<12>();
+        check::<128>();
+        check::<199>();
     }
-    check::<1>();
-    check::<12>();
-    check::<128>();
-    check::<199>();
 }

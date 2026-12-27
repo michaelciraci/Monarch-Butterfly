@@ -56,7 +56,7 @@ const MAX_TUNED_LEN: usize = 200;
 /// Panics if the slices differ in length, or if `N` does not divide it.
 #[inline(always)]
 pub fn fft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Complex<T>]) {
-    transform_all::<N, false, T>(input, output)
+    transform::<N, false, T>(input, output)
 }
 
 /// Writes the inverse FFT of `input` into `output`.
@@ -68,30 +68,18 @@ pub fn fft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Com
 /// Panics if the slices differ in length, or if `N` does not divide it.
 #[inline(always)]
 pub fn ifft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Complex<T>]) {
-    transform_all::<N, true, T>(input, output)
+    transform::<N, true, T>(input, output)
 }
 
+/// Transforms every block of N samples. A single one skips the slower loop.
 #[inline(always)]
 fn transform<const N: usize, const INVERSE: bool, T: FftScalar>(
     input: &[Complex<T>],
     output: &mut [Complex<T>],
 ) {
-    let run = const { planner::kernel::<N, INVERSE, T>() };
-    let input: &[_; N] = input.try_into().expect("input length must match FFT size");
-    let output: &mut [_; N] = output
-        .try_into()
-        .expect("output length must match FFT size");
-    run(input, output)
-}
-
-/// Transforms every block of N samples. A single one skips the slower loop.
-#[inline(always)]
-fn transform_all<const N: usize, const INVERSE: bool, T: FftScalar>(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-) {
-    if input.len() == N && output.len() == N {
-        transform::<N, INVERSE, T>(input, output);
+    if let (Ok(input), Ok(output)) = (input.try_into(), output.try_into()) {
+        let run = const { planner::kernel::<N, INVERSE, T>() };
+        run(input, output);
     } else {
         blocks::<N, INVERSE, T>(input, output);
     }

@@ -104,7 +104,8 @@ pub(crate) fn prime<
             // Short prime columns can still use a butterfly or a broadcast kernel.
             _ => |read, out| {
                 let samples: [_; N] = core::array::from_fn(|r| *read(r));
-                crate::transform::<N, INVERSE, T>(&samples, out);
+                let run = const { kernel::<N, INVERSE, T>() };
+                run(&samples, out);
             },
         }
     };
@@ -118,7 +119,8 @@ pub(crate) const fn prime_in_place<T: FftScalar, const N: usize>() -> fn(&mut [C
         Route::PaddedRader => Rader::<N, false>::in_place::<T, 384>,
         _ => |data| {
             let input = *data;
-            crate::transform::<N, false, T>(&input, data);
+            let run = const { kernel::<N, false, T>() };
+            run(&input, data);
         },
     }
 }

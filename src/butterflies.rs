@@ -451,7 +451,7 @@ pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     }
     let bins = butterfly::<_, N, INVERSE, N, _>(
         #[inline(always)]
-        |i| Interleaved::<T, false>(T::Simd::splat_sample(&input[i])),
+        |i| Interleaved::<T>(T::Simd::splat_sample(&input[i])),
     );
     for (out, bin) in output.iter_mut().zip(bins) {
         *out = bin.0.first_sample();
@@ -538,42 +538,47 @@ pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -
     out
 }
 
-#[test]
-fn every_listed_length_has_a_butterfly() {
-    fn check<const N: usize>() {
-        let input: [f64; N] = from_fn(|i| (i * i % 7) as f64);
-        let at = |i: usize| Split::new(ScalarBackend(input[i]), ScalarBackend(0.0));
-        let bins = butterfly::<_, N, false, N, _>(at);
-        for (k, bin) in bins.iter().enumerate() {
-            let expected: Complex<f64> = (0..N)
-                .map(|i| scalar_twiddle::<N, false, f64>(i * k) * input[i])
-                .sum();
-            assert!((Complex::new(bin.re.0, bin.im.0) - expected).norm() < 1e-11);
-        }
-    }
-    const CHECKS: [fn(); RADICES.len()] = {
-        let mut checks: [fn(); RADICES.len()] = [|| (); RADICES.len()];
-        let mut i = 0;
-        while i < RADICES.len() {
-            checks[i] = crate::with_const::with_const!(const N = RADICES[i]; check::<N>);
-            i += 1;
-        }
-        checks
-    };
-    for check in CHECKS {
-        check();
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[test]
-fn unrolled_visits_each_index_once_in_order() {
-    let mut next = 0;
-    let values: [usize; 31] = unrolled(|i| {
-        assert_eq!(i, next);
-        next += 1;
-        i
-    });
-    assert_eq!(values, from_fn(|i| i));
-    assert_eq!(next, values.len());
-    assert_eq!(unrolled(|i| i), [0]);
+    #[test]
+    fn every_listed_length_has_a_butterfly() {
+        fn check<const N: usize>() {
+            let input: [f64; N] = from_fn(|i| (i * i % 7) as f64);
+            let at = |i: usize| Split::new(ScalarBackend(input[i]), ScalarBackend(0.0));
+            let bins = butterfly::<_, N, false, N, _>(at);
+            for (k, bin) in bins.iter().enumerate() {
+                let expected: Complex<f64> = (0..N)
+                    .map(|i| scalar_twiddle::<N, false, f64>(i * k) * input[i])
+                    .sum();
+                assert!((Complex::new(bin.re.0, bin.im.0) - expected).norm() < 1e-11);
+            }
+        }
+        const CHECKS: [fn(); RADICES.len()] = {
+            let mut checks: [fn(); RADICES.len()] = [|| (); RADICES.len()];
+            let mut i = 0;
+            while i < RADICES.len() {
+                checks[i] = crate::with_const::with_const!(const N = RADICES[i]; check::<N>);
+                i += 1;
+            }
+            checks
+        };
+        for check in CHECKS {
+            check();
+        }
+    }
+
+    #[test]
+    fn unrolled_visits_each_index_once_in_order() {
+        let mut next = 0;
+        let values: [usize; 31] = unrolled(|i| {
+            assert_eq!(i, next);
+            next += 1;
+            i
+        });
+        assert_eq!(values, from_fn(|i| i));
+        assert_eq!(next, values.len());
+        assert_eq!(unrolled(|i| i), [0]);
+    }
 }

@@ -45,7 +45,8 @@ fn compare<const N: usize, T: FftScalar + FftNum>(tolerance: f64) {
 }
 
 fn check<const N: usize>() {
-    compare::<N, f32>(1e-6);
+    // Rounding errors add up in nested large primes, such as 2879.
+    compare::<N, f32>(if N > 200 { 2e-6 } else { 1e-6 });
     compare::<N, f64>(1e-14);
 }
 

@@ -13,21 +13,12 @@ use core::array::from_fn;
 /// array length when H and L are generic. Bind H and C one at a time
 /// using `with_const!` and use the literal register width in each arm.
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
-    if crate::tuning::fuse_two_pass::<T>(N) {
-        with_height::<T, N, INVERSE, true>()
-    } else {
-        with_height::<T, N, INVERSE, false>()
-    }
-}
-
-const fn with_height<T: FftScalar, const N: usize, const INVERSE: bool, const FUSED: bool>()
--> Kernel<T, N> {
     let samples = T::Simd::LANES / 2;
     let rows = height(N, samples).expect("a length with two butterflies");
     with_const!(const H = rows; match samples {
-        1 => with_width::<T, N, INVERSE, H, 1, H, FUSED>(),
-        2 => with_width::<T, N, INVERSE, H, 2, { H.div_ceil(2) }, FUSED>(),
-        4 => with_width::<T, N, INVERSE, H, 4, { H.div_ceil(4) }, FUSED>(),
+        1 => with_width::<T, N, INVERSE, H, 1, H>(),
+        2 => with_width::<T, N, INVERSE, H, 2, { H.div_ceil(2) }>(),
+        4 => with_width::<T, N, INVERSE, H, 4, { H.div_ceil(4) }>(),
         _ => panic!("unexpected vector width"),
     })
 }
@@ -39,12 +30,11 @@ const fn with_width<
     const H: usize,
     const L: usize,
     const TILES: usize,
-    const FUSED: bool,
 >() -> Kernel<T, N> {
     with_const!(const C = N / H; match L {
-        1 => apply::<T, N, INVERSE, H, C, L, C, TILES, FUSED>,
-        2 => apply::<T, N, INVERSE, H, C, L, { C.div_ceil(2) }, TILES, FUSED>,
-        4 => apply::<T, N, INVERSE, H, C, L, { C.div_ceil(4) }, TILES, FUSED>,
+        1 => apply::<T, N, INVERSE, H, C, L, C, TILES>,
+        2 => apply::<T, N, INVERSE, H, C, L, { C.div_ceil(2) }, TILES>,
+        4 => apply::<T, N, INVERSE, H, C, L, { C.div_ceil(4) }, TILES>,
         _ => panic!("unexpected vector width"),
     })
 }
@@ -64,11 +54,11 @@ fn load_last_row<T: FftScalar, const L: usize, const C: usize>(input: &[Complex<
 
 /// Multiplies row `row` of the L columns from `start` on by their twiddles.
 #[inline(always)]
-fn twiddle<T: FftScalar, const N: usize, const INVERSE: bool, const L: usize, const FUSED: bool>(
-    value: Interleaved<T, FUSED>,
+fn twiddle<T: FftScalar, const N: usize, const INVERSE: bool, const L: usize>(
+    value: Interleaved<T>,
     row: usize,
     start: usize,
-) -> Interleaved<T, FUSED> {
+) -> Interleaved<T> {
     // `unrolled` would become a slow library call.
     let roots: [Complex<T>; L] = from_fn(
         #[inline(always)]
@@ -115,7 +105,6 @@ fn apply<
     const L: usize,
     const GROUPS: usize,
     const TILES: usize,
-    const FUSED: bool,
 >(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
@@ -128,8 +117,7 @@ fn apply<
     // columns 0 and 1, then group 1 contributes columns 2 through 5.
     // After transposing, tiles[group][tile][lane] holds L rows of one column.
     let first_group = (C - 1) % L + 1;
-    let in_output = const { crate::tuning::reuse_output(H, C, L) };
-    let tiles: [[[Interleaved<T, FUSED>; L]; TILES]; GROUPS] = unrolled(
+    let tiles: [[[Interleaved<T>; L]; TILES]; GROUPS] = unrolled(
         #[inline(always)]
         |group| {
             let start = if group == 0 {
@@ -142,7 +130,7 @@ fn apply<
             let bins: [_; H] = inlined_butterfly::<_, N, INVERSE, H, _>(
                 #[inline(always)]
                 |r| {
-                    Interleaved::<T, FUSED>(if C < L && r == H - 1 {
+                    Interleaved::<T>(if C < L && r == H - 1 {
                         load_last_row::<T, L, C>(input)
                     } else {
                         load::<T, L>(&input[r * C + start..])
@@ -156,7 +144,7 @@ fn apply<
                     if r == 0 || (group == 0 && first_group == 1) {
                         bins[r]
                     } else {
-                        twiddle::<T, N, INVERSE, L, FUSED>(bins[r], r, start)
+                        twiddle::<T, N, INVERSE, L>(bins[r], r, start)
                     }
                 },
             );
@@ -167,21 +155,13 @@ fn apply<
                 |tile| {
                     let row = first_row(tile, H, L);
                     let rows: [_; L] = unrolled(|i| rotated[row + i].0);
-                    let columns = T::Simd::transpose_samples(rows).map(Interleaved);
-                    if in_output {
-                        let live = if group == 0 { first_group } else { L };
-                        for (i, &column) in columns.iter().take(live).enumerate() {
-                            store::<T, L, FUSED>(column, &mut output[(start + i) * H + row..]);
-                        }
-                    }
-                    columns
+                    T::Simd::transpose_samples(rows).map(Interleaved)
                 },
             )
         },
     );
 
-    // Each lane now runs one length-C FFT. Read every column before
-    // overwriting the tile when the output doubles as temporary storage.
+    // Each lane now runs one length-C FFT.
     unrolled::<(), TILES>(
         #[inline(always)]
         |tile| {
@@ -189,9 +169,7 @@ fn apply<
             let bins: [_; C] = inlined_butterfly::<_, N, INVERSE, C, _>(
                 #[inline(always)]
                 |c| {
-                    if in_output {
-                        Interleaved(load::<T, L>(&output[c * H + row..]))
-                    } else if c < first_group {
+                    if c < first_group {
                         tiles[0][tile][c]
                     } else {
                         tiles[1 + (c - first_group) / L][tile][(c - first_group) % L]
@@ -201,7 +179,7 @@ fn apply<
             unrolled::<(), C>(
                 #[inline(always)]
                 |k| {
-                    store::<T, L, FUSED>(bins[k], &mut output[k * H + row..]);
+                    store::<T, L>(bins[k], &mut output[k * H + row..]);
                 },
             );
         },

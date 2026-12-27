@@ -3,7 +3,7 @@ use super::lanes::StageVector;
 use crate::simd::interleaved::{self, Interleaved};
 use crate::{Complex, FftScalar, Vector};
 
-impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T, true> {
+impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T> {
     const SPLIT: bool = false;
     const ORDER: [usize; W] = {
         let mut order = [0; W];
@@ -24,7 +24,7 @@ impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T, true> {
     }
     #[inline(always)]
     fn store(self, out: &mut [Complex<T>; W]) {
-        interleaved::store::<T, W, true>(self, out);
+        interleaved::store::<T, W>(self, out);
     }
     #[inline(always)]
     fn transpose(rows: [&Self; W]) -> [Self; W] {
