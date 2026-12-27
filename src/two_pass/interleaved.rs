@@ -92,7 +92,7 @@ fn twiddle<T: FftScalar, const N: usize, const INVERSE: bool, const L: usize, co
 /// For H = 10 and L = 4 the tiles start at rows 0, 4 and 6.
 const fn first_row(tile: usize, height: usize, samples: usize) -> usize {
     let row = tile * samples;
-    if height >= samples && row + samples > height {
+    if row + samples > height {
         height - samples
     } else {
         row
@@ -121,7 +121,7 @@ fn apply<
     output: &mut [Complex<T>; N],
 ) {
     const {
-        assert!(H * C == N && H >= 2 && C >= 2 && N >= L);
+        assert!(H * C == N && H >= L && C >= 2);
         assert!(GROUPS == C.div_ceil(L) && TILES == H.div_ceil(L));
     }
     // Put the partial group first. For C = 6 and L = 4, group 0 contributes
@@ -166,7 +166,7 @@ fn apply<
                 #[inline(always)]
                 |tile| {
                     let row = first_row(tile, H, L);
-                    let rows: [_; L] = unrolled(|i| rotated[(row + i).min(H - 1)].0);
+                    let rows: [_; L] = unrolled(|i| rotated[row + i].0);
                     let columns = T::Simd::transpose_samples(rows).map(Interleaved);
                     if in_output {
                         let live = if group == 0 { first_group } else { L };
@@ -201,14 +201,7 @@ fn apply<
             unrolled::<(), C>(
                 #[inline(always)]
                 |k| {
-                    if H < L && k == C - 1 {
-                        let mut last = [Complex::new(T::zero(), T::zero()); L];
-                        store::<T, L, FUSED>(bins[k], &mut last);
-                        output[k * H..].copy_from_slice(&last[..H]);
-                    } else {
-                        // Short rows run into the next one, which is written later.
-                        store::<T, L, FUSED>(bins[k], &mut output[k * H + row..]);
-                    }
+                    store::<T, L, FUSED>(bins[k], &mut output[k * H + row..]);
                 },
             );
         },

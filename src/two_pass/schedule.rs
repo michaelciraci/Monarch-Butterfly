@@ -7,25 +7,34 @@ pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
     if samples == 1 {
         return radix(n);
     }
-    if let Some(h) = crate::tuning::avx_rows(n, samples) {
-        return Some(h);
+    // The second pass then runs only once.
+    if n <= 80 && n.is_multiple_of(4) && has_butterfly(n / samples) {
+        return Some(samples);
     }
-    // Four columns leave the second pass almost free.
-    if n >= 16 && n <= 80 && n.is_multiple_of(4) && has_butterfly(n / 4) {
-        return Some(n / 4);
-    }
-    // Otherwise the closest pair, with the longer butterfly first.
+    // Otherwise the closest pair, preferably of two that fill registers.
+    let mut closest = None;
     let mut i = 0;
     while i < RADICES.len() {
         let h = RADICES[i];
         let c = n / h;
         if n.is_multiple_of(h) && h >= c && c >= 2 && has_butterfly(c) && allow_pair(h, c) {
-            // The 25-point butterfly is slow in the first pass.
-            return Some(if h == 25 { c } else { h });
+            if h.is_multiple_of(samples) && c.is_multiple_of(samples) {
+                return Some(h);
+            }
+            if closest.is_none() {
+                closest = Some(h);
+            }
         }
         i += 1;
     }
-    None
+    let Some(h) = closest else { return None };
+    let c = n / h;
+    if h.is_multiple_of(samples) {
+        return Some(h);
+    }
+    // Longer first, unless only the shorter one fills registers.
+    let shorter = c.is_multiple_of(samples) || c >= samples && crate::tuning::long_second(h);
+    Some(if shorter { c } else { h })
 }
 
 // Radix 25 only fills gaps.
@@ -106,6 +115,8 @@ fn every_two_pass_length_has_a_shape() {
                 continue;
             };
             assert!(n.is_multiple_of(h) && has_butterfly(h) && has_butterfly(n / h));
+            // The kernel stores whole registers.
+            assert!(h >= samples || n < 10);
         }
     }
 }

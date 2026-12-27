@@ -10,13 +10,13 @@
 //! | 2, 4, 6, and up to 31 if a register holds one sample or less | `Butterfly` |
 //! | other composite, P up to 31 | `TwoPass`, or `Staged` without vectors |
 //! | composite, P from 37 | `Staged` |
-//! | prime, from 37 | `Rader` or `Cyclic`, depending on the CPU and factors of N - 1 |
+//! | prime, from 37 | `Rader`, `PaddedRader` or `Cyclic`, see `prime_route` |
 //!
 //! `tuning.rs` and the tests below list the exceptions.
 use crate::butterflies::{self, has_butterfly};
 use crate::factors::{is_prime, largest_factor};
 use crate::primes::{Rader, broadcast, cyclic};
-use crate::tuning::{PADDED_RADER, prefer_staged, prime_route};
+use crate::tuning::{prefer_staged, prime_route};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, MAX_TUNED_LEN, Vector, staged, two_pass};
 
@@ -95,7 +95,9 @@ pub(crate) fn prime<
     let run: fn(F, &mut [Complex<T>; N]) = const {
         match route::<T>(N) {
             Route::Rader => with_const!(const P = N; Rader::<N, INVERSE>::convolve::<T, { P - 1 }>),
-            Route::PaddedRader => Rader::<N, INVERSE>::convolve::<T, PADDED_RADER>,
+            // Fast lengths from 2 * N - 3 on.
+            Route::PaddedRader if N <= 169 => Rader::<N, INVERSE>::convolve::<T, 336>,
+            Route::PaddedRader => Rader::<N, INVERSE>::convolve::<T, 384>,
             Route::Cyclic => {
                 |read, out| cyclic::run::<T, N, INVERSE>(read, out, T::cyclic_roots::<N>())
             }
@@ -112,7 +114,8 @@ pub(crate) fn prime<
 pub(crate) const fn prime_in_place<T: FftScalar, const N: usize>() -> fn(&mut [Complex<T>; N]) {
     match route::<T>(N) {
         Route::Rader => with_const!(const P = N; Rader::<N, false>::in_place::<T, { P - 1 }>),
-        Route::PaddedRader => Rader::<N, false>::in_place::<T, PADDED_RADER>,
+        Route::PaddedRader if N <= 169 => Rader::<N, false>::in_place::<T, 336>,
+        Route::PaddedRader => Rader::<N, false>::in_place::<T, 384>,
         _ => |data| {
             let input = *data;
             crate::transform::<N, false, T>(&input, data);
@@ -189,6 +192,8 @@ mod tests {
         };
         if n >= first && !is_prime((n - 1) / 2) {
             Route::Rader
+        } else if n >= 167 && (X86 || ARM) {
+            Route::PaddedRader
         } else {
             Route::Cyclic
         }
@@ -197,10 +202,10 @@ mod tests {
     /// Exceptions to `pattern`, based on timings.
     fn exception(n: usize, double: bool) -> Option<Route> {
         match n {
-            145 | 155 | 174 | 186 if ARM && !double => Some(Route::Staged),
             128 if ARM && double => Some(Route::Staged),
-            167 | 179 if X86 => Some(Route::PaddedRader),
-            58 | 62 | 87 | 93 if X86 && !AVX && double => Some(Route::Staged),
+            58 | 62 | 87 | 93 | 116 | 124 | 145 | 155 | 174 | 186 if X86 && !AVX && !double => {
+                Some(Route::Staged)
+            }
             _ => None,
         }
     }
