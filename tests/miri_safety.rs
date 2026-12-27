@@ -41,6 +41,10 @@ round_trip!(prime_several_registers, 23);
 round_trip!(radix_two, 32);
 round_trip!(radix_two_large, 128);
 round_trip!(length_nine, 9);
+// On AVX f32, 10 ends in a partial store and 15 needs a partial load.
+round_trip!(two_pass_short_output_row, 10);
+round_trip!(two_pass_short_input_row, 15);
+round_trip!(two_pass_overlapping_tiles, 40);
 round_trip!(radix_three_power_of_two, 24);
 round_trip!(mixed_radix_96, 96);
 round_trip!(mixed_radix_192, 192);
