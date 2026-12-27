@@ -35,7 +35,7 @@ jobs:
       BASELINE: ${{ inputs.baseline }}
       TRIALS: ${{ inputs.trials }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - name: Check for AVX-512
@@ -97,7 +97,7 @@ jobs:
               row = *case, f'{median(pairs):.3f}', f'{min(pairs):.2f}-{max(pairs):.2f}', f'{new:.3f}', f'{old:.3f}'
               print('|', ' | '.join(map(str, row)), '|')
           EOF
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: avx512-${{ matrix.replica }}
