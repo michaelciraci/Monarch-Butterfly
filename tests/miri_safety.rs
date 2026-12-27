@@ -50,6 +50,7 @@ round_trip!(mixed_radix_96, 96);
 round_trip!(mixed_radix_192, 192);
 round_trip!(radix_three, 81);
 round_trip!(prime_single_batch, 31);
+round_trip!(cyclic_prime, 47);
 round_trip!(prime_batched, 53);
 round_trip!(mixed_small_radices, 70);
 round_trip!(mixed_radix_three, 93);

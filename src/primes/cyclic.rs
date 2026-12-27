@@ -3,10 +3,9 @@
 //! Samples and bins are in the order of powers of a generator g. Then sample i
 //! meets bin k at root g^(i + k), which one table of N - 1 roots holds.
 use super::Rader;
-use crate::simd::{gather, scatter};
+use crate::simd::scatter;
 use crate::tuning::PRIME_GROUPS as BLOCK;
 use crate::{Complex, FftRoots, FftScalar, MAX_LEN, MAX_SIMD_LANES, Vector};
-use core::mem::MaybeUninit;
 
 /// Cosines and sines at g^i, repeated to fill the last vector. Page aligned,
 /// because crossing a page made some builds up to 40% slower.
@@ -96,20 +95,19 @@ fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     roots: &CyclicRoots<T>,
 ) {
     let half = N / 2;
+    // Powers half a cycle apart are negatives modulo N. Combine each
+    // pair as we load it, using the output as temporary storage.
     let powers = &Rader::<N, false>::POWERS;
-    // The output holds the samples until the bins are done.
-    let samples = &mut output[..N - 1];
-    // SAFETY: `gather` only writes initialized samples.
-    gather(input, &powers[..N - 1], unsafe {
-        &mut *(&raw mut *samples as *mut [MaybeUninit<Complex<T>>])
-    });
-    let (a, b) = samples.split_at_mut(half);
+    let (low, high) = powers[..N - 1].split_at(half);
+    let (sums, diffs) = output[..N - 1].split_at_mut(half);
     let mut dc = input[0];
-    for (a, b) in a.iter_mut().zip(b) {
-        (*a, *b) = (*a + *b, *a - *b);
-        dc = dc + *a;
+    for i in 0..half {
+        let a = input[low[i].get()];
+        let b = input[high[i].get()];
+        sums[i] = a + b;
+        diffs[i] = a - b;
+        dc = dc + sums[i];
     }
-    let (sums, diffs) = samples.split_at(half);
 
     let mut bins = Bins {
         low: [[T::zero(); N]; 2],
@@ -132,7 +130,6 @@ fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     }
 
     // The inverse exchanges bins k and -k.
-    let (low, high) = powers[..N - 1].split_at(half);
     let (low, high) = if INVERSE { (high, low) } else { (low, high) };
     output[0] = dc;
     scatter(&bins.low, low, output);
