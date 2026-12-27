@@ -13,49 +13,25 @@ use crate::{Complex, FftScalar};
 // Marks the last position of each cycle.
 const END: u32 = 1 << 31;
 
-/// Moves and scales samples in place. Every position receives the sample from the
-/// next one, and the last closes its cycle.
-struct Moves<T, const N: usize> {
-    positions: [u32; N],
-    factors: [Complex<T>; N],
-}
-
-impl<T: FftScalar, const N: usize> Moves<T, N> {
-    #[inline(always)]
-    fn run<const SCALE: bool>(&self, data: &mut [Complex<T>]) {
-        let moves = self.positions.iter().zip(&self.factors).take(data.len());
-        let mut hole = 0;
-        let mut first = None;
-        let mut factor = Complex::new(T::zero(), T::zero());
-        let scaled = |x: Complex<T>, w: Complex<T>| {
-            if SCALE {
-                Complex::new(
-                    x.re.algebraic_mul(w.re)
-                        .algebraic_sub(x.im.algebraic_mul(w.im)),
-                    x.re.algebraic_mul(w.im)
-                        .algebraic_add(x.im.algebraic_mul(w.re)),
-                )
-            } else {
-                x
-            }
-        };
-        for (&entry, &w) in moves {
-            let at = (entry & !END) as usize;
-            let start = match first {
-                None => data[at],
-                Some(start) => {
-                    data[hole] = scaled(data[at], factor);
-                    start
-                }
-            };
-            (hole, factor) = (at, w);
-            first = if entry & END != 0 {
-                data[at] = scaled(start, w);
-                None
-            } else {
-                Some(start)
-            };
+/// Save the first sample of each cycle, then fill each hole from the next
+/// position. The last hole gets the saved sample.
+#[inline(always)]
+fn permute<T: FftScalar>(
+    positions: &[u32],
+    data: &mut [Complex<T>],
+    scale: impl Fn(usize, Complex<T>) -> Complex<T>,
+) {
+    let mut moves = positions[..data.len()].iter().copied().enumerate();
+    while let Some((mut i, mut entry)) = moves.next() {
+        let mut hole = (entry & !END) as usize;
+        let first = data[hole];
+        while entry & END == 0 {
+            let (j, next) = moves.next().unwrap();
+            let at = (next & !END) as usize;
+            data[hole] = scale(i, data[at]);
+            (i, entry, hole) = (j, next, at);
         }
+        data[hole] = scale(i, first);
     }
 }
 
@@ -331,8 +307,9 @@ pub(super) const fn schedule<const N: usize>(
 }
 
 pub struct Convolution<T: 'static, const N: usize> {
-    product: Moves<T, N>,
-    finish: Moves<T, N>,
+    product: [u32; N],
+    factors: [Complex<T>; N],
+    finish: [u32; N],
     /// The inner FFT, in place on samples in block order.
     inner: fn(&mut [Complex<T>]),
 }
@@ -344,14 +321,9 @@ impl<T: FftScalar, const N: usize> Convolution<T, N> {
         inner: fn(&mut [Complex<T>]),
     ) -> Self {
         Self {
-            product: Moves {
-                positions: schedule.product,
-                factors,
-            },
-            finish: Moves {
-                positions: schedule.finish,
-                factors,
-            },
+            product: schedule.product,
+            factors,
+            finish: schedule.finish,
             inner,
         }
     }
@@ -363,10 +335,18 @@ impl<T: FftScalar, const N: usize> Convolution<T, N> {
         let first = *dc;
         (self.inner)(rest);
         *dc = first + rest[0];
-        self.product.run::<true>(rest);
+        permute(&self.product, rest, |i, x| {
+            let w = self.factors[i];
+            Complex::new(
+                x.re.algebraic_mul(w.re)
+                    .algebraic_sub(x.im.algebraic_mul(w.im)),
+                x.re.algebraic_mul(w.im)
+                    .algebraic_add(x.im.algebraic_mul(w.re)),
+            )
+        });
         // This reaches every output.
         rest[0] = rest[0] + first;
         (self.inner)(rest);
-        self.finish.run::<false>(rest);
+        permute(&self.finish, rest, |_, x| x);
     }
 }

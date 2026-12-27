@@ -193,6 +193,9 @@ const fn nested_plan(n: usize, lanes: usize, bytes: usize, levels: usize) -> Opt
     let mut count = 0;
     let mut len = 2;
     while len <= n {
+        // For a fixed quotient q = n / len, only the last candidate n / q
+        // can divide n. Skipping to it leaves at most 2 * sqrt(n) candidates.
+        len = n / (n / len);
         if n.is_multiple_of(len) {
             let mut best = best_first(n, len, lanes, bytes, levels);
             let mut i = 0;
