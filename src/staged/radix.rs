@@ -138,42 +138,41 @@ fn two<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const 
     io: &mut impl Port<V>,
     work: &mut Work<V, D>,
 ) {
+    let values = columns::<_, D, INV, P, Q>(work, |i| io.read(i));
+    rows::<_, D, INV, P, Q>(values, |k, x| io.write(k, x));
+}
+
+#[inline(always)]
+fn columns<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const Q: usize>(
+    work: &mut Work<V, D>,
+    read: impl Fn(usize) -> V,
+) -> &[V; D] {
     const { assert!(P * Q == D) }
-    let rows = work.as_chunks_mut::<P>().0;
-    for (j, row) in rows.iter_mut().enumerate() {
+    for (j, row) in work.as_chunks_mut::<P>().0.iter_mut().enumerate() {
         row.write_copy_of_slice(&butterfly::<_, D, INV, P, _>(
             #[inline(always)]
-            |i| io.read(i * Q + j),
+            |i| read(i * Q + j),
         ));
     }
-    #[allow(clippy::needless_range_loop)]
+    // SAFETY: Each of the Q columns wrote P values, and P * Q == D.
+    unsafe { written(work) }
+}
+
+#[inline(always)]
+fn rows<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const Q: usize>(
+    values: &[V; D],
+    mut write: impl FnMut(usize, V),
+) {
+    const { assert!(P * Q == D) }
     for u in 0..P {
         let bins = join::<_, D, INV, P, Q>(
             u,
             #[inline(always)]
-            // SAFETY: The loop above wrote all Q rows, since P * Q == D.
-            |j| unsafe { rows[j][u].assume_init() },
+            |j| values[j * P + u],
         );
         for (v, &x) in bins.iter().enumerate() {
-            io.write(v * P + u, x);
+            write(v * P + u, x);
         }
-    }
-}
-
-// Reads the inputs in the order of `Rader::POWERS`.
-struct Permuted<'a, IO, V, const D: usize, const M: usize> {
-    outer: &'a IO,
-    powers: &'a [Below<D>; M],
-    inner: Work<V, M>,
-}
-impl<V: Copy, IO: Port<V>, const D: usize, const M: usize> Port<V> for Permuted<'_, IO, V, D, M> {
-    #[inline(always)]
-    fn read(&self, i: usize) -> V {
-        self.outer.read(self.powers[i].get())
-    }
-    #[inline(always)]
-    fn write(&mut self, k: usize, v: V) {
-        self.inner[k].write(v);
     }
 }
 
@@ -195,26 +194,26 @@ fn prime<
     let work = work.first_chunk_mut::<M>().unwrap();
     let powers = Rader::<D, INV>::POWERS.first_chunk::<M>().unwrap();
     let dc = io.read(0);
-    let mut port = Permuted {
-        outer: &*io,
-        powers,
-        inner: [MaybeUninit::uninit(); M],
-    };
-    two::<_, M, false, P, Q>(&mut port, work);
-    // SAFETY: `two` writes all M bins.
-    let mut inner = *unsafe { written(&port.inner) };
-    let sum = dc + inner[0];
-    for (v, &w) in inner
-        .iter_mut()
-        .zip(V::Scalar::rader_spectrum::<D, M, INV>())
-    {
-        *v = v.mul_root(w);
-    }
-    two::<_, M, true, P, Q>(&mut inner, work);
-    io.write(0, sum);
-    for (j, &v) in inner.iter().enumerate() {
-        io.write(powers[(M - j) % M].get(), dc + v);
-    }
+
+    // Read the first FFT in generator order.
+    let values = columns::<_, M, false, P, Q>(work, |i| io.read(powers[i].get()));
+    let mut inner = [MaybeUninit::uninit(); M];
+    rows::<_, M, false, P, Q>(values, |k, x| {
+        inner[k].write(x);
+    });
+    // SAFETY: `rows` wrote every bin.
+    let inner = unsafe { written(&inner) };
+
+    // Multiply by the spectrum as the second FFT reads each bin.
+    let spectrum = V::Scalar::rader_spectrum::<D, M, INV>();
+    // Adding the first sample at frequency zero reaches every output.
+    let values = columns::<_, M, false, P, Q>(work, |i| {
+        let x = inner[i].mul_root(spectrum[i]);
+        if i == 0 { x + dc } else { x }
+    });
+    io.write(0, dc + inner[0]);
+    // A second forward FFT gives the reversed order required by Rader.
+    rows::<_, M, false, P, Q>(values, |k, x| io.write(powers[k].get(), x));
 }
 
 // Cosines and sines at g^i for i in 0..D - 1.
