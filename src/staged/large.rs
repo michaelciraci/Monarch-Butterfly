@@ -13,8 +13,6 @@ use crate::{Complex, FftScalar};
 // Marks the last position of each cycle.
 const END: u32 = 1 << 31;
 
-const ZERO: Complex<f64> = Complex { re: 0.0, im: 0.0 };
-
 /// Everything but the inner FFT, in double precision.
 pub(super) struct Schedule<const N: usize> {
     /// The input sample that each position starts with.
@@ -35,15 +33,15 @@ pub(super) const fn schedule<const N: usize>(
         return Schedule {
             load: [0; N],
             product: [0; N],
-            factors: [ZERO; N],
+            factors: [Complex::ZERO; N],
             finish: [0; N],
         };
     }
     let m = p - 1;
     let g = generator(p);
     let mut powers = [0; N];
-    let mut kernel = [ZERO; N];
-    let mut roots = [ZERO; N];
+    let mut kernel = [Complex::ZERO; N];
+    let mut roots = [Complex::ZERO; N];
     fill_roots(&mut roots, p, p);
     let (mut i, mut value) = (0, 1);
     while i < m {
@@ -69,7 +67,7 @@ pub(super) const fn schedule<const N: usize>(
         i += 1;
     }
     let product = cycles(order, m);
-    let mut factors = [ZERO; N];
+    let mut factors = [Complex::ZERO; N];
     let mut i = 0;
     while i < m {
         let position = (product[i] & !END) as usize;
@@ -178,16 +176,16 @@ type Padded<const N: usize> = [[Complex<f64>; N]; 4];
 /// Forward transform of the first `len` samples with Bluestein's algorithm.
 const fn spectrum<const N: usize>(mut x: [Complex<f64>; N], len: usize) -> [Complex<f64>; N] {
     let size = (2 * len).next_power_of_two();
-    let mut roots: Padded<N> = [[ZERO; N]; 4];
-    let mut a: Padded<N> = [[ZERO; N]; 4];
-    let mut b: Padded<N> = [[ZERO; N]; 4];
+    let mut roots: Padded<N> = [[Complex::ZERO; N]; 4];
+    let mut a: Padded<N> = [[Complex::ZERO; N]; 4];
+    let mut b: Padded<N> = [[Complex::ZERO; N]; 4];
     let (roots, a, b) = (
         roots.as_flattened_mut(),
         a.as_flattened_mut(),
         b.as_flattened_mut(),
     );
     // The chirp at i is the root at i^2 over 2 * len.
-    let mut chirp = [ZERO; N];
+    let mut chirp = [Complex::ZERO; N];
     fill_roots(roots, 2 * len, 2 * len);
     let (mut i, mut square) = (0, 0);
     while i < len {
