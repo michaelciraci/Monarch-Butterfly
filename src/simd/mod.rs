@@ -118,16 +118,17 @@ pub(crate) const fn lane_order(i: usize, lanes: usize, half: usize) -> usize {
     i / half * run + i % half / run * (lanes / 2) + i % run
 }
 
-/// `a * b + c`. Without FMA, x86 would call a slow library routine to fuse it.
+/// `a * b + c`, fused only where `fused_mul_add!` has an intrinsic. Elsewhere fusing
+/// would call a slow library routine.
 #[inline(always)]
 pub(crate) fn mul_add<T: FftScalar>(a: T, b: T, c: T) -> T {
-    if cfg!(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_feature = "fma")
+    if cfg!(any(
+        all(target_arch = "x86_64", target_feature = "fma"),
+        all(target_arch = "aarch64", target_feature = "neon")
     )) {
-        a * b + c
-    } else {
         a.fused_mul_add(b, c)
+    } else {
+        a * b + c
     }
 }
 
@@ -142,11 +143,11 @@ macro_rules! fused_mul_add {
             unsafe { $get($x86($set(self), $set(b), $set(c))) }
         }
 
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         #[inline(always)]
         fn fused_mul_add(self, b: Self, c: Self) -> Self {
             use core::arch::aarch64::*;
-            // SAFETY: AArch64 builds have NEON, as the vector backend requires.
+            // SAFETY: the target has NEON.
             unsafe { $neon::<0>(c, self, $dup(b)) }
         }
     };
@@ -299,14 +300,21 @@ pub(crate) use complex::{ComplexVector, Split};
 pub(crate) mod interleaved;
 pub(crate) use interleaved::Interleaved;
 
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+// Check the features too: x86_64-unknown-none and other soft-float targets lack them.
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
 mod native;
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    all(target_arch = "x86_64", target_feature = "sse2")
+)))]
+mod native {
+    pub(crate) type F32 = super::ScalarBackend<f32>;
+    pub(crate) type F64 = super::ScalarBackend<f64>;
+}
 pub(crate) use native::{F32, F64};
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-pub(crate) type F32 = ScalarBackend<f32>;
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-pub(crate) type F64 = ScalarBackend<f64>;
 
 /// x86 vector FMA. AArch64 uses fused instructions independently.
 pub(crate) const X86_FMA: bool = cfg!(all(target_feature = "avx", target_feature = "fma"));
