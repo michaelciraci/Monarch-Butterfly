@@ -10,6 +10,27 @@ use core::mem::MaybeUninit;
 // Early passes finish one block of this size before the next.
 const CACHE_BYTES: usize = 16 * 1024;
 
+pub(super) type First<T> = fn(&[Complex<T>], &mut [Complex<T>], &[u32]);
+
+/// `first` compiled for length N.
+#[inline(never)]
+pub(super) fn fixed_first<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const R: usize,
+    const INV: bool,
+    const N: usize,
+>(
+    input: &[Complex<T>],
+    output: &mut [Complex<T>],
+    blocks: &[u32],
+) {
+    let input: &[Complex<T>; N] = input.try_into().unwrap();
+    let output: &mut [Complex<T>; N] = output.try_into().unwrap();
+    first::<T, V, W, R, INV>(input, output, blocks);
+}
+
 struct Input<'a, T: FftScalar, V, const W: usize, const R: usize> {
     input: &'a [Complex<T>],
     base: usize,
@@ -30,36 +51,6 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> Port<V>
     #[inline(always)]
     fn write(&mut self, k: usize, v: V) {
         self.bins[k].write(v);
-    }
-}
-
-pub(super) type First<T> = fn(&[Complex<T>], &mut [Complex<T>], &[u32]);
-
-// Transpose the bins of W transforms into rows of R samples.
-#[inline(always)]
-fn write_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize>(
-    bins: &[V; R],
-    output: &mut [Complex<T>],
-    start: impl Fn(usize) -> usize,
-) {
-    for tile in (0..R).step_by(W) {
-        // Overlap the last tile. Pad only if R is shorter than a vector.
-        let row = if R < W { 0 } else { tile.min(R - W) };
-        let rows = V::transpose(core::array::from_fn(|k| {
-            &bins[(row + V::ORDER[k]).min(R - 1)]
-        }));
-        for (lane, v) in rows.iter().enumerate() {
-            let dest = &mut output[start(V::ORDER[lane]) + row..];
-            if R < W {
-                let mut out = [Complex::new(T::zero(), T::zero()); W];
-                v.store(&mut out);
-                dest[..R].copy_from_slice(&out[..R]);
-            } else if R.is_multiple_of(W) {
-                v.store_split(dest.first_chunk_mut().unwrap());
-            } else {
-                v.store(dest.first_chunk_mut().unwrap());
-            }
-        }
     }
 }
 
@@ -88,6 +79,34 @@ fn first<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, con
         let bins = unsafe { written(&port.bins) };
         let blocks: &[u32; W] = blocks[base..].first_chunk().unwrap();
         write_rows(bins, output, |lane| blocks[lane] as usize);
+    }
+}
+
+// Transpose the bins of W transforms into rows of R samples.
+#[inline(always)]
+fn write_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize>(
+    bins: &[V; R],
+    output: &mut [Complex<T>],
+    start: impl Fn(usize) -> usize,
+) {
+    for tile in (0..R).step_by(W) {
+        // Overlap the last tile. Pad only if R is shorter than a vector.
+        let row = if R < W { 0 } else { tile.min(R - W) };
+        let rows = V::transpose(core::array::from_fn(|k| {
+            &bins[(row + V::ORDER[k]).min(R - 1)]
+        }));
+        for (lane, v) in rows.iter().enumerate() {
+            let dest = &mut output[start(V::ORDER[lane]) + row..];
+            if R < W {
+                let mut out = [Complex::new(T::zero(), T::zero()); W];
+                v.store(&mut out);
+                dest[..R].copy_from_slice(&out[..R]);
+            } else if R.is_multiple_of(W) {
+                v.store_split(dest.first_chunk_mut().unwrap());
+            } else {
+                v.store(dest.first_chunk_mut().unwrap());
+            }
+        }
     }
 }
 
@@ -170,225 +189,6 @@ fn read_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize>
     out
 }
 
-/// One butterfly on W adjacent columns, whose R inputs are `stride` apart.
-/// SPLIT_IN and SPLIT_OUT describe the memory layout. BUFFER_OUTPUT saves the
-/// overlapping last group in `bins` until the other groups have read their inputs.
-struct Group<
-    'a,
-    T: FftScalar,
-    V,
-    const W: usize,
-    const R: usize,
-    const INV: bool,
-    const SPLIT_IN: bool,
-    const SPLIT_OUT: bool,
-    const BUFFER_OUTPUT: bool,
-> {
-    data: *mut Complex<T>,
-    stride: usize,
-    roots: &'a [Complex<T>],
-    bins: &'a mut Work<V, R>,
-}
-impl<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INV: bool,
-    const SPLIT_IN: bool,
-    const SPLIT_OUT: bool,
-    const BUFFER_OUTPUT: bool,
-> Port<V> for Group<'_, T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, BUFFER_OUTPUT>
-{
-    #[inline(always)]
-    fn read(&self, r: usize) -> V {
-        debug_assert!(r < R);
-        // SAFETY: `pass` checks that all R chunks of W samples are in bounds.
-        let x = unsafe { &*self.data.add(r * self.stride).cast::<[Complex<T>; W]>() };
-        let x = if SPLIT_IN {
-            V::load_split(x)
-        } else {
-            V::load(x)
-        };
-        if r == 0 {
-            x
-        } else {
-            let at = (r - 1) * V::ROWS * W;
-            debug_assert!(at + V::ROWS * W <= self.roots.len());
-            // SAFETY: `pass` checks that the slice holds R - 1 rotations.
-            unsafe { x.rotate::<INV>(self.roots.as_ptr().add(at).cast()) }
-        }
-    }
-    #[inline(always)]
-    fn write(&mut self, k: usize, v: V) {
-        debug_assert!(k < R);
-        if BUFFER_OUTPUT {
-            self.bins[k].write(v);
-            return;
-        }
-        // SAFETY: As in `read`. The port has exclusive access to the data.
-        let out = unsafe { &mut *self.data.add(k * self.stride).cast::<[Complex<T>; W]>() };
-        if SPLIT_OUT {
-            v.store_split(out);
-        } else {
-            v.store(out);
-        }
-    }
-}
-
-/// `pass` for one block with fewer than W columns.
-#[inline(never)]
-fn pad<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const INV: bool>(
-    block: &mut [Complex<T>],
-    len: usize,
-    edges: &[Complex<T>],
-) {
-    let zero = Complex::new(T::zero(), T::zero());
-    let mut bins = [V::zero(); R];
-    let mut work = [MaybeUninit::uninit(); R];
-    let mut row = [zero; W];
-    for (r, v) in bins.iter_mut().enumerate() {
-        row[..len].copy_from_slice(&block[r * len..][..len]);
-        *v = V::load(&row);
-        if r > 0 {
-            let edge = &edges[(r - 1) * len..][..len];
-            let roots = core::array::from_fn(|i| *edge.get(V::ORDER[i]).unwrap_or(&zero));
-            // SAFETY: `arrange` returns every row.
-            *v = unsafe { v.rotate::<INV>(arrange(&roots, V::SPLIT).as_ptr()) };
-        }
-    }
-    run::<T, V, W, R, INV, _>(&mut bins, &mut work);
-    for (r, v) in bins.iter().enumerate() {
-        v.store(&mut row);
-        block[r * len..][..len].copy_from_slice(&row[..len]);
-    }
-}
-
-type Pass<T> = fn(&mut [Complex<T>], usize, &[Complex<T>], &[Complex<T>]);
-
-/// Join R transforms of length `len` in every block of `len * R` samples.
-#[inline(always)]
-fn pass<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INV: bool,
-    const SPLIT_IN: bool,
-    const SPLIT_OUT: bool,
->(
-    data: &mut [Complex<T>],
-    len: usize,
-    twiddles: &[Complex<T>],
-    edges: &[Complex<T>],
-) {
-    let mut work = [MaybeUninit::uninit(); R];
-    let mut bins: Work<V, R> = [MaybeUninit::uninit(); R];
-    // Roots of one group of columns.
-    let group = (R - 1) * V::ROWS * W;
-    assert!(len > 0 && twiddles.len() == len / W * group);
-    let partial = !SPLIT_IN && !SPLIT_OUT && !len.is_multiple_of(W);
-    assert!(!partial || len < W || edges.len() == group);
-    // `chunks_exact` divides, which is slow for short transforms.
-    let mut rest = data;
-    while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
-        rest = after;
-        let start = block.as_mut_ptr();
-        // Transform an overlapping edge before its columns are overwritten.
-        if partial && len > W {
-            let mut port = Group::<T, V, W, R, INV, false, false, true> {
-                // SAFETY: W < len, and every chunk ends with its row.
-                data: unsafe { start.add(len - W) },
-                stride: len,
-                roots: edges,
-                bins: &mut bins,
-            };
-            run::<T, V, W, R, INV, _>(&mut port, &mut work);
-        }
-        for g in 0..len / W {
-            let mut port = Group::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, false> {
-                // SAFETY: g < len / W, so each chunk stays inside its row.
-                data: unsafe { start.add(g * W) },
-                stride: len,
-                // SAFETY: Checked above.
-                roots: unsafe { twiddles.get_unchecked(g * group..(g + 1) * group) },
-                bins: &mut bins,
-            };
-            run::<T, V, W, R, INV, _>(&mut port, &mut work);
-        }
-        if partial && len > W {
-            // SAFETY: The kernel for the edge wrote every bin.
-            let bins = unsafe { written(&bins) };
-            for (r, v) in bins.iter().enumerate() {
-                v.store(block[(r + 1) * len - W..].first_chunk_mut().unwrap());
-            }
-        } else if partial {
-            pad::<T, V, W, R, INV>(block, len, edges);
-        }
-    }
-}
-
-/// `pass` for any length.
-#[inline(never)]
-fn shared_pass<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INV: bool,
-    const SPLIT_IN: bool,
-    const SPLIT_OUT: bool,
->(
-    data: &mut [Complex<T>],
-    len: usize,
-    twiddles: &[Complex<T>],
-    edges: &[Complex<T>],
-) {
-    pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>(data, len, twiddles, edges);
-}
-
-/// `pass` compiled for step S of length N, which short transforms need.
-#[inline(never)]
-fn fixed_pass<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INV: bool,
-    const SPLIT_IN: bool,
-    const SPLIT_OUT: bool,
-    const N: usize,
-    const S: usize,
->(
-    data: &mut [Complex<T>],
-    _len: usize,
-    twiddles: &[Complex<T>],
-    edges: &[Complex<T>],
-) {
-    let data: &mut [Complex<T>; N] = data.try_into().unwrap();
-    let len = const { chosen::<T>(N, W).length_before(S) };
-    pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>(data, len, twiddles, edges);
-}
-
-/// `first` compiled for length N.
-#[inline(never)]
-pub(super) fn fixed_first<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INV: bool,
-    const N: usize,
->(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-    blocks: &[u32],
-) {
-    let input: &[Complex<T>; N] = input.try_into().unwrap();
-    let output: &mut [Complex<T>; N] = output.try_into().unwrap();
-    first::<T, V, W, R, INV>(input, output, blocks);
-}
-
 pub(super) struct LaterPasses<T: FftScalar> {
     count: usize,
     steps: [Step<T>; MAX_PASSES],
@@ -405,27 +205,7 @@ struct Step<T: FftScalar> {
     edges: (usize, usize),
 }
 
-/// The function for pass s, compiled for its length if `fixed`.
-const fn select_pass<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INV: bool,
-    const SPLIT_IN: bool,
-    const SPLIT_OUT: bool,
-    const N: usize,
->(
-    s: usize,
-    fixed: bool,
-) -> Pass<T> {
-    match s {
-        1 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 1>,
-        2 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 2>,
-        3 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 3>,
-        _ => shared_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>,
-    }
-}
+type Pass<T> = fn(&mut [Complex<T>], usize, &[Complex<T>], &[Complex<T>]);
 
 /// Every pass after the first, for length n. They are compiled for their lengths if
 /// n is N and fits in the cache.
@@ -514,5 +294,225 @@ pub(super) fn run_later<T: FftScalar, const N: usize>(
     }
     for step in steps {
         run(step, y);
+    }
+}
+
+/// The function for pass s, compiled for its length if `fixed`.
+const fn select_pass<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const R: usize,
+    const INV: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+    const N: usize,
+>(
+    s: usize,
+    fixed: bool,
+) -> Pass<T> {
+    match s {
+        1 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 1>,
+        2 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 2>,
+        3 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 3>,
+        _ => shared_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>,
+    }
+}
+
+/// `pass` compiled for step S of length N, which short transforms need.
+#[inline(never)]
+fn fixed_pass<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const R: usize,
+    const INV: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+    const N: usize,
+    const S: usize,
+>(
+    data: &mut [Complex<T>],
+    _len: usize,
+    twiddles: &[Complex<T>],
+    edges: &[Complex<T>],
+) {
+    let data: &mut [Complex<T>; N] = data.try_into().unwrap();
+    let len = const { chosen::<T>(N, W).length_before(S) };
+    pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>(data, len, twiddles, edges);
+}
+
+/// `pass` for any length.
+#[inline(never)]
+fn shared_pass<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const R: usize,
+    const INV: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+>(
+    data: &mut [Complex<T>],
+    len: usize,
+    twiddles: &[Complex<T>],
+    edges: &[Complex<T>],
+) {
+    pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>(data, len, twiddles, edges);
+}
+
+/// One butterfly on W adjacent columns, whose R inputs are `stride` apart.
+/// SPLIT_IN and SPLIT_OUT describe the memory layout. BUFFER_OUTPUT saves the
+/// overlapping last group in `bins` until the other groups have read their inputs.
+struct Group<
+    'a,
+    T: FftScalar,
+    V,
+    const W: usize,
+    const R: usize,
+    const INV: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+    const BUFFER_OUTPUT: bool,
+> {
+    data: *mut Complex<T>,
+    stride: usize,
+    roots: &'a [Complex<T>],
+    bins: &'a mut Work<V, R>,
+}
+impl<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const R: usize,
+    const INV: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+    const BUFFER_OUTPUT: bool,
+> Port<V> for Group<'_, T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, BUFFER_OUTPUT>
+{
+    #[inline(always)]
+    fn read(&self, r: usize) -> V {
+        debug_assert!(r < R);
+        // SAFETY: `pass` checks that all R chunks of W samples are in bounds.
+        let x = unsafe { &*self.data.add(r * self.stride).cast::<[Complex<T>; W]>() };
+        let x = if SPLIT_IN {
+            V::load_split(x)
+        } else {
+            V::load(x)
+        };
+        if r == 0 {
+            x
+        } else {
+            let at = (r - 1) * V::ROWS * W;
+            debug_assert!(at + V::ROWS * W <= self.roots.len());
+            // SAFETY: `pass` checks that the slice holds R - 1 rotations.
+            unsafe { x.rotate::<INV>(self.roots.as_ptr().add(at).cast()) }
+        }
+    }
+    #[inline(always)]
+    fn write(&mut self, k: usize, v: V) {
+        debug_assert!(k < R);
+        if BUFFER_OUTPUT {
+            self.bins[k].write(v);
+            return;
+        }
+        // SAFETY: As in `read`. The port has exclusive access to the data.
+        let out = unsafe { &mut *self.data.add(k * self.stride).cast::<[Complex<T>; W]>() };
+        if SPLIT_OUT {
+            v.store_split(out);
+        } else {
+            v.store(out);
+        }
+    }
+}
+
+/// Join R transforms of length `len` in every block of `len * R` samples.
+#[inline(always)]
+fn pass<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const R: usize,
+    const INV: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+>(
+    data: &mut [Complex<T>],
+    len: usize,
+    twiddles: &[Complex<T>],
+    edges: &[Complex<T>],
+) {
+    let mut work = [MaybeUninit::uninit(); R];
+    let mut bins: Work<V, R> = [MaybeUninit::uninit(); R];
+    // Roots of one group of columns.
+    let group = (R - 1) * V::ROWS * W;
+    assert!(len > 0 && twiddles.len() == len / W * group);
+    let partial = !SPLIT_IN && !SPLIT_OUT && !len.is_multiple_of(W);
+    assert!(!partial || len < W || edges.len() == group);
+    // `chunks_exact` divides, which is slow for short transforms.
+    let mut rest = data;
+    while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
+        rest = after;
+        let start = block.as_mut_ptr();
+        // Transform an overlapping edge before its columns are overwritten.
+        if partial && len > W {
+            let mut port = Group::<T, V, W, R, INV, false, false, true> {
+                // SAFETY: W < len, and every chunk ends with its row.
+                data: unsafe { start.add(len - W) },
+                stride: len,
+                roots: edges,
+                bins: &mut bins,
+            };
+            run::<T, V, W, R, INV, _>(&mut port, &mut work);
+        }
+        for g in 0..len / W {
+            let mut port = Group::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, false> {
+                // SAFETY: g < len / W, so each chunk stays inside its row.
+                data: unsafe { start.add(g * W) },
+                stride: len,
+                // SAFETY: Checked above.
+                roots: unsafe { twiddles.get_unchecked(g * group..(g + 1) * group) },
+                bins: &mut bins,
+            };
+            run::<T, V, W, R, INV, _>(&mut port, &mut work);
+        }
+        if partial && len > W {
+            // SAFETY: The kernel for the edge wrote every bin.
+            let bins = unsafe { written(&bins) };
+            for (r, v) in bins.iter().enumerate() {
+                v.store(block[(r + 1) * len - W..].first_chunk_mut().unwrap());
+            }
+        } else if partial {
+            pad::<T, V, W, R, INV>(block, len, edges);
+        }
+    }
+}
+
+/// `pass` for one block with fewer than W columns.
+#[inline(never)]
+fn pad<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const INV: bool>(
+    block: &mut [Complex<T>],
+    len: usize,
+    edges: &[Complex<T>],
+) {
+    let zero = Complex::new(T::zero(), T::zero());
+    let mut bins = [V::zero(); R];
+    let mut work = [MaybeUninit::uninit(); R];
+    let mut row = [zero; W];
+    for (r, v) in bins.iter_mut().enumerate() {
+        row[..len].copy_from_slice(&block[r * len..][..len]);
+        *v = V::load(&row);
+        if r > 0 {
+            let edge = &edges[(r - 1) * len..][..len];
+            let roots = core::array::from_fn(|i| *edge.get(V::ORDER[i]).unwrap_or(&zero));
+            // SAFETY: `arrange` returns every row.
+            *v = unsafe { v.rotate::<INV>(arrange(&roots, V::SPLIT).as_ptr()) };
+        }
+    }
+    run::<T, V, W, R, INV, _>(&mut bins, &mut work);
+    for (r, v) in bins.iter().enumerate() {
+        v.store(&mut row);
+        block[r * len..][..len].copy_from_slice(&row[..len]);
     }
 }

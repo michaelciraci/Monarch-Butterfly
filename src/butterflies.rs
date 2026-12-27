@@ -24,6 +24,199 @@ pub(crate) const fn has_butterfly(radix: usize) -> bool {
 }
 
 #[inline(always)]
+pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+) {
+    // Scalars are faster for the shortest lengths.
+    if T::Simd::LANES == 1 || N == 2 || N == 4 && T::Simd::LANES == 8 {
+        let bins = butterfly::<_, N, INVERSE, N, _>(
+            #[inline(always)]
+            |i| Split::new(ScalarBackend(input[i].re), ScalarBackend(input[i].im)),
+        );
+        for (out, bin) in output.iter_mut().zip(bins) {
+            *out = Complex::new(bin.re.0, bin.im.0);
+        }
+        return;
+    }
+    let bins = butterfly::<_, N, INVERSE, N, _>(
+        #[inline(always)]
+        |i| Interleaved::<T>(T::Simd::splat_sample(&input[i])),
+    );
+    for (out, bin) in output.iter_mut().zip(bins) {
+        *out = bin.0.first_sample();
+    }
+}
+
+#[inline(always)]
+pub(crate) fn butterfly<
+    V: ComplexVector,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    F: Fn(usize) -> V,
+>(
+    at: F,
+) -> [V; LEN] {
+    // A closure, so that LLVM may share the arithmetic between callers.
+    let run: fn(F) -> [V; LEN] = const {
+        |at| {
+            let run = const { catalogue::<V, N, INVERSE, LEN, false, F>() };
+            run(at)
+        }
+    };
+    run(at)
+}
+
+#[inline(always)]
+pub(crate) fn inlined_butterfly<
+    V: ComplexVector,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    F: Fn(usize) -> V,
+>(
+    at: F,
+) -> [V; LEN] {
+    let run = const { catalogue::<V, N, INVERSE, LEN, true, F>() };
+    run(at)
+}
+
+/// Call this in a const block, so that only one butterfly is compiled. LLVM did not
+/// always inline closures as arms.
+const fn catalogue<
+    V: ComplexVector,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    const UNROLL: bool,
+    F: Fn(usize) -> V,
+>() -> fn(F) -> [V; LEN] {
+    match LEN {
+        2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 12 | 16 | 25 => short::<V, N, INVERSE, LEN, UNROLL, F>,
+        14 => coprime::<V, N, INVERSE, LEN, 2, 7, F>,
+        15 => coprime::<V, N, INVERSE, LEN, 3, 5, F>,
+        18 => coprime::<V, N, INVERSE, LEN, 2, 9, F>,
+        20 => coprime::<V, N, INVERSE, LEN, 4, 5, F>,
+        21 => coprime::<V, N, INVERSE, LEN, 3, 7, F>,
+        24 => coprime::<V, N, INVERSE, LEN, 3, 8, F>,
+        28 => coprime::<V, N, INVERSE, LEN, 4, 7, F>,
+        7 => odd::<V, N, INVERSE, LEN, 3, F>,
+        11 => odd::<V, N, INVERSE, LEN, 5, F>,
+        13 => odd::<V, N, INVERSE, LEN, 6, F>,
+        17 => odd::<V, N, INVERSE, LEN, 8, F>,
+        19 => odd::<V, N, INVERSE, LEN, 9, F>,
+        23 => odd::<V, N, INVERSE, LEN, 11, F>,
+        29 => odd::<V, N, INVERSE, LEN, 14, F>,
+        31 => odd::<V, N, INVERSE, LEN, 15, F>,
+        _ => panic!("no butterfly of this length"),
+    }
+}
+
+#[inline(always)]
+fn short<
+    V: ComplexVector,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    const UNROLL: bool,
+    F: Fn(usize) -> V,
+>(
+    at: F,
+) -> [V; LEN] {
+    match LEN {
+        2 => {
+            let (a, b) = (at(0), at(1));
+            resize([a + b, a - b])
+        }
+        3 => resize(three::<_, INVERSE>(at(0), at(1), at(2))),
+        4 => resize(four::<_, INVERSE>(unrolled(at))),
+        5 => resize(five::<_, N, INVERSE>(collect::<_, _, UNROLL>(at))),
+        6 => resize(six::<_, INVERSE>(collect::<_, _, UNROLL>(at))),
+        8 => resize(eight::<_, INVERSE>(collect::<_, _, UNROLL>(at))),
+        9 => resize(nine::<_, N, INVERSE>(collect::<_, _, UNROLL>(at))),
+        10 => resize(ten::<_, N, INVERSE>(at)),
+        12 => resize(twelve::<_, INVERSE>(at)),
+        16 => {
+            let rows = collect::<_, _, UNROLL>(
+                #[inline(always)]
+                |i| {
+                    collect::<_, _, UNROLL>(
+                        #[inline(always)]
+                        |j| at(4 * i + j),
+                    )
+                },
+            );
+            let bins = sixteen::<_, N, INVERSE>(rows);
+            resize(collect::<_, 16, UNROLL>(|k| bins[k % 2][k / 2]))
+        }
+        25 => resize(twenty_five::<_, N, INVERSE>(at)),
+        _ => unreachable!(),
+    }
+}
+
+/// Good-Thomas. Some lengths take twice as long if any closure is not inlined.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn coprime<
+    V: ComplexVector,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    const A: usize,
+    const B: usize,
+    F: Fn(usize) -> V,
+>(
+    at: F,
+) -> [V; LEN] {
+    const {
+        assert!(LEN == A * B);
+        let (mut a, mut b) = (A, B);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        assert!(a == 1);
+    }
+    let rows: [_; B] = unrolled(
+        #[inline(always)]
+        |b| {
+            factor::<_, N, INVERSE, A>(unrolled(
+                #[inline(always)]
+                |a| at((B * a + A * b) % LEN),
+            ))
+        },
+    );
+    let bins: [_; A] = unrolled(
+        #[inline(always)]
+        |a| {
+            factor::<_, N, INVERSE, B>(from_fn(
+                #[inline(always)]
+                |b| rows[b][a],
+            ))
+        },
+    );
+    unrolled(
+        #[inline(always)]
+        |k| bins[k % A][k % B],
+    )
+}
+
+#[inline(always)]
+fn factor<V: ComplexVector, const N: usize, const INVERSE: bool, const LEN: usize>(
+    x: [V; LEN],
+) -> [V; LEN] {
+    match LEN {
+        2 => resize([x[0] + x[1], x[0] - x[1]]),
+        3 => resize(three::<_, INVERSE>(x[0], x[1], x[2])),
+        4 => resize(four::<_, INVERSE>(resize(x))),
+        5 => resize(five::<_, N, INVERSE>(resize(x))),
+        7 => resize(odd::<_, N, INVERSE, 7, 3, _>(|i| x[i])),
+        8 => resize(eight::<_, INVERSE>(resize(x))),
+        9 => resize(nine::<_, N, INVERSE>(resize(x))),
+        _ => unreachable!(),
+    }
+}
+
+#[inline(always)]
 pub(crate) fn four<V: ComplexVector, const INVERSE: bool>([a, b, c, d]: [V; 4]) -> [V; 4] {
     let even = a + c;
     let odd = b + d;
@@ -32,7 +225,7 @@ pub(crate) fn four<V: ComplexVector, const INVERSE: bool>([a, b, c, d]: [V; 4]) 
     [even + odd, x, even - odd, y]
 }
 
-/// Multiply by the eighth root of unity, where `turn` is a quarter.
+// `turn` is a quarter.
 #[inline(always)]
 fn eighth_turn<V: ComplexVector, const INVERSE: bool>(x: V) -> V {
     (x + x.turn::<INVERSE>()).scaled(V::Scalar::FRAC_1_SQRT_2())
@@ -51,7 +244,7 @@ pub(crate) fn eight<V: ComplexVector, const INVERSE: bool>(
     let [a, b, c, d] = even;
     let [c, g] = c.add_turned::<INVERSE>(g);
     let (b, f, d, h) = if V::FUSED {
-        // Turns without their scale, which the sums below apply.
+        // The sums below apply the missing 1/sqrt(2).
         let [f, _] = f.add_turned::<INVERSE>(f);
         let [_, h] = h.add_turned::<INVERSE>(h);
         let s = V::Scalar::FRAC_1_SQRT_2();
@@ -131,7 +324,6 @@ pub(crate) fn six<V: ComplexVector, const INVERSE: bool>([a, b, c, d, e, f]: [V;
     [even[0], odd[1], even[2], odd[0], even[1], odd[2]]
 }
 
-// Two passes of radix 3.
 #[inline(always)]
 pub(crate) fn nine<V: ComplexVector, const N: usize, const INVERSE: bool>(
     [a, b, c, d, e, f, g, h, i]: [V; 9],
@@ -180,7 +372,6 @@ pub(crate) fn five<V: ComplexVector, const N: usize, const INVERSE: bool>(
     ]
 }
 
-// Two passes of radix 5.
 #[inline(always)]
 pub(crate) fn twenty_five<V: ComplexVector, const N: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
@@ -289,14 +480,13 @@ fn odd_pair<V: ComplexVector, const INVERSE: bool, const PAIRS: usize>(
     [even + odd, even - odd]
 }
 
-/// The sum of `values[j] * factors[j]`, multiplied by -i, or by i for the inverse.
+/// `turn` of the sum of `values[j] * factors[j]`.
 #[inline(always)]
 fn turned_sum<V: ComplexVector, const INVERSE: bool, const K: usize>(
     values: &[V; K],
     factors: [V::Scalar; K],
 ) -> V {
     if V::SIGNED {
-        // The signs go into the factors.
         let mut sum = values[0].turned_scaled::<INVERSE>(factors[0]);
         for j in 1..K {
             sum = values[j].turned_add::<INVERSE>(factors[j], sum);
@@ -310,217 +500,19 @@ fn turned_sum<V: ComplexVector, const INVERSE: bool, const K: usize>(
     sum.turn::<INVERSE>()
 }
 
-/// The butterfly of length LEN, which must divide N. Call this in a const block, so
-/// that only one is compiled. The arms are functions, because LLVM does not always
-/// inline closures here.
-const fn catalogue<
-    V: ComplexVector,
-    const N: usize,
-    const INVERSE: bool,
-    const LEN: usize,
-    const UNROLL: bool,
-    F: Fn(usize) -> V,
->() -> fn(F) -> [V; LEN] {
-    match LEN {
-        2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 12 | 16 | 25 => short::<V, N, INVERSE, LEN, UNROLL, F>,
-        14 => coprime::<V, N, INVERSE, LEN, 2, 7, F>,
-        15 => coprime::<V, N, INVERSE, LEN, 3, 5, F>,
-        18 => coprime::<V, N, INVERSE, LEN, 2, 9, F>,
-        20 => coprime::<V, N, INVERSE, LEN, 4, 5, F>,
-        21 => coprime::<V, N, INVERSE, LEN, 3, 7, F>,
-        24 => coprime::<V, N, INVERSE, LEN, 3, 8, F>,
-        28 => coprime::<V, N, INVERSE, LEN, 4, 7, F>,
-        7 => odd::<V, N, INVERSE, LEN, 3, F>,
-        11 => odd::<V, N, INVERSE, LEN, 5, F>,
-        13 => odd::<V, N, INVERSE, LEN, 6, F>,
-        17 => odd::<V, N, INVERSE, LEN, 8, F>,
-        19 => odd::<V, N, INVERSE, LEN, 9, F>,
-        23 => odd::<V, N, INVERSE, LEN, 11, F>,
-        29 => odd::<V, N, INVERSE, LEN, 14, F>,
-        31 => odd::<V, N, INVERSE, LEN, 15, F>,
-        _ => panic!("no butterfly of this length"),
-    }
-}
-
-/// Lengths with a butterfly of their own. UNROLL avoids `from_fn`, which LLVM can
-/// outline.
-#[inline(always)]
-fn short<
-    V: ComplexVector,
-    const N: usize,
-    const INVERSE: bool,
-    const LEN: usize,
-    const UNROLL: bool,
-    F: Fn(usize) -> V,
->(
-    at: F,
-) -> [V; LEN] {
-    match LEN {
-        2 => {
-            let (a, b) = (at(0), at(1));
-            resize([a + b, a - b])
-        }
-        3 => resize(three::<_, INVERSE>(at(0), at(1), at(2))),
-        4 => resize(four::<_, INVERSE>(unrolled(at))),
-        5 => resize(five::<_, N, INVERSE>(collect::<_, _, UNROLL>(at))),
-        6 => resize(six::<_, INVERSE>(collect::<_, _, UNROLL>(at))),
-        8 => resize(eight::<_, INVERSE>(collect::<_, _, UNROLL>(at))),
-        9 => resize(nine::<_, N, INVERSE>(collect::<_, _, UNROLL>(at))),
-        10 => resize(ten::<_, N, INVERSE>(at)),
-        12 => resize(twelve::<_, INVERSE>(at)),
-        16 => {
-            let rows = collect::<_, _, UNROLL>(
-                #[inline(always)]
-                |i| {
-                    collect::<_, _, UNROLL>(
-                        #[inline(always)]
-                        |j| at(4 * i + j),
-                    )
-                },
-            );
-            let bins = sixteen::<_, N, INVERSE>(rows);
-            resize(collect::<_, 16, UNROLL>(|k| bins[k % 2][k / 2]))
-        }
-        25 => resize(twenty_five::<_, N, INVERSE>(at)),
-        _ => unreachable!(),
-    }
-}
-
-// Both lengths are equal, which the compiler cannot see.
+// FROM == TO, which the compiler cannot see.
 #[inline(always)]
 fn resize<V: Copy, const FROM: usize, const TO: usize>(bins: [V; FROM]) -> [V; TO] {
     *bins.first_chunk().unwrap()
 }
 
+// LLVM does not always inline `from_fn`.
 #[inline(always)]
 fn collect<V: Copy, const K: usize, const UNROLL: bool>(at: impl Fn(usize) -> V) -> [V; K] {
     if UNROLL { unrolled(at) } else { from_fn(at) }
 }
 
-/// The butterfly of length LEN. LLVM decides whether to inline it.
-#[inline(always)]
-pub(crate) fn butterfly<
-    V: ComplexVector,
-    const N: usize,
-    const INVERSE: bool,
-    const LEN: usize,
-    F: Fn(usize) -> V,
->(
-    at: F,
-) -> [V; LEN] {
-    // A direct call changed many kernels.
-    let run: fn(F) -> [V; LEN] = const {
-        |at| {
-            let run = const { catalogue::<V, N, INVERSE, LEN, false, F>() };
-            run(at)
-        }
-    };
-    run(at)
-}
-
-/// `butterfly` that is always inlined. LLVM may outline a shared one.
-#[inline(always)]
-pub(crate) fn inlined_butterfly<
-    V: ComplexVector,
-    const N: usize,
-    const INVERSE: bool,
-    const LEN: usize,
-    F: Fn(usize) -> V,
->(
-    at: F,
-) -> [V; LEN] {
-    let run = const { catalogue::<V, N, INVERSE, LEN, true, F>() };
-    run(at)
-}
-
-#[inline(always)]
-pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-) {
-    // Registers are slower for the shortest transforms.
-    if T::Simd::LANES == 1 || N == 2 || N == 4 && T::Simd::LANES == 8 {
-        let bins = butterfly::<_, N, INVERSE, N, _>(
-            #[inline(always)]
-            |i| Split::new(ScalarBackend(input[i].re), ScalarBackend(input[i].im)),
-        );
-        for (out, bin) in output.iter_mut().zip(bins) {
-            *out = Complex::new(bin.re.0, bin.im.0);
-        }
-        return;
-    }
-    let bins = butterfly::<_, N, INVERSE, N, _>(
-        #[inline(always)]
-        |i| Interleaved::<T>(T::Simd::splat_sample(&input[i])),
-    );
-    for (out, bin) in output.iter_mut().zip(bins) {
-        *out = bin.0.first_sample();
-    }
-}
-
-/// Good-Thomas with coprime factors A and B. Mark every closure as inline: without
-/// that, some lengths take twice as long.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn coprime<
-    V: ComplexVector,
-    const N: usize,
-    const INVERSE: bool,
-    const LEN: usize,
-    const A: usize,
-    const B: usize,
-    F: Fn(usize) -> V,
->(
-    at: F,
-) -> [V; LEN] {
-    const {
-        assert!(LEN == A * B);
-        let (mut a, mut b) = (A, B);
-        while b != 0 {
-            (a, b) = (b, a % b);
-        }
-        assert!(a == 1);
-    }
-    let rows: [_; B] = unrolled(
-        #[inline(always)]
-        |b| {
-            factor::<_, N, INVERSE, A>(unrolled(
-                #[inline(always)]
-                |a| at((B * a + A * b) % LEN),
-            ))
-        },
-    );
-    let bins: [_; A] = unrolled(
-        #[inline(always)]
-        |a| {
-            factor::<_, N, INVERSE, B>(from_fn(
-                #[inline(always)]
-                |b| rows[b][a],
-            ))
-        },
-    );
-    unrolled(
-        #[inline(always)]
-        |k| bins[k % A][k % B],
-    )
-}
-
-#[inline(always)]
-fn factor<V: ComplexVector, const N: usize, const INVERSE: bool, const LEN: usize>(
-    x: [V; LEN],
-) -> [V; LEN] {
-    match LEN {
-        2 => resize([x[0] + x[1], x[0] - x[1]]),
-        3 => resize(three::<_, INVERSE>(x[0], x[1], x[2])),
-        4 => resize(four::<_, INVERSE>(resize(x))),
-        5 => resize(five::<_, N, INVERSE>(resize(x))),
-        7 => resize(odd::<_, N, INVERSE, 7, 3, _>(|i| x[i])),
-        8 => resize(eight::<_, INVERSE>(resize(x))),
-        9 => resize(nine::<_, N, INVERSE>(resize(x))),
-        _ => unreachable!(),
-    }
-}
-
-// An array of f(0), f(1) and so on. Its constant indices let LLVM fold twiddles.
+// Constant indices let LLVM fold the twiddles.
 #[inline(always)]
 pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
     const { assert!(K > 0 && K <= 31) }

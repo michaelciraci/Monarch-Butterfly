@@ -35,60 +35,6 @@ struct Bins<T, const N: usize> {
     high: [[MaybeUninit<T>; N]; 2],
 }
 
-// B vectors of bins, starting at bin k.
-#[inline(always)]
-fn block<T: FftScalar, const N: usize, const B: usize>(
-    k: usize,
-    first: Complex<T>,
-    sums: &[Complex<T>],
-    diffs: &[Complex<T>],
-    roots: &CyclicRoots<T>,
-    bins: &mut Bins<T, N>,
-) {
-    const { assert!(T::Simd::LANES <= MAX_LANES) }
-    let lanes = T::Simd::LANES;
-    let half = N / 2;
-    assert!(lanes <= half && k + (B - 1) * lanes < half);
-    assert!(sums.len() == half && diffs.len() == half);
-    let zero = T::Simd::splat(T::zero());
-    let mut even_re = [T::Simd::splat(first.re); B];
-    let mut even_im = [T::Simd::splat(first.im); B];
-    let mut odd_re = [zero; B];
-    let mut odd_im = [zero; B];
-    for (i, (sum, diff)) in sums.iter().zip(diffs).enumerate() {
-        let (sr, si) = (T::Simd::splat(sum.re), T::Simd::splat(sum.im));
-        let (dr, di) = (T::Simd::splat(diff.re), T::Simd::splat(diff.im));
-        for b in 0..B {
-            let at = i + k + b * lanes;
-            // SAFETY: at + lanes < 2 * half + lanes, which the padded table
-            // covers.
-            let (cos, sin) = unsafe {
-                (
-                    T::Simd::load(roots.0[0].as_ptr().add(at)),
-                    T::Simd::load(roots.0[1].as_ptr().add(at)),
-                )
-            };
-            even_re[b] = T::Simd::mul_add(sr, cos, even_re[b]);
-            even_im[b] = T::Simd::mul_add(si, cos, even_im[b]);
-            odd_re[b] = T::Simd::mul_add(dr, sin, odd_re[b]);
-            odd_im[b] = T::Simd::mul_add(di, sin, odd_im[b]);
-        }
-    }
-    for b in 0..B {
-        let at = k + b * lanes;
-        // SAFETY: at < half and lanes <= half, so each store ends before N.
-        unsafe {
-            let store = |out: &mut [MaybeUninit<T>; N], v| {
-                T::Simd::store(out.as_mut_ptr().add(at).cast(), v)
-            };
-            store(&mut bins.low[0], even_re[b] + odd_im[b]);
-            store(&mut bins.low[1], even_im[b] - odd_re[b]);
-            store(&mut bins.high[0], even_re[b] - odd_im[b]);
-            store(&mut bins.high[1], even_im[b] + odd_re[b]);
-        }
-    }
-}
-
 pub(crate) fn run<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
     input: impl Fn(usize) -> &'a Complex<T>,
     output: &mut [Complex<T>; N],
@@ -141,4 +87,58 @@ pub(crate) fn run<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
     };
     scatter(&bins.low, low);
     scatter(&bins.high, high);
+}
+
+// B vectors of bins, starting at bin k.
+#[inline(always)]
+fn block<T: FftScalar, const N: usize, const B: usize>(
+    k: usize,
+    first: Complex<T>,
+    sums: &[Complex<T>],
+    diffs: &[Complex<T>],
+    roots: &CyclicRoots<T>,
+    bins: &mut Bins<T, N>,
+) {
+    const { assert!(T::Simd::LANES <= MAX_LANES) }
+    let lanes = T::Simd::LANES;
+    let half = N / 2;
+    assert!(lanes <= half && k + (B - 1) * lanes < half);
+    assert!(sums.len() == half && diffs.len() == half);
+    let zero = T::Simd::splat(T::zero());
+    let mut even_re = [T::Simd::splat(first.re); B];
+    let mut even_im = [T::Simd::splat(first.im); B];
+    let mut odd_re = [zero; B];
+    let mut odd_im = [zero; B];
+    for (i, (sum, diff)) in sums.iter().zip(diffs).enumerate() {
+        let (sr, si) = (T::Simd::splat(sum.re), T::Simd::splat(sum.im));
+        let (dr, di) = (T::Simd::splat(diff.re), T::Simd::splat(diff.im));
+        for b in 0..B {
+            let at = i + k + b * lanes;
+            // SAFETY: at + lanes < 2 * half + lanes, which the padded table
+            // covers.
+            let (cos, sin) = unsafe {
+                (
+                    T::Simd::load(roots.0[0].as_ptr().add(at)),
+                    T::Simd::load(roots.0[1].as_ptr().add(at)),
+                )
+            };
+            even_re[b] = T::Simd::mul_add(sr, cos, even_re[b]);
+            even_im[b] = T::Simd::mul_add(si, cos, even_im[b]);
+            odd_re[b] = T::Simd::mul_add(dr, sin, odd_re[b]);
+            odd_im[b] = T::Simd::mul_add(di, sin, odd_im[b]);
+        }
+    }
+    for b in 0..B {
+        let at = k + b * lanes;
+        // SAFETY: at < half and lanes <= half, so each store ends before N.
+        unsafe {
+            let store = |out: &mut [MaybeUninit<T>; N], v| {
+                T::Simd::store(out.as_mut_ptr().add(at).cast(), v)
+            };
+            store(&mut bins.low[0], even_re[b] + odd_im[b]);
+            store(&mut bins.low[1], even_im[b] - odd_re[b]);
+            store(&mut bins.high[0], even_re[b] - odd_im[b]);
+            store(&mut bins.high[1], even_im[b] + odd_re[b]);
+        }
+    }
 }

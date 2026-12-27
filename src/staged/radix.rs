@@ -9,6 +9,21 @@ use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar};
 use core::mem::MaybeUninit;
 
+pub(super) const fn has_radix(r: usize) -> bool {
+    has_butterfly(r) || has_rader(r) || uses_direct(r)
+}
+
+/// If (r - 1) / 2 is prime too, as for 47 and 59, Rader needs a butterfly of that
+/// length, and the direct sum takes up to a third less time.
+pub(super) const fn has_rader(r: usize) -> bool {
+    r > 2 && r <= crate::MAX_TUNED_LEN && is_prime(r) && !is_prime(r / 2) && split(r - 1).is_some()
+}
+
+/// Large primes without a good split of N - 1.
+const fn uses_direct(r: usize) -> bool {
+    r >= 37 && r <= crate::MAX_TUNED_LEN && is_prime(r) && !has_rader(r)
+}
+
 // The most even split into two butterflies. On x86 the larger one runs first.
 const fn split(n: usize) -> Option<(usize, usize)> {
     let mut best = None;
@@ -24,21 +39,6 @@ const fn split(n: usize) -> Option<(usize, usize)> {
         p += 1;
     }
     best
-}
-
-/// If (r - 1) / 2 is prime too, as for 47 and 59, Rader needs a butterfly of that
-/// length, and the direct sum takes up to a third less time.
-pub(super) const fn has_rader(r: usize) -> bool {
-    r > 2 && r <= crate::MAX_TUNED_LEN && is_prime(r) && !is_prime(r / 2) && split(r - 1).is_some()
-}
-
-/// Large primes without a good split of N - 1.
-const fn uses_direct(r: usize) -> bool {
-    r >= 37 && r <= crate::MAX_TUNED_LEN && is_prime(r) && !has_rader(r)
-}
-
-pub(super) const fn has_radix(r: usize) -> bool {
-    has_butterfly(r) || has_rader(r) || uses_direct(r)
 }
 
 /// Storage that is written before it is read. Clearing it would be slow.
@@ -70,53 +70,42 @@ impl<V: Copy, const D: usize> Port<V> for [V; D] {
     }
 }
 
-/// Rows u of w^(u * j), to join R transforms of length S.
-pub(crate) const fn stage_roots<
+/// One D-point transform per SIMD lane, which writes every bin. `work` holds values
+/// between stages.
+#[inline(always)]
+pub(super) fn run<
     T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
     const D: usize,
     const INV: bool,
-    const S: usize,
-    const R: usize,
->() -> [[Complex<T>; R]; S] {
-    let values = &<T as FftRoots<D>>::VALUES;
-    let mut table = [[values[0]; R]; S];
-    let mut u = 0;
-    while u < S {
-        let mut j = 0;
-        while j < R {
-            let k = u * j * (D / (S * R));
-            table[u][j] = values[if INV { k } else { (D - k) % D }];
-            j += 1;
+    IO: Port<V>,
+>(
+    io: &mut IO,
+    work: &mut Work<V, D>,
+) {
+    let run: fn(&mut IO, &mut Work<V, D>) = const {
+        if D == 16 && V::SPLIT {
+            // Split values take two registers each.
+            two::<_, D, INV, 2, 8>
+        } else if D == 16 {
+            two::<_, D, INV, 4, 4>
+        } else if has_butterfly(D) {
+            whole::<_, D, INV, IO>
+        } else if uses_direct(D) {
+            |io, work| direct::<_, D, INV>(io, work, &Rader::<D, false>::POWERS, T::powers::<D>())
+        } else {
+            with_const!(const P = D; prime::<
+                _,
+                D,
+                INV,
+                { P - 1 },
+                { rader_split(P).0 },
+                { rader_split(P).1 },
+            >)
         }
-        u += 1;
-    }
-    table
-}
-
-// Join R transforms of length S at bin u.
-#[inline(always)]
-fn join<V: ComplexVector, const D: usize, const INV: bool, const S: usize, const R: usize>(
-    u: usize,
-    read: impl Fn(usize) -> V,
-) -> [V; R] {
-    if u == 0 {
-        return butterfly::<_, D, INV, R, _>(read);
-    }
-    let table = V::Scalar::stage_roots::<D, INV, S, R>();
-    let roots = &table[u];
-    butterfly::<_, D, INV, R, _>(|j| {
-        let x = read(j);
-        if j == 0 { x } else { x.mul_root(roots[j]) }
-    })
-}
-
-// Iterates by reference, because LLVM copies long arrays taken by value.
-#[inline(always)]
-fn one<V: ComplexVector, const D: usize, const INV: bool>(io: &mut impl Port<V>) {
-    let bins = butterfly::<_, D, INV, D, _>(|i| io.read(i));
-    for (k, &v) in bins.iter().enumerate() {
-        io.write(k, v);
-    }
+    };
+    run(io, work)
 }
 
 // A named function, because LLVM would not inline a closure.
@@ -126,6 +115,15 @@ fn whole<V: ComplexVector, const D: usize, const INV: bool, IO: Port<V>>(
     _: &mut Work<V, D>,
 ) {
     one::<_, D, INV>(io);
+}
+
+// Iterates by reference, because LLVM copies long arrays taken by value.
+#[inline(always)]
+fn one<V: ComplexVector, const D: usize, const INV: bool>(io: &mut impl Port<V>) {
+    let bins = butterfly::<_, D, INV, D, _>(|i| io.read(i));
+    for (k, &v) in bins.iter().enumerate() {
+        io.write(k, v);
+    }
 }
 
 /// Two stages, with D = P * Q.
@@ -163,6 +161,46 @@ fn rows<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const
             write(v * P + u, x);
         }
     }
+}
+
+// Join R transforms of length S at bin u.
+#[inline(always)]
+fn join<V: ComplexVector, const D: usize, const INV: bool, const S: usize, const R: usize>(
+    u: usize,
+    read: impl Fn(usize) -> V,
+) -> [V; R] {
+    if u == 0 {
+        return butterfly::<_, D, INV, R, _>(read);
+    }
+    let table = V::Scalar::stage_roots::<D, INV, S, R>();
+    let roots = &table[u];
+    butterfly::<_, D, INV, R, _>(|j| {
+        let x = read(j);
+        if j == 0 { x } else { x.mul_root(roots[j]) }
+    })
+}
+
+/// Rows u of w^(u * j), to join R transforms of length S.
+pub(crate) const fn stage_roots<
+    T: FftScalar,
+    const D: usize,
+    const INV: bool,
+    const S: usize,
+    const R: usize,
+>() -> [[Complex<T>; R]; S] {
+    let values = &<T as FftRoots<D>>::VALUES;
+    let mut table = [[values[0]; R]; S];
+    let mut u = 0;
+    while u < S {
+        let mut j = 0;
+        while j < R {
+            let k = u * j * (D / (S * R));
+            table[u][j] = values[if INV { k } else { (D - k) % D }];
+            j += 1;
+        }
+        u += 1;
+    }
+    table
 }
 
 #[inline(always)]
@@ -203,6 +241,14 @@ fn prime<
     io.write(0, dc + inner[0]);
     // A second forward FFT gives the reversed order required by Rader.
     rows::<_, M, false, P, Q>(values, |k, x| io.write(powers[k].get(), x));
+}
+
+// The two factors of Rader's inner length.
+const fn rader_split(p: usize) -> (usize, usize) {
+    match split(p - 1) {
+        Some(factors) => factors,
+        None => (1, 1),
+    }
 }
 
 // Cosines and sines at g^i for i in 0..D - 1.
@@ -265,50 +311,4 @@ fn direct<V: ComplexVector, const D: usize, const INV: bool>(
         }
         k += BINS;
     }
-}
-
-// The two factors of Rader's inner length.
-const fn rader_split(p: usize) -> (usize, usize) {
-    match split(p - 1) {
-        Some(factors) => factors,
-        None => (1, 1),
-    }
-}
-
-/// One D-point transform per SIMD lane, which writes every bin. `work` holds values
-/// between stages.
-#[inline(always)]
-pub(super) fn run<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const D: usize,
-    const INV: bool,
-    IO: Port<V>,
->(
-    io: &mut IO,
-    work: &mut Work<V, D>,
-) {
-    let run: fn(&mut IO, &mut Work<V, D>) = const {
-        if D == 16 && V::SPLIT {
-            // Split values take two registers each.
-            two::<_, D, INV, 2, 8>
-        } else if D == 16 {
-            two::<_, D, INV, 4, 4>
-        } else if has_butterfly(D) {
-            whole::<_, D, INV, IO>
-        } else if uses_direct(D) {
-            |io, work| direct::<_, D, INV>(io, work, &Rader::<D, false>::POWERS, T::powers::<D>())
-        } else {
-            with_const!(const P = D; prime::<
-                _,
-                D,
-                INV,
-                { P - 1 },
-                { rader_split(P).0 },
-                { rader_split(P).1 },
-            >)
-        }
-    };
-    run(io, work)
 }

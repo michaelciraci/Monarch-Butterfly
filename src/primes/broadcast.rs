@@ -11,17 +11,6 @@ use crate::{Complex, FftScalar, Vector};
 const MAX_PAIRS: usize = 15;
 const MAX_REGISTERS: usize = 8;
 
-/// Registers for the bins from 1 to N / 2.
-const fn registers(n: usize, lanes: usize) -> usize {
-    (n / 2).div_ceil(lanes / 2)
-}
-
-/// Whether the bins fit into registers without reaching past the last one.
-const fn fits(n: usize, lanes: usize) -> bool {
-    let count = registers(n, lanes);
-    count <= MAX_REGISTERS && count * (lanes / 2) < n
-}
-
 pub(crate) const fn supports<T: FftScalar>(n: usize) -> bool {
     n % 2 == 1
         && n >= 3
@@ -45,6 +34,17 @@ pub(crate) fn run<T: FftScalar, const N: usize, const INVERSE: bool>(
     run(input, output)
 }
 
+/// Whether the bins fit into registers without reaching past the last one.
+const fn fits(n: usize, lanes: usize) -> bool {
+    let count = registers(n, lanes);
+    count <= MAX_REGISTERS && count * (lanes / 2) < n
+}
+
+/// Registers for the bins from 1 to N / 2.
+const fn registers(n: usize, lanes: usize) -> usize {
+    (n / 2).div_ceil(lanes / 2)
+}
+
 const fn kernel<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
     match registers(N, V::LANES) {
         1 => transform::<T, V, N, INVERSE, 1>,
@@ -57,33 +57,6 @@ const fn kernel<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>
         8 => transform::<T, V, N, INVERSE, 8>,
         _ => panic!("too many registers"),
     }
-}
-
-/// Coefficients of a pair for the bins from `bin` on, signed for the direction.
-#[inline(always)]
-fn coefficients<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>(
-    pair: usize,
-    bin: usize,
-) -> [V; 2] {
-    const { assert!(V::LANES <= MAX_LANES) }
-    let root = |lane: usize| Roots::<N>::VALUES[pair * (bin + lane / 2) % N];
-    let cos: [T; MAX_LANES] = core::array::from_fn(
-        #[inline(always)]
-        |lane| round::<T>(root(lane).re),
-    );
-    let sin: [T; MAX_LANES] = core::array::from_fn(
-        #[inline(always)]
-        |lane| {
-            let sin = root(lane).im;
-            round::<T>(if (lane % 2 == 1) == INVERSE {
-                sin
-            } else {
-                -sin
-            })
-        },
-    );
-    // SAFETY: Both arrays hold at least one register.
-    unsafe { [V::load(cos.as_ptr()), V::load(sin.as_ptr())] }
 }
 
 #[inline(always)]
@@ -144,4 +117,31 @@ fn transform<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool, co
         },
     );
     output[0] = dc.first_sample();
+}
+
+/// Coefficients of a pair for the bins from `bin` on, signed for the direction.
+#[inline(always)]
+fn coefficients<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>(
+    pair: usize,
+    bin: usize,
+) -> [V; 2] {
+    const { assert!(V::LANES <= MAX_LANES) }
+    let root = |lane: usize| Roots::<N>::VALUES[pair * (bin + lane / 2) % N];
+    let cos: [T; MAX_LANES] = core::array::from_fn(
+        #[inline(always)]
+        |lane| round::<T>(root(lane).re),
+    );
+    let sin: [T; MAX_LANES] = core::array::from_fn(
+        #[inline(always)]
+        |lane| {
+            let sin = root(lane).im;
+            round::<T>(if (lane % 2 == 1) == INVERSE {
+                sin
+            } else {
+                -sin
+            })
+        },
+    );
+    // SAFETY: Both arrays hold at least one register.
+    unsafe { [V::load(cos.as_ptr()), V::load(sin.as_ptr())] }
 }

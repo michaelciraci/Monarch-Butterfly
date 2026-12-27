@@ -6,66 +6,6 @@ use crate::{Complex, FftScalar};
 /// Room for 2N roots.
 type Flat<T, const N: usize> = [[Complex<T>; N]; 2];
 
-/// Table entries for full groups and the final partial group of a pass.
-/// Input zero needs no rotation. A short row is padded by `pad` at run time.
-pub(super) const fn root_counts(
-    len: usize,
-    radix: usize,
-    width: usize,
-    rows: usize,
-) -> (usize, usize) {
-    let full = len / width * width * rows;
-    let edge = if len.is_multiple_of(width) {
-        0
-    } else if len < width {
-        len
-    } else {
-        width * rows
-    };
-    (full * (radix - 1), edge * (radix - 1))
-}
-
-/// Write one rotation per nonzero radix input, in the lane order used by `load`.
-const fn write_group<T: FftScalar, V: StageVector<T, W>, const W: usize>(
-    out: &mut [Complex<T>],
-    roots: &[Complex<T>],
-    first: usize,
-    step: usize,
-) {
-    let mut r = 1;
-    let mut at = 0;
-    while at < out.len() {
-        let mut row = [roots[0]; W];
-        let mut lane = 0;
-        while lane < W {
-            row[lane] = roots[(first + V::ORDER[lane]) * r * step];
-            lane += 1;
-        }
-        let rotation = arrange(&row, V::SPLIT);
-        let mut i = 0;
-        while i < V::ROWS * W {
-            out[at + i] = rotation[i / W][i % W];
-            i += 1;
-        }
-        at += V::ROWS * W;
-        r += 1;
-    }
-}
-
-/// Where the first pass writes the bins of a column: its digits in reverse order.
-const fn output_block(plan: &Plan, n: usize, column: usize) -> usize {
-    let (mut rest, mut span, mut block) = (column, n, 0);
-    let mut s = plan.passes;
-    while s > 1 {
-        s -= 1;
-        let radix = plan.radices[s];
-        span /= radix;
-        block += rest % radix * span;
-        rest /= radix;
-    }
-    block
-}
-
 /// Everything a transform reads. Twiddles are in groups of W per radix input, as
 /// `Rotation` stores them.
 #[repr(C, align(64))]
@@ -150,4 +90,64 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
         }
         order
     }
+}
+
+/// Table entries for full groups and the final partial group of a pass.
+/// Input zero needs no rotation. A short row is padded by `pad` at run time.
+pub(super) const fn root_counts(
+    len: usize,
+    radix: usize,
+    width: usize,
+    rows: usize,
+) -> (usize, usize) {
+    let full = len / width * width * rows;
+    let edge = if len.is_multiple_of(width) {
+        0
+    } else if len < width {
+        len
+    } else {
+        width * rows
+    };
+    (full * (radix - 1), edge * (radix - 1))
+}
+
+/// Write one rotation per nonzero radix input, in the lane order used by `load`.
+const fn write_group<T: FftScalar, V: StageVector<T, W>, const W: usize>(
+    out: &mut [Complex<T>],
+    roots: &[Complex<T>],
+    first: usize,
+    step: usize,
+) {
+    let mut r = 1;
+    let mut at = 0;
+    while at < out.len() {
+        let mut row = [roots[0]; W];
+        let mut lane = 0;
+        while lane < W {
+            row[lane] = roots[(first + V::ORDER[lane]) * r * step];
+            lane += 1;
+        }
+        let rotation = arrange(&row, V::SPLIT);
+        let mut i = 0;
+        while i < V::ROWS * W {
+            out[at + i] = rotation[i / W][i % W];
+            i += 1;
+        }
+        at += V::ROWS * W;
+        r += 1;
+    }
+}
+
+/// Where the first pass writes the bins of a column: its digits in reverse order.
+const fn output_block(plan: &Plan, n: usize, column: usize) -> usize {
+    let (mut rest, mut span, mut block) = (column, n, 0);
+    let mut s = plan.passes;
+    while s > 1 {
+        s -= 1;
+        let radix = plan.radices[s];
+        span /= radix;
+        block += rest % radix * span;
+        rest /= radix;
+    }
+    block
 }

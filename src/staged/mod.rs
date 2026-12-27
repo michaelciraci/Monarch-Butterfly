@@ -29,26 +29,92 @@ pub use plan::{FirstPass, plan};
 pub(crate) use radix::{Powers, stage_roots};
 pub use tables::Tables;
 
-/// The large prime at a level of nesting, or 0.
-const fn large_prime(mut n: usize, level: usize) -> usize {
-    let mut i = 0;
-    loop {
-        let p = largest_factor(n);
-        if p <= crate::MAX_TUNED_LEN {
-            return 0;
-        }
-        i += 1;
-        if i == level {
-            return p;
-        }
-        n = p - 1;
-    }
-}
-
 pub trait StagedTables<T: 'static, const N: usize> {
     const TABLES: Tables<T, N>;
     /// Only for large primes.
     const CONVOLUTION: Convolution<T, N>;
+}
+
+#[inline(always)]
+pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
+    x: &[Complex<T>],
+    y: &mut [Complex<T>],
+) {
+    let run: fn(&[Complex<T>], &mut [Complex<T>]) = const {
+        match (keeps_interleaved(N, size_of::<Complex<T>>()), lanes::<T>(N)) {
+            (true, 2) => engine::<T, Interleaved<T>, 2, N, INV>,
+            (true, 4) => engine::<T, Interleaved<T>, 4, N, INV>,
+            (false, 1) => engine::<T, Split<T, T::Simd>, 1, N, INV>,
+            (false, 2) => engine::<T, Split<T, T::Simd>, 2, N, INV>,
+            (false, 4) => engine::<T, Split<T, T::Simd>, 4, N, INV>,
+            _ => panic!("unexpected vector width"),
+        }
+    };
+    run(x, y);
+}
+
+/// Columns per butterfly for length n.
+pub const fn lanes<T: FftScalar>(n: usize) -> usize {
+    if keeps_interleaved(n, size_of::<Complex<T>>()) {
+        T::Simd::LANES / 2
+    } else {
+        T::Simd::LANES
+    }
+}
+
+struct Whole<V, const W: usize>(PhantomData<V>);
+impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> StagedTables<T, N>
+    for Whole<V, W>
+{
+    const TABLES: Tables<T, N> = Tables::new::<V, W>(N, &roots(N));
+    const CONVOLUTION: Convolution<T, N> = panic!("only large primes have one");
+}
+
+/// The transform with W samples per value V.
+fn engine<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize, const INV: bool>(
+    x: &[Complex<T>],
+    y: &mut [Complex<T>],
+) {
+    assert!(x.len() == N && y.len() == N);
+    let first: First<T> = const {
+        let plan = chosen::<T>(N, W);
+        match plan.first {
+            FirstPass::Lanes => {
+                with_const!(const R = plan.radices[0]; fixed_first::<T, V, W, R, INV, N>)
+            }
+            FirstPass::Solo => with_const!(const R = plan.radices[0]; solo::<T, R, INV>),
+            FirstPass::Large => large_first::<T, V, W, N, INV>,
+        }
+    };
+    let tables = T::tables::<Whole<V, W>, N>();
+    let later = const { &later_passes::<T, V, W, INV, N>(N) };
+    let columns = const { chosen::<T>(N, W).columns(N) };
+    first(x, y, &tables.blocks[..columns]);
+    run_later(later, tables, y);
+}
+
+#[inline(never)]
+fn large_first<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const N: usize,
+    const INV: bool,
+>(
+    input: &[Complex<T>],
+    output: &mut [Complex<T>],
+    blocks: &[u32],
+) {
+    let load = const { &Outer::<T, V, W, N, INV>::SCHEDULE.load };
+    let p = const { Outer::<T, V, W, N, INV>::P };
+    assert!(input.len() == blocks.len() * p);
+    for (c, &block) in blocks.iter().enumerate() {
+        let column = &mut output[block as usize..][..p];
+        for (y, &i) in column.iter_mut().zip(load) {
+            *y = input[c + i as usize * blocks.len()];
+        }
+        Outer::<T, V, W, N, INV>::columns(column);
+    }
 }
 
 /// A first pass over columns of a prime length above `MAX_TUNED_LEN`.
@@ -157,92 +223,26 @@ impl<
     const RUN: FirstInPlace<T> = Self::columns;
 }
 
+/// The large prime at a level of nesting, or 0.
+const fn large_prime(mut n: usize, level: usize) -> usize {
+    let mut i = 0;
+    loop {
+        let p = largest_factor(n);
+        if p <= crate::MAX_TUNED_LEN {
+            return 0;
+        }
+        i += 1;
+        if i == level {
+            return p;
+        }
+        n = p - 1;
+    }
+}
+
 const fn roots<T: FftScalar, const N: usize>(n: usize) -> [Complex<T>; N] {
     let mut roots = [Complex::new(0.0, 0.0); N];
     fill_roots(&mut roots, n, n);
     round_all(&roots)
-}
-
-#[inline(never)]
-fn large_first<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const N: usize,
-    const INV: bool,
->(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-    blocks: &[u32],
-) {
-    let load = const { &Outer::<T, V, W, N, INV>::SCHEDULE.load };
-    let p = const { Outer::<T, V, W, N, INV>::P };
-    assert!(input.len() == blocks.len() * p);
-    for (c, &block) in blocks.iter().enumerate() {
-        let column = &mut output[block as usize..][..p];
-        for (y, &i) in column.iter_mut().zip(load) {
-            *y = input[c + i as usize * blocks.len()];
-        }
-        Outer::<T, V, W, N, INV>::columns(column);
-    }
-}
-
-struct Whole<V, const W: usize>(PhantomData<V>);
-impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> StagedTables<T, N>
-    for Whole<V, W>
-{
-    const TABLES: Tables<T, N> = Tables::new::<V, W>(N, &roots(N));
-    const CONVOLUTION: Convolution<T, N> = panic!("only large primes have one");
-}
-
-/// The transform with W samples per value V.
-fn engine<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize, const INV: bool>(
-    x: &[Complex<T>],
-    y: &mut [Complex<T>],
-) {
-    assert!(x.len() == N && y.len() == N);
-    let first: First<T> = const {
-        let plan = chosen::<T>(N, W);
-        match plan.first {
-            FirstPass::Lanes => {
-                with_const!(const R = plan.radices[0]; fixed_first::<T, V, W, R, INV, N>)
-            }
-            FirstPass::Solo => with_const!(const R = plan.radices[0]; solo::<T, R, INV>),
-            FirstPass::Large => large_first::<T, V, W, N, INV>,
-        }
-    };
-    let tables = T::tables::<Whole<V, W>, N>();
-    let later = const { &later_passes::<T, V, W, INV, N>(N) };
-    let columns = const { chosen::<T>(N, W).columns(N) };
-    first(x, y, &tables.blocks[..columns]);
-    run_later(later, tables, y);
-}
-
-/// Columns per butterfly for length n.
-pub const fn lanes<T: FftScalar>(n: usize) -> usize {
-    if keeps_interleaved(n, size_of::<Complex<T>>()) {
-        T::Simd::LANES / 2
-    } else {
-        T::Simd::LANES
-    }
-}
-
-#[inline(always)]
-pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
-    x: &[Complex<T>],
-    y: &mut [Complex<T>],
-) {
-    let run: fn(&[Complex<T>], &mut [Complex<T>]) = const {
-        match (keeps_interleaved(N, size_of::<Complex<T>>()), lanes::<T>(N)) {
-            (true, 2) => engine::<T, Interleaved<T>, 2, N, INV>,
-            (true, 4) => engine::<T, Interleaved<T>, 4, N, INV>,
-            (false, 1) => engine::<T, Split<T, T::Simd>, 1, N, INV>,
-            (false, 2) => engine::<T, Split<T, T::Simd>, 2, N, INV>,
-            (false, 4) => engine::<T, Split<T, T::Simd>, 4, N, INV>,
-            _ => panic!("unexpected vector width"),
-        }
-    };
-    run(x, y);
 }
 
 #[cfg(test)]

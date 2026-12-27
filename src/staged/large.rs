@@ -13,6 +13,122 @@ use crate::{Complex, FftScalar};
 // Marks the last position of each cycle.
 const END: u32 = 1 << 31;
 
+const ZERO: Complex<f64> = Complex { re: 0.0, im: 0.0 };
+
+/// Everything but the inner FFT, in double precision.
+pub(super) struct Schedule<const N: usize> {
+    /// The input sample that each position starts with.
+    pub(super) load: [u32; N],
+    product: [u32; N],
+    pub(super) factors: [Complex<f64>; N],
+    finish: [u32; N],
+}
+
+/// `order` gives the sample that the inner FFT expects at each position.
+pub(super) const fn schedule<const N: usize>(
+    p: usize,
+    order: &[u32; N],
+    inverse: bool,
+) -> Schedule<N> {
+    if p < 3 {
+        // Unused levels of nesting.
+        return Schedule {
+            load: [0; N],
+            product: [0; N],
+            factors: [ZERO; N],
+            finish: [0; N],
+        };
+    }
+    let m = p - 1;
+    let g = generator(p);
+    let mut powers = [0; N];
+    let mut kernel = [ZERO; N];
+    let mut roots = [ZERO; N];
+    fill_roots(&mut roots, p, p);
+    let (mut i, mut value) = (0, 1);
+    while i < m {
+        powers[i] = value;
+        // Dividing by M here normalizes the inverse transform.
+        let w = roots[value];
+        let im = if inverse { w.im } else { -w.im };
+        kernel[(m - i) % m] = Complex {
+            re: w.re / m as f64,
+            im: im / m as f64,
+        };
+        value = value * g % p;
+        i += 1;
+    }
+    let bins = spectrum(kernel, m);
+    let mut load = [0; N];
+    let mut finish = [0; N];
+    let mut i = 0;
+    while i < m {
+        load[i + 1] = powers[order[i] as usize] as u32;
+        // The second transform is forward too, which reverses its results.
+        finish[powers[i] - 1] = i as u32;
+        i += 1;
+    }
+    let product = cycles(order, m);
+    let mut factors = [ZERO; N];
+    let mut i = 0;
+    while i < m {
+        let position = (product[i] & !END) as usize;
+        factors[i] = bins[order[position] as usize];
+        i += 1;
+    }
+    Schedule {
+        load,
+        product,
+        factors,
+        finish: cycles(&finish, m),
+    }
+}
+
+pub struct Convolution<T: 'static, const N: usize> {
+    product: [u32; N],
+    factors: [Complex<T>; N],
+    finish: [u32; N],
+    /// The inner FFT, in place on samples in block order.
+    inner: fn(&mut [Complex<T>]),
+}
+
+impl<T: FftScalar, const N: usize> Convolution<T, N> {
+    pub(super) const fn new(
+        schedule: &Schedule<N>,
+        factors: [Complex<T>; N],
+        inner: fn(&mut [Complex<T>]),
+    ) -> Self {
+        Self {
+            product: schedule.product,
+            factors,
+            finish: schedule.finish,
+            inner,
+        }
+    }
+
+    /// Transform P samples that are in `Schedule::load` order.
+    #[inline(always)]
+    pub(super) fn run(&self, data: &mut [Complex<T>]) {
+        let (dc, rest) = data.split_first_mut().unwrap();
+        let first = *dc;
+        (self.inner)(rest);
+        *dc = first + rest[0];
+        permute(&self.product, rest, |i, x| {
+            let w = self.factors[i];
+            Complex::new(
+                x.re.algebraic_mul(w.re)
+                    .algebraic_sub(x.im.algebraic_mul(w.im)),
+                x.re.algebraic_mul(w.im)
+                    .algebraic_add(x.im.algebraic_mul(w.re)),
+            )
+        });
+        // This reaches every output.
+        rest[0] = rest[0] + first;
+        (self.inner)(rest);
+        permute(&self.finish, rest, |_, x| x);
+    }
+}
+
 /// Save the first sample of each cycle, then fill each hole from the next
 /// position. The last hole gets the saved sample.
 #[inline(always)]
@@ -56,24 +172,55 @@ const fn cycles<const N: usize>(source: &[u32; N], len: usize) -> [u32; N] {
     out
 }
 
-const fn conj(a: Complex<f64>) -> Complex<f64> {
-    Complex {
-        re: a.re,
-        im: -a.im,
-    }
-}
-
-const fn product(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
-    Complex {
-        re: a.re * b.re - a.im * b.im,
-        im: a.re * b.im + a.im * b.re,
-    }
-}
-
-const ZERO: Complex<f64> = Complex { re: 0.0, im: 0.0 };
-
 // Room for the power of two above 2N.
 type Padded<const N: usize> = [[Complex<f64>; N]; 4];
+
+/// Forward transform of the first `len` samples with Bluestein's algorithm.
+const fn spectrum<const N: usize>(mut x: [Complex<f64>; N], len: usize) -> [Complex<f64>; N] {
+    let size = (2 * len).next_power_of_two();
+    let mut roots: Padded<N> = [[ZERO; N]; 4];
+    let mut a: Padded<N> = [[ZERO; N]; 4];
+    let mut b: Padded<N> = [[ZERO; N]; 4];
+    let (roots, a, b) = (
+        roots.as_flattened_mut(),
+        a.as_flattened_mut(),
+        b.as_flattened_mut(),
+    );
+    // The chirp at i is the root at i^2 over 2 * len.
+    let mut chirp = [ZERO; N];
+    fill_roots(roots, 2 * len, 2 * len);
+    let (mut i, mut square) = (0, 0);
+    while i < len {
+        let w = roots[square];
+        chirp[i] = conj(w);
+        a[i] = product(x[i], chirp[i]);
+        b[i] = w;
+        if i > 0 {
+            b[size - i] = w;
+        }
+        square = (square + 2 * i + 1) % (2 * len);
+        i += 1;
+    }
+    fill_roots(roots, size, size);
+    forward(a, roots, size);
+    forward(b, roots, size);
+    let mut i = 0;
+    while i < size {
+        a[i] = product(a[i], b[i]);
+        i += 1;
+    }
+    backward(a, roots, size);
+    let mut i = 0;
+    while i < len {
+        let v = product(a[i], chirp[i]);
+        x[i] = Complex {
+            re: v.re / size as f64,
+            im: v.im / size as f64,
+        };
+        i += 1;
+    }
+    x
+}
 
 // The compiler limits the calls and iterations of a constant. So the next two
 // functions join two radix-2 stages per loop, without calls.
@@ -189,163 +336,16 @@ const fn pairs(x: &mut [Complex<f64>], size: usize) {
     }
 }
 
-/// Forward transform of the first `len` samples with Bluestein's algorithm.
-const fn spectrum<const N: usize>(mut x: [Complex<f64>; N], len: usize) -> [Complex<f64>; N] {
-    let size = (2 * len).next_power_of_two();
-    let mut roots: Padded<N> = [[ZERO; N]; 4];
-    let mut a: Padded<N> = [[ZERO; N]; 4];
-    let mut b: Padded<N> = [[ZERO; N]; 4];
-    let (roots, a, b) = (
-        roots.as_flattened_mut(),
-        a.as_flattened_mut(),
-        b.as_flattened_mut(),
-    );
-    // The chirp at i is the root at i^2 over 2 * len.
-    let mut chirp = [ZERO; N];
-    fill_roots(roots, 2 * len, 2 * len);
-    let (mut i, mut square) = (0, 0);
-    while i < len {
-        let w = roots[square];
-        chirp[i] = conj(w);
-        a[i] = product(x[i], chirp[i]);
-        b[i] = w;
-        if i > 0 {
-            b[size - i] = w;
-        }
-        square = (square + 2 * i + 1) % (2 * len);
-        i += 1;
-    }
-    fill_roots(roots, size, size);
-    forward(a, roots, size);
-    forward(b, roots, size);
-    let mut i = 0;
-    while i < size {
-        a[i] = product(a[i], b[i]);
-        i += 1;
-    }
-    backward(a, roots, size);
-    let mut i = 0;
-    while i < len {
-        let v = product(a[i], chirp[i]);
-        x[i] = Complex {
-            re: v.re / size as f64,
-            im: v.im / size as f64,
-        };
-        i += 1;
-    }
-    x
-}
-
-/// Everything but the inner FFT, in double precision.
-pub(super) struct Schedule<const N: usize> {
-    /// The input sample that each position starts with.
-    pub(super) load: [u32; N],
-    product: [u32; N],
-    pub(super) factors: [Complex<f64>; N],
-    finish: [u32; N],
-}
-
-/// `order` gives the sample that the inner FFT expects at each position.
-pub(super) const fn schedule<const N: usize>(
-    p: usize,
-    order: &[u32; N],
-    inverse: bool,
-) -> Schedule<N> {
-    if p < 3 {
-        // Unused levels of nesting.
-        return Schedule {
-            load: [0; N],
-            product: [0; N],
-            factors: [ZERO; N],
-            finish: [0; N],
-        };
-    }
-    let m = p - 1;
-    let g = generator(p);
-    let mut powers = [0; N];
-    let mut kernel = [ZERO; N];
-    let mut roots = [ZERO; N];
-    fill_roots(&mut roots, p, p);
-    let (mut i, mut value) = (0, 1);
-    while i < m {
-        powers[i] = value;
-        // Dividing by M here normalizes the inverse transform.
-        let w = roots[value];
-        let im = if inverse { w.im } else { -w.im };
-        kernel[(m - i) % m] = Complex {
-            re: w.re / m as f64,
-            im: im / m as f64,
-        };
-        value = value * g % p;
-        i += 1;
-    }
-    let bins = spectrum(kernel, m);
-    let mut load = [0; N];
-    let mut finish = [0; N];
-    let mut i = 0;
-    while i < m {
-        load[i + 1] = powers[order[i] as usize] as u32;
-        // The second transform is forward too, which reverses its results.
-        finish[powers[i] - 1] = i as u32;
-        i += 1;
-    }
-    let product = cycles(order, m);
-    let mut factors = [ZERO; N];
-    let mut i = 0;
-    while i < m {
-        let position = (product[i] & !END) as usize;
-        factors[i] = bins[order[position] as usize];
-        i += 1;
-    }
-    Schedule {
-        load,
-        product,
-        factors,
-        finish: cycles(&finish, m),
+const fn conj(a: Complex<f64>) -> Complex<f64> {
+    Complex {
+        re: a.re,
+        im: -a.im,
     }
 }
 
-pub struct Convolution<T: 'static, const N: usize> {
-    product: [u32; N],
-    factors: [Complex<T>; N],
-    finish: [u32; N],
-    /// The inner FFT, in place on samples in block order.
-    inner: fn(&mut [Complex<T>]),
-}
-
-impl<T: FftScalar, const N: usize> Convolution<T, N> {
-    pub(super) const fn new(
-        schedule: &Schedule<N>,
-        factors: [Complex<T>; N],
-        inner: fn(&mut [Complex<T>]),
-    ) -> Self {
-        Self {
-            product: schedule.product,
-            factors,
-            finish: schedule.finish,
-            inner,
-        }
-    }
-
-    /// Transform P samples that are in `Schedule::load` order.
-    #[inline(always)]
-    pub(super) fn run(&self, data: &mut [Complex<T>]) {
-        let (dc, rest) = data.split_first_mut().unwrap();
-        let first = *dc;
-        (self.inner)(rest);
-        *dc = first + rest[0];
-        permute(&self.product, rest, |i, x| {
-            let w = self.factors[i];
-            Complex::new(
-                x.re.algebraic_mul(w.re)
-                    .algebraic_sub(x.im.algebraic_mul(w.im)),
-                x.re.algebraic_mul(w.im)
-                    .algebraic_add(x.im.algebraic_mul(w.re)),
-            )
-        });
-        // This reaches every output.
-        rest[0] = rest[0] + first;
-        (self.inner)(rest);
-        permute(&self.finish, rest, |_, x| x);
+const fn product(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
+    Complex {
+        re: a.re * b.re - a.im * b.im,
+        im: a.re * b.im + a.im * b.re,
     }
 }
