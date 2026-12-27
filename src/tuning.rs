@@ -9,12 +9,6 @@ pub(crate) const fn sse2_single(n: usize, lanes: usize) -> bool {
     cfg!(target_arch = "x86_64") && lanes == 2 && n > 64 && n != 128
 }
 
-/// On SSE2, these products of 47 or 59 run faster across lanes.
-/// At length 188 the staged kernel took 1.3 to 1.7 times as long on Intel.
-pub(crate) const fn sse2_packed(n: usize, lanes: usize, scalar: usize) -> bool {
-    cfg!(target_arch = "x86_64") && lanes * scalar == 16 && matches!(n, 141 | 177 | 188)
-}
-
 /// When three passes beat two for a composite with largest prime factor p.
 pub(crate) const fn prefer_staged(n: usize, p: usize, lanes: usize, scalar: usize) -> bool {
     let arm = cfg!(target_arch = "aarch64");

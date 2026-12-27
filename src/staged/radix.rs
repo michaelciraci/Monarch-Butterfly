@@ -26,11 +26,13 @@ const fn split(n: usize) -> Option<(usize, usize)> {
     best
 }
 
+/// If (r - 1) / 2 is prime too, as for 47 and 59, Rader needs a butterfly of that
+/// length, and the direct sum takes up to a third less time.
 pub(super) const fn has_rader(r: usize) -> bool {
-    r > 2 && r <= crate::MAX_LEN && is_prime(r) && split(r - 1).is_some()
+    r > 2 && r <= crate::MAX_LEN && is_prime(r) && !is_prime(r / 2) && split(r - 1).is_some()
 }
 
-/// Primes without a split of N - 1.
+/// Large primes without a good split of N - 1.
 const fn uses_direct(r: usize) -> bool {
     r >= 37 && r <= crate::MAX_LEN && is_prime(r) && !has_rader(r)
 }
@@ -102,22 +104,16 @@ fn join<V: ComplexVector, const D: usize, const INV: bool, const S: usize, const
     }
     let table = V::Scalar::stage_roots::<D, INV, S, R>();
     let roots = &table[u];
-    butterfly::<_, D, INV, R, _>(
-        #[inline(always)]
-        |j| {
-            let x = read(j);
-            if j == 0 { x } else { x.mul_root(roots[j]) }
-        },
-    )
+    butterfly::<_, D, INV, R, _>(|j| {
+        let x = read(j);
+        if j == 0 { x } else { x.mul_root(roots[j]) }
+    })
 }
 
 // Iterates by reference, because LLVM copies long arrays taken by value.
 #[inline(always)]
 fn one<V: ComplexVector, const D: usize, const INV: bool>(io: &mut impl Port<V>) {
-    let bins = butterfly::<_, D, INV, D, _>(
-        #[inline(always)]
-        |i| io.read(i),
-    );
+    let bins = butterfly::<_, D, INV, D, _>(|i| io.read(i));
     for (k, &v) in bins.iter().enumerate() {
         io.write(k, v);
     }
@@ -149,10 +145,7 @@ fn columns<V: ComplexVector, const D: usize, const INV: bool, const P: usize, co
 ) -> &[V; D] {
     const { assert!(P * Q == D) }
     for (j, row) in work.as_chunks_mut::<P>().0.iter_mut().enumerate() {
-        row.write_copy_of_slice(&butterfly::<_, D, INV, P, _>(
-            #[inline(always)]
-            |i| read(i * Q + j),
-        ));
+        row.write_copy_of_slice(&butterfly::<_, D, INV, P, _>(|i| read(i * Q + j)));
     }
     // SAFETY: Each of the Q columns wrote P values, and P * Q == D.
     unsafe { written(work) }
@@ -165,11 +158,7 @@ fn rows<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const
 ) {
     const { assert!(P * Q == D) }
     for u in 0..P {
-        let bins = join::<_, D, INV, P, Q>(
-            u,
-            #[inline(always)]
-            |j| values[j * P + u],
-        );
+        let bins = join::<_, D, INV, P, Q>(u, |j| values[j * P + u]);
         for (v, &x) in bins.iter().enumerate() {
             write(v * P + u, x);
         }

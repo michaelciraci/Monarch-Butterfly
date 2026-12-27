@@ -16,7 +16,8 @@
 use crate::butterflies::{self, has_butterfly};
 use crate::factors::{is_prime, largest_factor};
 use crate::primes::{Rader, broadcast, cyclic};
-use crate::tuning::{prefer_staged, prime_route, sse2_packed};
+use crate::tuning::{PADDED_RADER, prefer_staged, prime_route};
+use crate::with_const::with_const;
 use crate::{Complex, FftScalar, MAX_LEN, Vector, staged, two_pass};
 
 #[cfg(test)]
@@ -30,7 +31,6 @@ pub(crate) enum Route {
     Butterfly,
     TwoPass,
     Staged,
-    Packed,
     /// A cyclic convolution of length N - 1.
     Rader,
     /// The same, padded to a faster length.
@@ -60,8 +60,6 @@ const fn route<T: FftScalar>(n: usize) -> Route {
         Route::Butterfly
     } else if n == p {
         prime_route(n)
-    } else if sse2_packed(n, lanes, scalar) {
-        Route::Packed
     } else if lanes == 1 || p >= 37 || prefer_staged(n, p, lanes, scalar) {
         Route::Staged
     } else {
@@ -79,7 +77,6 @@ pub(crate) const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() 
         Route::Butterfly => butterflies::transform::<T, N, INVERSE>,
         Route::TwoPass => two_pass::apply::<T, N, INVERSE>,
         Route::Staged => staged::<N, INVERSE, T>,
-        Route::Packed => packed::<N, INVERSE, T>,
         Route::Rader | Route::PaddedRader | Route::Cyclic => {
             |input, output| prime::<T, N, INVERSE, _>(|i| &input[i], output)
         }
@@ -98,8 +95,6 @@ pub(crate) fn prime<
     input: F,
     output: &mut [Complex<T>; N],
 ) {
-    use crate::tuning::PADDED_RADER;
-    use crate::with_const::with_const;
     let run: fn(F, &mut [Complex<T>; N]) = const {
         match route::<T>(N) {
             Route::Rader => with_const!(const P = N; Rader::<N, INVERSE>::convolve::<T, { P - 1 }>),
@@ -118,8 +113,6 @@ pub(crate) fn prime<
 }
 
 pub(crate) const fn prime_in_place<T: FftScalar, const N: usize>() -> fn(&mut [Complex<T>; N]) {
-    use crate::tuning::PADDED_RADER;
-    use crate::with_const::with_const;
     match route::<T>(N) {
         Route::Rader => with_const!(const P = N; Rader::<N, false>::in_place::<T, { P - 1 }>),
         Route::PaddedRader => Rader::<N, false>::in_place::<T, PADDED_RADER>,
@@ -140,15 +133,6 @@ fn staged<const N: usize, const INVERSE: bool, T: FftScalar>(
     output: &mut [Complex<T>; N],
 ) {
     staged::transform::<T, N, INVERSE>(input, output)
-}
-
-// Not inlined by hand. LLVM decides.
-fn packed<const N: usize, const INVERSE: bool, T: FftScalar>(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-) {
-    let run = const { two_pass::packed::kernel::<T, N, INVERSE>() };
-    run(input, output)
 }
 
 /// Whether one butterfly runs the whole length without wasting lanes.

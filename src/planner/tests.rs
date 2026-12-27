@@ -54,7 +54,6 @@ fn exception(n: usize, double: bool) -> Option<Route> {
         145 | 155 | 174 | 186 if ARM && !double => Some(Route::Staged),
         128 if ARM && double => Some(Route::Staged),
         167 | 179 if X86 && !FMA => Some(Route::PaddedRader),
-        141 | 177 | 188 if X86 && !AVX => Some(Route::Packed),
         58 | 62 | 87 | 93 if X86 && !AVX && double => Some(Route::Staged),
         _ => None,
     }

@@ -1,7 +1,7 @@
 //! Rader's algorithm: a prime transform as a cyclic convolution of length N - 1.
 use crate::factors::{Below, generator, is_prime};
 use crate::roots::Roots;
-use crate::simd::{gather, mul_add};
+use crate::simd::gather;
 use crate::{Complex, FftScalar, Vector};
 use core::mem::MaybeUninit;
 
@@ -143,8 +143,8 @@ fn multiply<T: FftScalar, V: Vector<T>>(
     if V::LANES == 1 {
         for (x, (re, im)) in x[at..].iter_mut().zip(re.iter().zip(im)) {
             *x = Complex::new(
-                mul_add(x.re, re.re, x.im * im.re),
-                mul_add(x.im, re.im, x.re * im.im),
+                x.re.fused_mul_add(re.re, x.im * im.re),
+                x.im.fused_mul_add(re.im, x.re * im.im),
             );
         }
         return x.len();

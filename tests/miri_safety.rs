@@ -57,6 +57,8 @@ round_trip!(mixed_radix_three, 93);
 round_trip!(mixed_large_prime, 106);
 // Four columns go through the staged 37-point Rader kernel.
 round_trip!(staged_rader, 148);
+// The direct 47-point kernel, across lanes.
+round_trip!(staged_direct, 188);
 round_trip!(large_prime, 103);
 round_trip!(large_rader_or_prime, 163);
 round_trip!(rader_eligible, 73);

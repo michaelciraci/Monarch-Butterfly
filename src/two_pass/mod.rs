@@ -1,10 +1,7 @@
 //! Two butterflies with a transpose in between, for most lengths up to `MAX_LEN`.
 use crate::{Complex, FftScalar, Vector};
-use row::Row;
 
 mod interleaved;
-pub(crate) mod packed;
-mod row;
 mod schedule;
 mod single;
 mod two_by_four;

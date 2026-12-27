@@ -78,7 +78,7 @@ const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
         40 * (2 * r + 2).saturating_sub(registers) / r + long
     } else if r + 2 <= registers {
         0
-    } else if r.is_multiple_of(2) || has_rader(r) && !is_prime(r / 2) {
+    } else if r.is_multiple_of(2) || has_rader(r) {
         32
     } else {
         280 * (r + 2 - registers) / r

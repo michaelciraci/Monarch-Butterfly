@@ -67,20 +67,12 @@ pub trait Vector<T: Arithmetic>:
 
     #[inline(always)]
     fn reverse_lanes(self) -> Self {
-        self.pick(
-            self,
-            #[inline(always)]
-            |i| Self::LANES - 1 - i,
-        )
+        self.pick(self, |i| Self::LANES - 1 - i)
     }
     /// Swaps the two parts of each interleaved sample.
     #[inline(always)]
     fn swap_parts(self) -> Self {
-        self.pick(
-            self,
-            #[inline(always)]
-            |i| i ^ 1,
-        )
+        self.pick(self, |i| i ^ 1)
     }
 
     /// The sample in lane i after `split_lanes`.
@@ -92,16 +84,8 @@ pub trait Vector<T: Arithmetic>:
     #[inline(always)]
     fn split_lanes([a, b]: [Self; 2]) -> [Self; 2] {
         [
-            a.pick(
-                b,
-                #[inline(always)]
-                |i| 2 * Self::order(i),
-            ),
-            a.pick(
-                b,
-                #[inline(always)]
-                |i| 2 * Self::order(i) + 1,
-            ),
+            a.pick(b, |i| 2 * Self::order(i)),
+            a.pick(b, |i| 2 * Self::order(i) + 1),
         ]
     }
     /// The inverse of `split_lanes`.
@@ -116,12 +100,6 @@ pub trait Vector<T: Arithmetic>:
 pub(crate) const fn lane_order(i: usize, lanes: usize, half: usize) -> usize {
     let run = half / 2;
     i / half * run + i % half / run * (lanes / 2) + i % run
-}
-
-/// `a * b + c`, fused only where the target has an instruction for it.
-#[inline(always)]
-pub(crate) fn mul_add<T: FftScalar>(a: T, b: T, c: T) -> T {
-    a.fused_mul_add(b, c)
 }
 
 /// `Float::mul_add` runs in software without num-traits/std.
@@ -262,11 +240,11 @@ impl<T: FftScalar> Vector<T> for ScalarBackend<T> {
     }
     #[inline(always)]
     fn mul_add(self, b: Self, c: Self) -> Self {
-        Self(mul_add(self.0, b.0, c.0))
+        Self(self.0.fused_mul_add(b.0, c.0))
     }
     #[inline(always)]
     fn neg_mul_add(self, b: Self, c: Self) -> Self {
-        Self(mul_add(-self.0, b.0, c.0))
+        Self((-self.0).fused_mul_add(b.0, c.0))
     }
     #[inline(always)]
     fn negate_alternate<const EVEN: bool>(self) -> Self {

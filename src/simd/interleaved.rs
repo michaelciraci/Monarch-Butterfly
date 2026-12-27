@@ -88,12 +88,9 @@ impl<T: FftScalar, const FUSED: bool> ComplexVector for Interleaved<T, FUSED> {
     #[inline(always)]
     fn turned_mul_add<const INVERSE: bool>(self, factor: T, acc: Self) -> [Self; 2] {
         let swapped = self.0.swap_parts();
-        [factor, -factor].map(
-            #[inline(always)]
-            |f| {
-                let signed = T::Simd::splat(f).negate_alternate::<INVERSE>();
-                Self(swapped.mul_add(signed, acc.0))
-            },
-        )
+        [factor, -factor].map(|f| {
+            let signed = T::Simd::splat(f).negate_alternate::<INVERSE>();
+            Self(swapped.mul_add(signed, acc.0))
+        })
     }
 }

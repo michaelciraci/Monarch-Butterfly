@@ -9,6 +9,10 @@
 //! let mut output = [Complex::ZERO; 8];
 //! fft::<8, f32>(&input, &mut output);
 //! ```
+//!
+//! SIMD code is chosen when you compile, not at run time. On x86-64, enable AVX2 and
+//! FMA with `RUSTFLAGS="-C target-cpu=x86-64-v3"`, or use `target-cpu=native` for the
+//! CPU of this machine. The default is SSE2.
 
 // Reading the implementation
 //

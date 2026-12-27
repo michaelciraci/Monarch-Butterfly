@@ -269,7 +269,7 @@ pub(crate) fn odd<
 }
 
 #[inline(always)]
-pub(crate) fn odd_pair<V: ComplexVector, const INVERSE: bool, const PAIRS: usize>(
+fn odd_pair<V: ComplexVector, const INVERSE: bool, const PAIRS: usize>(
     x0: V,
     sums: &[V; PAIRS],
     diffs: &[V; PAIRS],
