@@ -10,18 +10,13 @@ use crate::{Complex, FftRoots, FftScalar};
 use core::mem::MaybeUninit;
 
 pub(super) const fn has_radix(r: usize) -> bool {
-    has_butterfly(r) || has_rader(r) || uses_direct(r)
+    has_butterfly(r) || (r <= crate::MAX_TUNED_LEN && is_prime(r))
 }
 
 /// If (r - 1) / 2 is prime too, as for 47 and 59, Rader needs a butterfly of that
 /// length, and the direct sum takes up to a third less time.
 pub(super) const fn has_rader(r: usize) -> bool {
     r > 2 && r <= crate::MAX_TUNED_LEN && is_prime(r) && !is_prime(r / 2) && split(r - 1).is_some()
-}
-
-/// Large primes without a good split of N - 1.
-const fn uses_direct(r: usize) -> bool {
-    r >= 37 && r <= crate::MAX_TUNED_LEN && is_prime(r) && !has_rader(r)
 }
 
 // The most even split into two butterflies. On x86 the larger one runs first.
@@ -85,6 +80,7 @@ pub(super) fn run<
     work: &mut Work<V, D>,
 ) {
     let run: fn(&mut IO, &mut Work<V, D>) = const {
+        assert!(has_radix(D));
         if D == 16 && V::SPLIT {
             // Split values take two registers each.
             two::<_, D, INV, 2, 8>
@@ -92,7 +88,7 @@ pub(super) fn run<
             two::<_, D, INV, 4, 4>
         } else if has_butterfly(D) {
             whole::<_, D, INV, IO>
-        } else if uses_direct(D) {
+        } else if !has_rader(D) {
             |io, work| direct::<_, D, INV>(io, work, &Rader::<D, false>::POWERS, T::powers::<D>())
         } else {
             with_const!(const P = D; prime::<

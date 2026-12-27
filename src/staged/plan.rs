@@ -131,11 +131,7 @@ const fn nested_plan(n: usize, lanes: usize, bytes: usize, levels: usize) -> Opt
             len /= last.radix;
         }
     }
-    let mut i = 0;
-    while i < plan.passes / 2 {
-        plan.radices.swap(i, plan.passes - 1 - i);
-        i += 1;
-    }
+    plan.radices.split_at_mut(plan.passes).0.reverse();
     Some(plan)
 }
 
@@ -255,6 +251,12 @@ const fn interleaved(lanes: usize, bytes: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_pass_can_handle_a_prime_above_200() {
+        assert!(plan(211 * 199, 4, 8).is_some());
+        assert!(plan(211 * 211, 4, 8).is_none());
+    }
 
     #[test]
     #[cfg_attr(miri, ignore)]

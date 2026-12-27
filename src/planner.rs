@@ -43,7 +43,7 @@ const fn route<T: FftScalar>(n: usize) -> Route {
     if n > MAX_TUNED_LEN {
         assert!(
             staged::plan(n, staged::lanes::<T>(n), size_of::<Complex<T>>()).is_some(),
-            "unsupported FFT length: a few above 44,000 with several large prime factors are missing"
+            "unsupported FFT length: the planner cannot handle this combination of prime factors"
         );
         return Route::Staged;
     }

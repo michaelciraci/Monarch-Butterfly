@@ -259,9 +259,9 @@ mod tests {
             let single = x.map(|z| Complex::new(z.re as f32, z.im as f32));
             let mut y = [Complex::new(f64::NAN, f64::NAN); N];
             let mut y32 = [Complex::new(f32::NAN, f32::NAN); N];
+            let mut one_lane = y;
             transform::<f64, N, INV>(&x, &mut y);
             transform::<f32, N, INV>(&single, &mut y32);
-            let mut one_lane = y;
             engine::<f64, Split<f64, ScalarBackend<f64>>, 1, N, INV>(&x, &mut one_lane);
             for k in 0..N {
                 let mut sum = Complex::new(0.0, 0.0);

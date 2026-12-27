@@ -14,9 +14,9 @@
 //! FMA with `RUSTFLAGS="-C target-cpu=x86-64-v3"`, or use `target-cpu=native` for the
 //! CPU of this machine. The default is SSE2.
 //!
-//! Tables are computed while your crate compiles. If the compiler stops with "constant
-//! evaluation is taking a long time" at a very long length, add
-//! `#![allow(long_running_const_eval)]` to your crate.
+//! For long FFTs, computing the twiddle factors can trigger the compiler's
+//! "constant evaluation is taking a long time" diagnostic. If that happens,
+//! add `#![allow(long_running_const_eval)]` to your crate.
 
 mod butterflies;
 mod factors;
@@ -43,10 +43,10 @@ const MAX_TUNED_LEN: usize = 200;
 
 /// Writes the forward FFT of `input` into `output`.
 ///
-/// Longer slices run one transform per block of `N` samples.
+/// Each block of `N` samples is a separate transform. Empty slices are valid.
 ///
 /// # Panics
-/// Panics if the slices differ in length, or if `N` does not divide it.
+/// Panics if the slices differ in length or the input length is not a multiple of `N`.
 #[inline(always)]
 pub fn fft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Complex<T>]) {
     transform::<N, false, T>(input, output)
@@ -55,10 +55,10 @@ pub fn fft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Com
 /// Writes the inverse FFT of `input` into `output`.
 ///
 /// The result is not normalized: `ifft` after [`fft`] scales every sample by `N`.
-/// Longer slices run one transform per block of `N` samples.
+/// Each block of `N` samples is a separate transform. Empty slices are valid.
 ///
 /// # Panics
-/// Panics if the slices differ in length, or if `N` does not divide it.
+/// Panics if the slices differ in length or the input length is not a multiple of `N`.
 #[inline(always)]
 pub fn ifft<const N: usize, T: FftScalar>(input: &[Complex<T>], output: &mut [Complex<T>]) {
     transform::<N, true, T>(input, output)
