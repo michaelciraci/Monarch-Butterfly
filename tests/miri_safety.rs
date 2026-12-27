@@ -65,3 +65,6 @@ round_trip!(padded_rader_or_prime, 167);
 round_trip!(solo_cyclic, 214);
 round_trip!(solo_rader, 218);
 round_trip!(solo_padded_or_cyclic, 334);
+// Rader gathers from the same block that receives the inner spectrum.
+round_trip!(nested_rader, 263);
+round_trip!(nested_padded_or_cyclic, 359);

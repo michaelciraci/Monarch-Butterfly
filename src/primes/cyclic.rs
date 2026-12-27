@@ -3,9 +3,9 @@
 //! Samples and bins are in the order of powers of a generator g. Then sample i
 //! meets bin k at root g^(i + k), which one table of N - 1 roots holds.
 use super::Rader;
-use crate::simd::scatter;
 use crate::tuning::PRIME_GROUPS as BLOCK;
 use crate::{Complex, FftRoots, FftScalar, MAX_LEN, MAX_SIMD_LANES, Vector};
+use core::mem::MaybeUninit;
 
 /// Cosines and sines at g^i, repeated to fill the last vector. Page aligned,
 /// because crossing a page made some builds up to 40% slower.
@@ -26,8 +26,8 @@ pub(crate) const fn roots<T: FftScalar, const N: usize>() -> CyclicRoots<T> {
 
 /// Bins g^k and -g^k, with real and imaginary parts apart.
 struct Bins<T, const N: usize> {
-    low: [[T; N]; 2],
-    high: [[T; N]; 2],
+    low: [[MaybeUninit<T>; N]; 2],
+    high: [[MaybeUninit<T>; N]; 2],
 }
 
 // B vectors of bins, starting at bin k.
@@ -72,7 +72,9 @@ fn block<T: FftScalar, const N: usize, const B: usize>(
         let at = k + b * lanes;
         // SAFETY: at < half and lanes <= half, so each store ends before N.
         unsafe {
-            let store = |out: &mut [T; N], v| T::Simd::store(out.as_mut_ptr().add(at), v);
+            let store = |out: &mut [MaybeUninit<T>; N], v| {
+                T::Simd::store(out.as_mut_ptr().add(at).cast(), v)
+            };
             store(&mut bins.low[0], even_re[b] + odd_im[b]);
             store(&mut bins.low[1], even_im[b] - odd_re[b]);
             store(&mut bins.high[0], even_re[b] - odd_im[b]);
@@ -102,8 +104,8 @@ pub(crate) fn run<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
     }
 
     let mut bins = Bins {
-        low: [[T::zero(); N]; 2],
-        high: [[T::zero(); N]; 2],
+        low: [[MaybeUninit::uninit(); N]; 2],
+        high: [[MaybeUninit::uninit(); N]; 2],
     };
     // Spread the vectors evenly, since a block of one is slow.
     let vectors = half.div_ceil(T::Simd::LANES);
@@ -124,6 +126,13 @@ pub(crate) fn run<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
     // The inverse exchanges bins k and -k.
     let (low, high) = if INVERSE { (high, low) } else { (low, high) };
     output[0] = dc;
-    scatter(&bins.low, low, output);
-    scatter(&bins.high, high, output);
+    let mut scatter = |[re, im]: &[[MaybeUninit<T>; N]; 2], order: &[crate::factors::Below<N>]| {
+        for (&at, (&re, &im)) in order.iter().zip(re.iter().zip(im)) {
+            // SAFETY: The blocks wrote ceil(half / lanes) vectors into each
+            // array. Each order reads only the first half entries.
+            output[at.get()] = unsafe { Complex::new(re.assume_init(), im.assume_init()) };
+        }
+    };
+    scatter(&bins.low, low);
+    scatter(&bins.high, high);
 }

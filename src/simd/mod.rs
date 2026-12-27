@@ -222,19 +222,6 @@ pub(crate) fn gather<'a, T: FftScalar, const N: usize>(
     }
 }
 
-/// Writes sample i to `out[order[i]]`.
-#[inline(always)]
-pub(crate) fn scatter<T: FftScalar, const N: usize>(
-    parts: &[[T; N]; 2],
-    order: &[Below<N>],
-    out: &mut [Complex<T>; N],
-) {
-    let [re, im] = parts;
-    for (&at, (&re, &im)) in order.iter().zip(re.iter().zip(im)) {
-        out[at.get()] = Complex::new(re, im);
-    }
-}
-
 /// One lane, for targets without vectors and the shortest transforms.
 #[doc(hidden)]
 #[derive(Copy, Clone)]

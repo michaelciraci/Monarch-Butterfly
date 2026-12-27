@@ -117,6 +117,19 @@ pub(crate) fn prime<
     run(input, output)
 }
 
+pub(crate) const fn prime_in_place<T: FftScalar, const N: usize>() -> fn(&mut [Complex<T>; N]) {
+    use crate::tuning::PADDED_RADER;
+    use crate::with_const::with_const;
+    match route::<T>(N) {
+        Route::Rader => with_const!(const P = N; Rader::<N, false>::in_place::<T, { P - 1 }>),
+        Route::PaddedRader => Rader::<N, false>::in_place::<T, PADDED_RADER>,
+        _ => |data| {
+            let input = *data;
+            crate::transform::<N, false, T>(&input, data);
+        },
+    }
+}
+
 fn identity<const N: usize, T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
     *output = *input;
 }
