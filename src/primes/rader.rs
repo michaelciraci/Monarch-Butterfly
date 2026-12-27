@@ -68,41 +68,16 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         input: impl Fn(usize) -> &'a Complex<T>,
         output: &mut [Complex<T>; N],
     ) {
-        let mut buffer = Buffer([const { MaybeUninit::uninit() }; M]);
-        let values = Self::prepare(&input, &mut buffer);
-        Self::finish(|| *input(0), values, output);
-    }
-
-    pub(crate) fn in_place<T: FftScalar, const M: usize>(data: &mut [Complex<T>; N]) {
-        let mut buffer = Buffer([const { MaybeUninit::uninit() }; M]);
-        let values = Self::prepare(|i| &data[i], &mut buffer);
-        // All other samples are in the buffer, so the spectrum can overwrite them.
-        let first = data[0];
-        Self::finish(|| first, values, data);
-    }
-
-    #[inline(always)]
-    fn prepare<'a, T: FftScalar, const M: usize>(
-        input: impl Fn(usize) -> &'a Complex<T>,
-        buffer: &mut Buffer<MaybeUninit<Complex<T>>, M>,
-    ) -> &mut [Complex<T>; M] {
         const { assert!(Self::ACTIVE && (M == Self::LEN || M >= 2 * Self::LEN - 1)) }
-        let (samples, padding) = buffer.0.split_at_mut(Self::LEN);
-        gather(input, &Self::POWERS[..Self::LEN], samples);
-        padding.fill(MaybeUninit::new(Complex::new(T::zero(), T::zero())));
-        // SAFETY: Both parts are initialized now.
-        unsafe { &mut *(&raw mut buffer.0).cast() }
-    }
-
-    #[inline(always)]
-    fn finish<T: FftScalar, const M: usize>(
-        first: impl Fn() -> Complex<T>,
-        values: &mut [Complex<T>; M],
-        output: &mut [Complex<T>; N],
-    ) {
         // So that multiply leaves no rest.
         const { assert!(M.is_multiple_of(2)) }
         let powers = &Self::POWERS[..Self::LEN];
+        let mut buffer = Buffer([const { MaybeUninit::uninit() }; M]);
+        let (samples, padding) = buffer.0.split_at_mut(Self::LEN);
+        gather(&input, powers, samples);
+        padding.fill(MaybeUninit::new(Complex::new(T::zero(), T::zero())));
+        // SAFETY: Both parts are initialized now.
+        let values: &mut [Complex<T>; M] = unsafe { &mut *(&raw mut buffer.0).cast() };
         let mut longer;
         // The output holds the spectrum if it fits.
         let spectrum = match output.first_chunk_mut::<M>() {
@@ -113,7 +88,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             }
         };
         forward(values, spectrum);
-        let dc = first() + spectrum[0];
+        let dc = *input(0) + spectrum[0];
         let kernel = T::rader_kernel::<N, M, INVERSE>();
         let at = multiply::<T, T::Simd>(spectrum, kernel.each_ref().map(|row| &row[..]), 0);
         multiply::<T, <T::Simd as Vector<T>>::Narrow>(
@@ -122,7 +97,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             at,
         );
         // A constant added to the DC bin reaches every result.
-        spectrum[0] = spectrum[0] + first();
+        spectrum[0] = spectrum[0] + *input(0);
         forward(spectrum, values);
         output[0] = dc;
         output[1] = values[0];

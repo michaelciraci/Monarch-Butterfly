@@ -13,6 +13,10 @@
 //! SIMD code is chosen when you compile, not at run time. On x86-64, enable AVX2 and
 //! FMA with `RUSTFLAGS="-C target-cpu=x86-64-v3"`, or use `target-cpu=native` for the
 //! CPU of this machine. The default is SSE2.
+//!
+//! Tables are computed while your crate compiles. If the compiler stops with "constant
+//! evaluation is taking a long time" at a very long length, add
+//! `#![allow(long_running_const_eval)]` to your crate.
 
 // Reading the implementation
 //

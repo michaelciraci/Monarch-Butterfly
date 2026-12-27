@@ -112,8 +112,8 @@ pub(super) type FirstInPlace<T> = fn(&mut [Complex<T>]);
 #[inline(never)]
 pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>]) {
     for block in data.as_chunks_mut::<R>().0 {
-        let run = const { crate::planner::prime_in_place::<T, R>() };
-        run(block);
+        let input = *block;
+        crate::planner::prime::<T, R, false, _>(|r| &input[r], block);
     }
 }
 

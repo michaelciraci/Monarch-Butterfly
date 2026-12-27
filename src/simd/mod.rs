@@ -68,10 +68,6 @@ pub trait Vector<T: Arithmetic>:
         unreachable!("one lane cannot hold a sample")
     }
 
-    #[inline(always)]
-    fn reverse_lanes(self) -> Self {
-        self.pick(self, |i| Self::LANES - 1 - i)
-    }
     /// Swaps the two parts of each interleaved sample.
     #[inline(always)]
     fn swap_parts(self) -> Self {
@@ -318,16 +314,20 @@ mod tests {
         assert_eq!(lanes(x), [if FUSED { -e * e } else { 0.0 }; F64::LANES]);
     }
 
+    fn reverse<T: FftScalar, V: Vector<T>>(value: V) -> V {
+        value.pick(value, |i| V::LANES - 1 - i)
+    }
+
     #[test]
     fn reverses_all_lanes() {
         let mut input: [f32; F32::LANES] = from_fn(|i| i as f32);
         // SAFETY: The array fills one register.
-        let output = lanes(unsafe { F32::load(input.as_ptr()) }.reverse_lanes());
+        let output = lanes(reverse(unsafe { F32::load(input.as_ptr()) }));
         input.reverse();
         assert_eq!(input, output);
         let mut input: [f64; F64::LANES] = from_fn(|i| i as f64);
         // SAFETY: As above.
-        let output = lanes(unsafe { F64::load(input.as_ptr()) }.reverse_lanes());
+        let output = lanes(reverse(unsafe { F64::load(input.as_ptr()) }));
         input.reverse();
         assert_eq!(input, output);
     }

@@ -17,7 +17,15 @@ let mut output = [Complex::ZERO; 8];
 fft::<8, f32>(&input, &mut output);
 ```
 
+`ifft` is the inverse. It is not normalized, so `ifft` after `fft` scales every sample by the length.
+
 Batched FFTs are supported (for an FFT length of 40, passing in an input and output slice of length 160 will do 4 FFTs).
+
+The crate is `no_std`.
+
+## Long Lengths
+
+For very long lengths, such as primes above 32768, the compiler stops with "constant evaluation is taking a long time". Add `#![allow(long_running_const_eval)]` to your crate to build them anyway.
 
 ## Enabling AVX and FMA
 
