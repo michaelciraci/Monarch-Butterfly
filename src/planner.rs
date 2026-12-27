@@ -73,7 +73,7 @@ pub(crate) const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() 
         Route::Broadcast => broadcast::run::<T, N, INVERSE>,
         Route::Butterfly => butterflies::transform::<T, N, INVERSE>,
         Route::TwoPass => two_pass::apply::<T, N, INVERSE>,
-        Route::Staged => staged::<N, INVERSE, T>,
+        Route::Staged => staged::transform::<T, N, INVERSE>,
         Route::Rader | Route::PaddedRader | Route::Cyclic => {
             |input, output| prime::<T, N, INVERSE, _>(|i| &input[i], output)
         }
@@ -114,14 +114,6 @@ pub(crate) fn prime<
 
 fn identity<const N: usize, T: FftScalar>(input: &[Complex<T>; N], output: &mut [Complex<T>; N]) {
     *output = *input;
-}
-
-#[inline(always)]
-fn staged<const N: usize, const INVERSE: bool, T: FftScalar>(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-) {
-    staged::transform::<T, N, INVERSE>(input, output)
 }
 
 /// Whether one butterfly runs the whole length without wasting lanes.

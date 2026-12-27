@@ -8,10 +8,7 @@ use crate::with_const::with_const;
 use crate::{Complex, FftScalar, Vector};
 use core::array::from_fn;
 
-/// Select the arithmetic and matrix dimensions at compile time. A register
-/// holds L complex samples. Stable Rust cannot use H.div_ceil(L) as an
-/// array length when H and L are generic. Bind H and C one at a time
-/// using `with_const!` and use the literal register width in each arm.
+// The literal widths are there because stable Rust rejects `H.div_ceil(L)` for a generic L.
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
     let samples = T::Simd::LANES / 2;
     let rows = height(N, samples).expect("a length with two butterflies");
@@ -92,9 +89,8 @@ const fn first_row(tile: usize, height: usize, samples: usize) -> usize {
 /// Transforms the columns of an H x C matrix, transposes it, then transforms the rows.
 ///
 /// A register holds L samples. The first pass handles GROUPS of L columns,
-/// the second TILES of L rows. Keep the two unrolled loops together here.
-/// Extracting the first butterfly into a separate function changes register
-/// allocation even when LLVM inlines it.
+/// the second TILES of L rows. Moving the first butterfly into its own function changes
+/// register allocation, even if it is inlined.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn apply<
     T: FftScalar,
@@ -126,7 +122,6 @@ fn apply<
                 first_group + L * (group - 1)
             };
 
-            // Transform L columns, then rotate the bins for the second pass.
             let bins: [_; H] = inlined_butterfly::<_, N, INVERSE, H, _>(
                 #[inline(always)]
                 |r| {
@@ -149,7 +144,6 @@ fn apply<
                 },
             );
 
-            // Transpose each L × L tile so the next pass can read whole rows.
             unrolled(
                 #[inline(always)]
                 |tile| {
@@ -161,7 +155,6 @@ fn apply<
         },
     );
 
-    // Each lane now runs one length-C FFT.
     unrolled::<(), TILES>(
         #[inline(always)]
         |tile| {

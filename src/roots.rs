@@ -72,7 +72,6 @@ pub(crate) const fn spread_all<T: FftScalar, const N: usize>(
     out
 }
 
-/// Roots with the sign of the direction.
 pub(crate) const fn directed<T: FftScalar, const N: usize, const INVERSE: bool>(
     mut roots: [Complex<T>; N],
 ) -> [Complex<T>; N] {

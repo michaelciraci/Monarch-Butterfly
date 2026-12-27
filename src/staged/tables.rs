@@ -18,7 +18,7 @@ pub struct Tables<T, const N: usize> {
 }
 
 impl<T: FftScalar, const N: usize> Tables<T, N> {
-    /// Tables for length n, given its real and imaginary roots.
+    /// Tables for length n, given its roots.
     pub(super) const fn new<V: StageVector<T, W>, const W: usize>(
         n: usize,
         roots: &[Complex<T>; N],

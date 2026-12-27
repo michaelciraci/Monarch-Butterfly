@@ -18,17 +18,6 @@
 //! evaluation is taking a long time" at a very long length, add
 //! `#![allow(long_running_const_eval)]` to your crate.
 
-// Reading the implementation
-//
-// fft and ifft share the slice and batch handling below. planner::kernel
-// chooses a function at compile time for one block of N samples.
-// For example, fft::<40, f32> on AVX takes the two_pass path. It treats
-// the input as ten rows of four samples, transforms the four columns
-// together, applies twiddle factors, transposes, then runs length-four FFTs.
-//
-// staged plans a sequence of passes for longer transforms. primes handles
-// prime lengths, sometimes calling the planner again for a smaller FFT.
-// All three share the short FFTs in butterflies and the vector types in simd.
 mod butterflies;
 mod factors;
 mod planner;

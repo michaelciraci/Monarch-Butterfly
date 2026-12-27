@@ -37,8 +37,8 @@ pub trait StagedTables<T: 'static, const N: usize> {
 
 #[inline(always)]
 pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
-    x: &[Complex<T>],
-    y: &mut [Complex<T>],
+    x: &[Complex<T>; N],
+    y: &mut [Complex<T>; N],
 ) {
     let run: fn(&[Complex<T>], &mut [Complex<T>]) = const {
         match (keeps_interleaved(N, size_of::<Complex<T>>()), lanes::<T>(N)) {
@@ -127,7 +127,6 @@ trait Columns<T, const N: usize> {
     const RUN: FirstInPlace<T>;
 }
 
-/// The end of the nesting.
 struct NoColumns;
 impl<T, const N: usize> Columns<T, N> for NoColumns {
     const DEPTH: usize = 0;

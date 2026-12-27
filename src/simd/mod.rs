@@ -74,18 +74,11 @@ pub trait Vector<T: Arithmetic>:
         self.pick(self, |i| i ^ 1)
     }
 
-    /// The sample in lane i after `split_lanes`.
-    #[inline(always)]
-    fn order(i: usize) -> usize {
-        lane_order(i, Self::LANES, Self::HALF)
-    }
-    /// Real and imaginary parts of `LANES` samples, in `order`.
+    /// Real and imaginary parts of `LANES` samples, in `lane_order`.
     #[inline(always)]
     fn split_lanes([a, b]: [Self; 2]) -> [Self; 2] {
-        [
-            a.pick(b, |i| 2 * Self::order(i)),
-            a.pick(b, |i| 2 * Self::order(i) + 1),
-        ]
+        let from = |i| 2 * lane_order(i, Self::LANES, Self::HALF);
+        [a.pick(b, from), a.pick(b, |i| from(i) + 1)]
     }
     /// The inverse of `split_lanes`.
     #[inline(always)]
@@ -95,7 +88,7 @@ pub trait Vector<T: Arithmetic>:
     }
 }
 
-/// `Vector::order` for const evaluation. It is its own inverse.
+/// The sample in lane i after `split_lanes`. It is its own inverse.
 pub(crate) const fn lane_order(i: usize, lanes: usize, half: usize) -> usize {
     let run = half / 2;
     i / half * run + i % half / run * (lanes / 2) + i % run
@@ -342,7 +335,7 @@ mod tests {
             let real: [T; N] = lanes(re);
             let imag: [T; N] = lanes(im);
             for i in 0..N {
-                let sample = input[T::Simd::order(i)];
+                let sample = input[super::lane_order(i, N, T::Simd::HALF)];
                 assert_eq!((real[i], imag[i]), (sample.re, sample.im));
             }
             let mut output = [input[0]; N];

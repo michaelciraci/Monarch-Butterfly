@@ -2,17 +2,17 @@
 name = "monarch-butterfly"
 version = "0.5.0"
 edition = "2024"
-description = "Allocation-free, const-generic FFTs for small fixed sizes"
+description = "Allocation-free FFTs with lengths known at compile time"
 license = "MIT"
 documentation = "https://docs.rs/monarch-butterfly"
 repository = "https://github.com/michaelciraci/Monarch-Butterfly"
 rust-version = "1.98"
 keywords = ["fft", "dft", "discrete", "fourier", "no_std"]
-categories = ["algorithms", "science"]
+categories = ["algorithms", "science", "no-std::no-alloc"]
 exclude = [".*"]
 
 [dependencies]
-num-complex = { version = "0.4", default-features = false, features = ["libm"] }
+num-complex = { version = "0.4.6", default-features = false, features = ["libm"] }
 num-traits = { version = "0.2", default-features = false, features = ["libm"] }
 trig-const = { version = "0.4", default-features = false }
 
