@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "num_traits::Float::mul_add", reason = "runs in software without num-traits/std, use Arithmetic::fused_mul_add" },
+]

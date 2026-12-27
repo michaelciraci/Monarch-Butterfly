@@ -1,21 +1,27 @@
 [package]
 name = "monarch-butterfly"
-version = "0.4.1"
-edition = "2021"
-description = "Proc-Macro unrolled FFTs"
+version = "0.5.0"
+edition = "2024"
+description = "Allocation-free FFTs with lengths known at compile time"
 license = "MIT"
 documentation = "https://docs.rs/monarch-butterfly"
-homepage = "https://github.com/michaelciraci/Monarch-Butterfly"
 repository = "https://github.com/michaelciraci/Monarch-Butterfly"
-rust-version = "1.63"
+rust-version = "1.98"
 keywords = ["fft", "dft", "discrete", "fourier", "no_std"]
-categories = ["algorithms", "science"]
-exclude = ["assets/", ".*"]
+categories = ["algorithms", "science", "no-std::no-alloc"]
+exclude = [".*"]
 
 [dependencies]
-monarch-derive = { path = "crates/monarch-derive" }
-num-complex = { version = "0.4", default-features = false, features = ["libm"] }
+num-complex = { version = "0.4.6", default-features = false, features = ["libm"] }
 num-traits = { version = "0.2", default-features = false, features = ["libm"] }
+trig-const = { version = "0.4", default-features = false }
 
 [dev-dependencies]
-rustfft = "6.2.0"
+rustfft = "6.4"
+
+[lib]
+bench = false
+
+[[bench]]
+name = "fft"
+harness = false

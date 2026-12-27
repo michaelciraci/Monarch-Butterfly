@@ -1,0 +1,55 @@
+//! Chooses the first of two radices.
+use crate::butterflies::{RADICES, has_butterfly};
+
+/// Rows of the matrix, for registers of `samples`.
+pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
+    // The second pass then runs only once.
+    if samples > 1 && n <= 80 && n.is_multiple_of(4) && has_butterfly(n / samples) {
+        return Some(samples);
+    }
+    // Otherwise the closest pair, preferably of two that fill registers.
+    let mut closest = None;
+    let mut i = 0;
+    while i < RADICES.len() {
+        let h = RADICES[i];
+        let c = n / h;
+        if n.is_multiple_of(h) && h >= c && c >= 2 && has_butterfly(c) {
+            if h.is_multiple_of(samples) && c.is_multiple_of(samples) {
+                return Some(h);
+            }
+            if closest.is_none() {
+                closest = Some(h);
+            }
+        }
+        i += 1;
+    }
+    let Some(h) = closest else { return None };
+    let c = n / h;
+    if h.is_multiple_of(samples) {
+        return Some(h);
+    }
+    // Longer first, unless only the shorter one fills registers.
+    let shorter = c.is_multiple_of(samples) || c >= samples && crate::tuning::long_second(h);
+    Some(if shorter { c } else { h })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_two_pass_length_has_a_shape() {
+        for n in 1..=crate::MAX_TUNED_LEN {
+            for samples in [1, 2, 4] {
+                let Some(h) = height(n, samples) else {
+                    let paired = |&h: &usize| n.is_multiple_of(h) && has_butterfly(n / h);
+                    assert!(!RADICES.iter().any(paired), "{n}");
+                    continue;
+                };
+                assert!(n.is_multiple_of(h) && has_butterfly(h) && has_butterfly(n / h));
+                // The kernel stores whole registers.
+                assert!(h >= samples || n < 10);
+            }
+        }
+    }
+}
