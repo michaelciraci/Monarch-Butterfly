@@ -27,10 +27,11 @@ pub trait Arithmetic: Statics + Float {
         self * rhs
     }
 
-    /// `self * b + c` with one rounding.
-    #[allow(clippy::disallowed_methods)] // The only fallback for targets without FMA.
+    /// `self * b + c`. Overridden with one rounding on targets that have an
+    /// instruction for it. `Float::mul_add` would run in software on the others.
+    #[inline(always)]
     fn fused_mul_add(self, b: Self, c: Self) -> Self {
-        self.mul_add(b, c)
+        self * b + c
     }
 }
 

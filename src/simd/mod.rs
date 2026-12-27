@@ -118,18 +118,10 @@ pub(crate) const fn lane_order(i: usize, lanes: usize, half: usize) -> usize {
     i / half * run + i % half / run * (lanes / 2) + i % run
 }
 
-/// `a * b + c`, fused only where `fused_mul_add!` has an intrinsic. Elsewhere fusing
-/// would call a slow library routine.
+/// `a * b + c`, fused only where the target has an instruction for it.
 #[inline(always)]
 pub(crate) fn mul_add<T: FftScalar>(a: T, b: T, c: T) -> T {
-    if cfg!(any(
-        all(target_arch = "x86_64", target_feature = "fma"),
-        all(target_arch = "aarch64", target_feature = "neon")
-    )) {
-        a.fused_mul_add(b, c)
-    } else {
-        a * b + c
-    }
+    a.fused_mul_add(b, c)
 }
 
 /// `Float::mul_add` runs in software without num-traits/std.

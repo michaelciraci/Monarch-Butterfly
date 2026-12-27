@@ -8,8 +8,12 @@ use crate::{Complex, FftRoots, FftScalar, MAX_LEN, MAX_SIMD_LANES, Vector};
 use core::mem::MaybeUninit;
 
 /// Cosines and sines at g^i, repeated to fill the last vector. Page aligned,
-/// because crossing a page made some builds up to 40% slower.
-#[repr(align(4096))]
+/// because crossing a page made some builds up to 40% slower. Elsewhere the
+/// padding would only waste flash.
+#[cfg_attr(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    repr(align(4096))
+)]
 pub struct CyclicRoots<T>([[T; MAX_LEN + MAX_SIMD_LANES]; 2]);
 
 pub(crate) const fn roots<T: FftScalar, const N: usize>() -> CyclicRoots<T> {
