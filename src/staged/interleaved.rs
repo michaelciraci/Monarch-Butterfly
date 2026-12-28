@@ -16,19 +16,19 @@ impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T> {
     };
     #[inline(always)]
     fn zero() -> Self {
-        Self(T::Simd::splat(T::zero()))
+        Self::new(T::Simd::splat(T::zero()))
     }
     #[inline(always)]
     fn load(x: &[Complex<T>; W]) -> Self {
-        Self(interleaved::load::<T, W>(x))
+        Self::new(interleaved::load::<T, T::Simd, W>(x))
     }
     #[inline(always)]
     fn store(self, out: &mut [Complex<T>; W]) {
-        interleaved::store::<T, W>(self, out);
+        interleaved::store::<T, T::Simd, W>(self, out);
     }
     #[inline(always)]
     fn transpose(rows: [&Self; W]) -> [Self; W] {
-        T::Simd::transpose_samples(rows.map(|v| v.0)).map(Self)
+        T::Simd::transpose_samples(rows.map(|v| v.0)).map(Self::new)
     }
     #[inline(always)]
     unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<T>; W]) -> Self {
@@ -37,7 +37,7 @@ impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T> {
         let (re, im) = (Self::load(re).0, Self::load(im).0);
         // The table already has the signs of the inverse.
         let crossed = self.0.swap_parts() * im;
-        Self(if INV {
+        Self::new(if INV {
             self.0.mul_add(re, crossed)
         } else {
             self.0.mul_add(re, T::Simd::splat(-T::zero()) - crossed)

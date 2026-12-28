@@ -13,6 +13,8 @@ pub trait Arithmetic: Statics + Float {
     const HALF: Self;
     const SQRT3_OVER_2: Self;
     type Simd: Vector<Self>;
+    /// At most four complex samples for short two-pass matrices.
+    type Compact: Vector<Self>;
 
     /// These let the compiler reorder operations, for f64 only.
     fn algebraic_add(self, rhs: Self) -> Self {
@@ -39,6 +41,7 @@ impl Arithmetic for f32 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = (trig_const::sqrt(3.0) / 2.0) as f32;
     type Simd = simd::F32;
+    type Compact = simd::CompactF32;
 
     simd::fused_mul_add!(
         _mm_fmadd_ss,
@@ -53,6 +56,7 @@ impl Arithmetic for f64 {
     const HALF: Self = 0.5;
     const SQRT3_OVER_2: Self = trig_const::sqrt(3.0) / 2.0;
     type Simd = simd::F64;
+    type Compact = Self::Simd;
 
     simd::fused_mul_add!(
         _mm_fmadd_sd,

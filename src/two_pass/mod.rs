@@ -19,7 +19,12 @@ pub(crate) fn apply<T: FftScalar, const N: usize, const INVERSE: bool>(
         if crate::tuning::sse2_single(N, T::Simd::LANES) {
             single::kernel::<T, N, INVERSE>()
         } else {
-            interleaved::kernel::<T, N, INVERSE>()
+            let samples = T::Simd::LANES / 2;
+            if schedule::use_compact(N, samples) {
+                interleaved::kernel::<T, T::Compact, N, INVERSE>()
+            } else {
+                interleaved::kernel::<T, T::Simd, N, INVERSE>()
+            }
         }
     };
     run(input, output)

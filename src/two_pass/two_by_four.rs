@@ -13,17 +13,20 @@ impl<T: FftScalar> Row<T> {
     // Array arithmetic here was slower on NEON. Keep the register operations
     // explicit, even for four samples.
     #[inline(always)]
-    fn combine<const K: usize>(rows: [Self; K], op: impl Fn([T::Simd; K]) -> T::Simd) -> Self {
+    fn combine<const K: usize>(
+        rows: [Self; K],
+        op: impl Fn([T::Compact; K]) -> T::Compact,
+    ) -> Self {
         let mut out = rows[0];
-        let lanes = T::Simd::LANES;
+        let lanes = T::Compact::LANES;
         assert!(lanes > 0 && 8 % lanes == 0);
         let mut i = 0;
         while i < 8 {
             // SAFETY: Complex<T> is a repr(C) pair. Each of these arrays
             // contains eight scalars and the width divides eight exactly.
             unsafe {
-                let inputs = from_fn(|j| T::Simd::load(rows[j].0.as_ptr().cast::<T>().add(i)));
-                T::Simd::store(out.0.as_mut_ptr().cast::<T>().add(i), op(inputs));
+                let inputs = from_fn(|j| T::Compact::load(rows[j].0.as_ptr().cast::<T>().add(i)));
+                T::Compact::store(out.0.as_mut_ptr().cast::<T>().add(i), op(inputs));
             }
             i += lanes;
         }
@@ -36,7 +39,7 @@ impl<T: FftScalar> Row<T> {
         let im = Self(roots.map(|w| Complex::new(-w.im, w.im)));
         let swapped = Self(self.0.map(|x| Complex::new(x.im, x.re)));
         Self::combine([self, re, swapped, im], |[a, r, b, i]| {
-            T::Simd::mul_add(a, r, b * i)
+            T::Compact::mul_add(a, r, b * i)
         })
     }
 

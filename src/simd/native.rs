@@ -224,6 +224,8 @@ mod sse2 {
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+// AVX-512 only uses F32.
+#[cfg_attr(target_feature = "avx512f", allow(dead_code))]
 mod avx {
     use super::{sse2, *};
     use core::arch::x86_64::*;
@@ -294,9 +296,102 @@ mod avx {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx",
+    not(target_feature = "avx512f")
+))]
 pub(crate) use avx::{F32, F64};
 #[cfg(target_arch = "aarch64")]
 pub(crate) use neon::{F32, F64};
 #[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
 pub(crate) use sse2::{F32, F64};
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+pub(crate) use avx::F32 as CompactF32;
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+pub(crate) use avx512::{F32, F64};
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+mod avx512 {
+    use super::{sse2, *};
+    use core::arch::x86_64::*;
+
+    // Keep Narrow at 128 bits for the two-sample tail of Rader's product.
+    // Floating-point XOR needs AVX-512DQ. Integer XOR only needs AVX-512F.
+    vector!(F32: f32, 16, __m512, narrow sse2::F32,
+        _mm512_add_ps, _mm512_sub_ps, _mm512_mul_ps, _mm512_set1_ps,
+        splat_sample |x: *const Complex<f32>| _mm512_castpd_ps(_mm512_set1_pd(x.cast::<f64>().read_unaligned())),
+        xor |a,b| _mm512_castsi512_ps(_mm512_xor_si512(_mm512_castps_si512(a), _mm512_castps_si512(b))),
+        interleave _mm512_unpacklo_ps _mm512_unpackhi_ps,
+        mul_add _mm512_fmadd_ps,
+        neg_mul_add _mm512_fnmadd_ps,
+        transpose transpose16,
+        transpose_samples samples8);
+    vector!(F64: f64, 8, __m512d, narrow sse2::F64,
+        _mm512_add_pd, _mm512_sub_pd, _mm512_mul_pd, _mm512_set1_pd,
+        splat_sample |x: *const Complex<f64>| _mm512_castsi512_pd(_mm512_broadcast_i32x4(_mm_loadu_si128(x.cast()))),
+        xor |a,b| _mm512_castsi512_pd(_mm512_xor_si512(_mm512_castpd_si512(a), _mm512_castpd_si512(b))),
+        interleave _mm512_unpacklo_pd _mm512_unpackhi_pd,
+        mul_add _mm512_fmadd_pd,
+        neg_mul_add _mm512_fnmadd_pd,
+        transpose transpose8,
+        transpose_samples quarters);
+
+    // Transpose a 4x4 matrix of 128-bit chunks. Each shuffle takes two
+    // chunks from each input, in the order selected by its immediate.
+    #[inline(always)]
+    fn quarters([a, b, c, d]: [F64; 4]) -> [F64; 4] {
+        // SAFETY: This module requires AVX-512F.
+        unsafe {
+            let ab = _mm512_shuffle_f64x2::<0x44>(a.0, b.0);
+            let cd = _mm512_shuffle_f64x2::<0x44>(c.0, d.0);
+            let ab_high = _mm512_shuffle_f64x2::<0xee>(a.0, b.0);
+            let cd_high = _mm512_shuffle_f64x2::<0xee>(c.0, d.0);
+            [
+                F64(_mm512_shuffle_f64x2::<0x88>(ab, cd)),
+                F64(_mm512_shuffle_f64x2::<0xdd>(ab, cd)),
+                F64(_mm512_shuffle_f64x2::<0x88>(ab_high, cd_high)),
+                F64(_mm512_shuffle_f64x2::<0xdd>(ab_high, cd_high)),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn transpose8(mut rows: [F64; 8]) -> [F64; 8] {
+        for i in 0..2 {
+            [rows[i], rows[i + 2], rows[i + 4], rows[i + 6]] =
+                quarters([rows[i], rows[i + 2], rows[i + 4], rows[i + 6]]);
+        }
+        rows.as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .for_each(|r| *r = square2(*r));
+        rows
+    }
+
+    #[inline(always)]
+    fn samples8(rows: [F32; 8]) -> [F32; 8] {
+        // SAFETY: Each complex f32 pair occupies one 64-bit lane.
+        unsafe {
+            transpose8(rows.map(|v| F64(_mm512_castps_pd(v.0)))).map(|v| F32(_mm512_castpd_ps(v.0)))
+        }
+    }
+
+    #[inline(always)]
+    fn transpose16(mut rows: [F32; 16]) -> [F32; 16] {
+        for i in 0..4 {
+            let group = [rows[i], rows[i + 4], rows[i + 8], rows[i + 12]];
+            // SAFETY: The casts preserve each 128-bit chunk.
+            [rows[i], rows[i + 4], rows[i + 8], rows[i + 12]] = unsafe {
+                quarters(group.map(|v| F64(_mm512_castps_pd(v.0))))
+                    .map(|v| F32(_mm512_castpd_ps(v.0)))
+            };
+        }
+        rows.as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .for_each(|r| *r = square4(*r));
+        rows
+    }
+}

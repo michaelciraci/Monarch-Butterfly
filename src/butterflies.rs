@@ -41,7 +41,7 @@ pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     }
     let bins = butterfly::<_, N, INVERSE, N, _>(
         #[inline(always)]
-        |i| Interleaved::<T>(T::Simd::splat_sample(&input[i])),
+        |i| Interleaved::<T>::new(T::Simd::splat_sample(&input[i])),
     );
     for (out, bin) in output.iter_mut().zip(bins) {
         *out = bin.0.first_sample();

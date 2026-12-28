@@ -44,6 +44,8 @@ pub fn transform<T: FftScalar, const N: usize, const INV: bool>(
         match (keeps_interleaved(N, size_of::<Complex<T>>()), lanes::<T>(N)) {
             (true, 2) => engine::<T, Interleaved<T>, 2, N, INV>,
             (true, 4) => engine::<T, Interleaved<T>, 4, N, INV>,
+            (true, 8) => engine::<T, Interleaved<T>, 8, N, INV>,
+            (false, 8) => engine::<T, Split<T, T::Simd>, 8, N, INV>,
             (false, 1) => engine::<T, Split<T, T::Simd>, 1, N, INV>,
             (false, 2) => engine::<T, Split<T, T::Simd>, 2, N, INV>,
             (false, 4) => engine::<T, Split<T, T::Simd>, 4, N, INV>,

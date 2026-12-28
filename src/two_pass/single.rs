@@ -28,7 +28,7 @@ fn apply<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    let load = |x: &Complex<T>| Interleaved::<T>(T::Simd::splat_sample(x));
+    let load = |x: &Complex<T>| Interleaved::<T>::new(T::Simd::splat_sample(x));
     let roots = &const {
         let all = directed::<T, N, INVERSE>(<T as FftRoots<N>>::VALUES);
         let mut table = [spread(all[0]); N];

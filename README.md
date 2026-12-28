@@ -35,6 +35,7 @@ SIMD code is chosen when you compile, not at run time. Compiling with the CPU's 
 
 ```sh
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release  # any CPU with AVX2 and FMA
+RUSTFLAGS="-C target-cpu=x86-64-v4" cargo build --release  # any CPU with AVX-512
 RUSTFLAGS="-C target-cpu=native" cargo build --release     # this machine's CPU
 ```
 

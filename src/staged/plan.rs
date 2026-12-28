@@ -8,6 +8,8 @@ pub(super) const MAX_PASSES: usize = 16;
 // Nested large primes. Five levels cover every length up to 20,000.
 pub(super) const LEVELS: usize = 5;
 
+const AVX512: bool = cfg!(all(target_arch = "x86_64", target_feature = "avx512f"));
+const VECTOR_BYTES: usize = if AVX512 { 64 } else { 32 };
 const ARM: bool = cfg!(target_arch = "aarch64");
 
 #[derive(Copy, Clone)]
@@ -204,7 +206,7 @@ const fn pass_cost(r: usize, len: usize, lanes: usize, bytes: usize) -> usize {
 // Arithmetic, a twiddle, a load and a store, plus a charge for values that do not
 // fit in registers.
 const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
-    let registers = if ARM { 32 } else { 16 };
+    let registers = if ARM || AVX512 { 32 } else { 16 };
     let reloads = if !interleaved(lanes, bytes) {
         let composite = r.is_multiple_of(2) || ARM && !is_prime(r);
         let long = if lanes > 1 && r >= 16 && composite {
@@ -228,7 +230,7 @@ const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
 const fn first_cost(r: usize, lanes: usize, bytes: usize) -> usize {
     if interleaved(lanes, bytes) {
         if r == 16 { 10 } else { 0 }
-    } else if lanes * bytes == 32 && (r == 4 || has_solo(r)) {
+    } else if lanes * bytes == VECTOR_BYTES && (r == 4 || has_solo(r)) {
         5
     } else {
         0
@@ -245,7 +247,7 @@ const fn loop_cost(columns: usize, lanes: usize, bytes: usize) -> usize {
 }
 
 const fn interleaved(lanes: usize, bytes: usize) -> bool {
-    cfg!(all(target_arch = "x86_64", target_feature = "avx")) && lanes * bytes == 32
+    cfg!(all(target_arch = "x86_64", target_feature = "avx")) && lanes * bytes == VECTOR_BYTES
 }
 
 #[cfg(test)]
@@ -266,7 +268,7 @@ mod tests {
             .step_by(step)
             .chain([2879, 9839])
         {
-            for (lanes, bytes) in [(1, 16), (2, 16), (4, 16), (1, 8), (4, 8), (8, 8)] {
+            for (lanes, bytes) in [(1, 16), (2, 16), (4, 16), (8, 16), (1, 8), (4, 8), (8, 8)] {
                 assert!(plan(n, lanes, bytes).is_some(), "{n} with {lanes} lanes");
             }
         }
