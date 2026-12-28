@@ -1,6 +1,6 @@
 //! The passes after the first, which run in place.
 use super::lanes::{StageVector, arrange};
-use super::plan::{FirstPass, MAX_PASSES, expect_plan};
+use super::plan::{FirstPass, MAX_PASSES, Plan, expect_plan};
 use super::radix::{Port, Work, radix_transform, written};
 use super::tables::{Tables, root_counts};
 use crate::with_const::with_const;
@@ -53,30 +53,23 @@ pub(super) const fn later_passes<
         twiddles: (0, 0),
         edges: (0, 0),
     }; MAX_PASSES];
-    let (mut at, mut edge) = (0, 0);
-    // Standalone kernels always finish interleaved.
-    let mut split = V::SPLIT && matches!(plan.first, FirstPass::Lanes) && len.is_multiple_of(W);
+    let (mut twiddle_start, mut edge_start) = (0, 0);
     let mut s = 1;
     while s < plan.passes {
-        let out = V::SPLIT && len.is_multiple_of(W) && s + 1 < plan.passes;
         let radix = plan.radices[s];
-        let (full, partial) = root_counts(len, radix, W, V::ROWS);
-        let twiddles = at + full;
-        let edges = edge + partial;
+        let split_in = split_after::<T, V, W>(&plan, s - 1);
+        let split_out = split_after::<T, V, W>(&plan, s);
+        let (twiddles, edges) = root_counts(len, radix, W, V::ROWS);
+        let twiddle_end = twiddle_start + twiddles;
+        let edge_end = edge_start + edges;
         steps[s - 1] = Step {
-            pass: with_const!(const R = radix; match (split, out) {
-                (true, true) => select_pass::<T, V, W, R, INVERSE, true, true, N>(s, fixed),
-                (true, false) => select_pass::<T, V, W, R, INVERSE, true, false, N>(s, fixed),
-                (false, true) => select_pass::<T, V, W, R, INVERSE, false, true, N>(s, fixed),
-                (false, false) => select_pass::<T, V, W, R, INVERSE, false, false, N>(s, fixed),
-            }),
+            pass: pass_for::<T, V, W, INVERSE, N>(s, radix, split_in, split_out, fixed),
             len,
             joined: len * radix,
-            twiddles: (at, twiddles),
-            edges: (edge, edges),
+            twiddles: (twiddle_start, twiddle_end),
+            edges: (edge_start, edge_end),
         };
-        (at, edge) = (twiddles, edges);
-        split = out;
+        (twiddle_start, edge_start) = (twiddle_end, edge_end);
         len *= radix;
         s += 1;
     }
@@ -84,6 +77,45 @@ pub(super) const fn later_passes<
         count: s - 1,
         steps,
     }
+}
+
+/// Whether pass s leaves real and imaginary parts apart in memory. The last pass
+/// never does, since it writes the result.
+const fn split_after<T: FftScalar, V: StageVector<T, W>, const W: usize>(
+    plan: &Plan,
+    s: usize,
+) -> bool {
+    if !V::SPLIT || s + 1 == plan.passes {
+        return false;
+    }
+    if s == 0 {
+        // Standalone kernels always finish interleaved.
+        matches!(plan.first, FirstPass::Lanes) && plan.radices[0].is_multiple_of(W)
+    } else {
+        plan.length_before(s).is_multiple_of(W)
+    }
+}
+
+/// Turns the choices for pass s into const arguments.
+const fn pass_for<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const INVERSE: bool,
+    const N: usize,
+>(
+    s: usize,
+    radix: usize,
+    split_in: bool,
+    split_out: bool,
+    fixed: bool,
+) -> Pass<T> {
+    with_const!(const R = radix; match (split_in, split_out) {
+        (true, true) => select_pass::<T, V, W, R, INVERSE, true, true, N>(s, fixed),
+        (true, false) => select_pass::<T, V, W, R, INVERSE, true, false, N>(s, fixed),
+        (false, true) => select_pass::<T, V, W, R, INVERSE, false, true, N>(s, fixed),
+        (false, false) => select_pass::<T, V, W, R, INVERSE, false, false, N>(s, fixed),
+    })
 }
 
 /// Run every pass after the first in place, on samples in block order.
