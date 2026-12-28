@@ -20,9 +20,7 @@ pub(crate) fn apply<T: FftScalar, const N: usize, const INVERSE: bool>(
             single::kernel::<T, N, INVERSE>()
         } else {
             let samples = T::Simd::LANES / 2;
-            // The second pass stores whole registers. Use AVX when the
-            // matrix is too short for an eight-sample AVX-512 store.
-            if samples > 4 && schedule::height(N, samples).unwrap() < samples {
+            if schedule::use_compact(N, samples) {
                 interleaved::kernel::<T, T::Compact, N, INVERSE>()
             } else {
                 interleaved::kernel::<T, T::Simd, N, INVERSE>()

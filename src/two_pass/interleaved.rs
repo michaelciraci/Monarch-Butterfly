@@ -185,3 +185,6 @@ fn apply<
         },
     );
 }
+
+#[cfg(all(test, target_arch = "x86_64", target_feature = "avx512f"))]
+mod short_plans;
