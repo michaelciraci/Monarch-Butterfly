@@ -1,6 +1,6 @@
 //! One column at a time, with the matrix in the output.
 use super::schedule::height;
-use crate::butterflies::butterfly;
+use crate::butterflies::{butterfly, unrolled};
 use crate::planner::Kernel;
 use crate::roots::{directed, spread};
 use crate::simd::Interleaved;
@@ -9,16 +9,16 @@ use crate::{Complex, FftRoots, FftScalar, Vector};
 
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
     let rows = height(N, 1).expect("a length with two butterflies");
-    with_const!(const H = rows; with_width::<T, N, INVERSE, H>())
+    with_const!(const HEIGHT = rows; with_width::<T, N, INVERSE, HEIGHT>())
 }
 
-const fn with_width<T: FftScalar, const N: usize, const INVERSE: bool, const H: usize>()
+const fn with_width<T: FftScalar, const N: usize, const INVERSE: bool, const HEIGHT: usize>()
 -> Kernel<T, N> {
-    with_const!(const W = N / H; apply::<T, N, INVERSE, H, W>)
+    with_const!(const WIDTH = N / HEIGHT; transform::<T, N, INVERSE, HEIGHT, WIDTH>)
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn apply<
+fn transform<
     T: FftScalar,
     const N: usize,
     const INVERSE: bool,
@@ -40,7 +40,8 @@ fn apply<
         table
     };
     for column in 0..WIDTH {
-        let bins = butterfly::<_, N, INVERSE, HEIGHT, _>(|i| load(&input[i * WIDTH + column]));
+        let bins =
+            butterfly::<_, N, INVERSE, HEIGHT>(unrolled(|i| load(&input[i * WIDTH + column])));
         for (i, bin) in bins.into_iter().enumerate() {
             let index = column * HEIGHT + i;
             let value = if i == 0 {
@@ -53,7 +54,7 @@ fn apply<
         }
     }
     for bin in 0..HEIGHT {
-        let bins = butterfly::<_, N, INVERSE, WIDTH, _>(|i| load(&output[i * HEIGHT + bin]));
+        let bins = butterfly::<_, N, INVERSE, WIDTH>(unrolled(|i| load(&output[i * HEIGHT + bin])));
         for (i, value) in bins.into_iter().enumerate() {
             output[i * HEIGHT + bin] = value.0.first_sample();
         }

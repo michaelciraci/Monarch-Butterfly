@@ -1,5 +1,6 @@
 //! W samples in registers and in memory.
 use crate::roots::spread;
+use crate::simd::interleaved::{self, Interleaved};
 use crate::simd::{ComplexVector, Split, lane_order, load_samples, store_samples};
 use crate::{Complex, FftScalar, Vector};
 
@@ -33,11 +34,11 @@ pub(super) trait StageVector<T: FftScalar, const W: usize>:
     }
     /// Lane j of row i becomes lane i of row j.
     fn transpose(rows: [&Self; W]) -> [Self; W];
-    /// Multiply by W roots from `arrange`, or by their conjugates unless INV is set.
+    /// Multiply by W roots from `arrange`, or by their conjugates unless INVERSE is set.
     ///
     /// # Safety
     /// `roots` must point to `ROWS` rows.
-    unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<T>; W]) -> Self;
+    unsafe fn rotate<const INVERSE: bool>(self, roots: *const [Complex<T>; W]) -> Self;
 }
 
 /// Roots for W samples. Split values use one row, of W cosines and then W sines.
@@ -113,14 +114,57 @@ impl<T: FftScalar, S: Vector<T> + 'static, const W: usize> StageVector<T, W> for
         core::array::from_fn(|i| Split::new(re[i], im[i]))
     }
     #[inline(always)]
-    unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<T>; W]) -> Self {
+    unsafe fn rotate<const INVERSE: bool>(self, roots: *const [Complex<T>; W]) -> Self {
         // SAFETY: The caller provides one row.
         let Split { re: c, im: s, .. } = Self::load_split(unsafe { &*roots });
         let (re, im) = (self.re * c, self.im * c);
-        if INV {
+        if INVERSE {
             Split::new(self.im.neg_mul_add(s, re), self.re.mul_add(s, im))
         } else {
             Split::new(self.im.mul_add(s, re), self.re.neg_mul_add(s, im))
         }
+    }
+}
+
+/// One pass column per sample of a register.
+impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T> {
+    const SPLIT: bool = false;
+    const ORDER: [usize; W] = {
+        let mut order = [0; W];
+        let mut i = 0;
+        while i < W {
+            order[i] = i;
+            i += 1;
+        }
+        order
+    };
+    #[inline(always)]
+    fn zero() -> Self {
+        Self::new(T::Simd::splat(T::zero()))
+    }
+    #[inline(always)]
+    fn load(x: &[Complex<T>; W]) -> Self {
+        Self::new(interleaved::load::<T, T::Simd, W>(x))
+    }
+    #[inline(always)]
+    fn store(self, out: &mut [Complex<T>; W]) {
+        interleaved::store::<T, T::Simd, W>(self, out);
+    }
+    #[inline(always)]
+    fn transpose(rows: [&Self; W]) -> [Self; W] {
+        T::Simd::transpose_samples(rows.map(|v| v.0)).map(Self::new)
+    }
+    #[inline(always)]
+    unsafe fn rotate<const INVERSE: bool>(self, roots: *const [Complex<T>; W]) -> Self {
+        // SAFETY: The caller provides two rows.
+        let [re, im] = unsafe { &*roots.cast::<[[Complex<T>; W]; 2]>() };
+        let (re, im) = (Self::load(re).0, Self::load(im).0);
+        // The table already has the signs of the inverse.
+        let crossed = self.0.swap_parts() * im;
+        Self::new(if INVERSE {
+            self.0.mul_add(re, crossed)
+        } else {
+            self.0.mul_add(re, T::Simd::splat(-T::zero()) - crossed)
+        })
     }
 }

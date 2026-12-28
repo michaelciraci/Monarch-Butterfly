@@ -6,43 +6,43 @@ pub(crate) trait FftRoots<const N: usize>: FftScalar {
 }
 
 impl<T: FftScalar, const N: usize> FftRoots<N> for T {
-    const VALUES: [Complex<T>; N] = round_all(&Roots::<N>::VALUES);
+    const VALUES: [Complex<T>; N] = from_f64_all(&Roots::<N>::VALUES);
 }
 
-/// Converts a coefficient in const evaluation, which cannot call trait methods.
-pub(crate) const fn round<T: FftScalar>(value: f64) -> T {
+// Unsafe until const traits are stable.
+// Function calls such as `transmute_copy` would slow const evaluation of long tables.
+pub(crate) const fn from_f64<T: FftScalar>(value: f64) -> T {
     let single = value as f32;
-    // SAFETY: `FftScalar` is sealed. Its only types are f32 and f64, so the size
-    // identifies T.
+    // SAFETY: `FftScalar` is only f32 or f64, so the size identifies T.
     unsafe {
-        match const { size_of::<T>() } {
-            4 => *(&raw const single as *const T),
-            8 => *(&raw const value as *const T),
-            _ => unreachable!(),
+        if const { size_of::<T>() == 4 } {
+            *(&raw const single as *const T)
+        } else {
+            *(&raw const value as *const T)
         }
     }
 }
 
 pub(crate) const fn negated<T: FftScalar>(mut value: T) -> T {
     let bits = &raw mut value;
-    // SAFETY: As for `round`.
+    // SAFETY: As for `from_f64`.
     unsafe {
-        match const { size_of::<T>() } {
-            4 => *(bits as *mut f32) *= -1.0,
-            8 => *(bits as *mut f64) *= -1.0,
-            _ => unreachable!(),
+        if const { size_of::<T>() == 4 } {
+            *(bits as *mut f32) *= -1.0;
+        } else {
+            *(bits as *mut f64) *= -1.0;
         }
     }
     value
 }
 
-pub(crate) const fn round_all<T: FftScalar, const N: usize>(
+pub(crate) const fn from_f64_all<T: FftScalar, const N: usize>(
     values: &[Complex<f64>; N],
 ) -> [Complex<T>; N] {
-    let mut out = [Complex::new(round(0.0), round(0.0)); N];
+    let mut out = [Complex::new(from_f64(0.0), from_f64(0.0)); N];
     let mut i = 0;
     while i < N {
-        out[i] = Complex::new(round(values[i].re), round(values[i].im));
+        out[i] = Complex::new(from_f64(values[i].re), from_f64(values[i].im));
         i += 1;
     }
     out
@@ -83,11 +83,10 @@ pub(crate) const fn directed<T: FftScalar, const N: usize, const INVERSE: bool>(
     roots
 }
 
-/// Fills `out` with the first `count` roots of order n. Symmetry keeps the angles
-/// small, which is more accurate and takes the compiler fewer steps.
-pub(crate) const fn fill_roots(out: &mut [Complex<f64>], count: usize, n: usize) {
+/// Fills `out` with the n roots of order n. Symmetry improves accuracy and compile time.
+pub(crate) const fn fill_roots(out: &mut [Complex<f64>], n: usize) {
     let mut k = 0;
-    while k < count {
+    while k < n {
         out[k] = if 2 * k > n {
             let w = out[n - k];
             Complex {
@@ -128,7 +127,7 @@ impl<const N: usize> Roots<N> {
     pub(crate) const VALUES: [Complex<f64>; N] = {
         const { assert!(N >= 1, "FFT root table requires N >= 1") };
         let mut roots = [Complex::new(0.0, 0.0); N];
-        fill_roots(&mut roots, N, N);
+        fill_roots(&mut roots, N);
         roots
     };
 }

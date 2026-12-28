@@ -7,6 +7,12 @@ use core::mem::MaybeUninit;
 
 pub(crate) struct Rader<const N: usize, const INVERSE: bool>;
 
+/// The length of a padded convolution for the prime n. Multiples of 48 have fast kernels.
+pub(crate) const fn padded_len(n: usize) -> usize {
+    let shortest = 2 * n - 3;
+    shortest.next_multiple_of(48)
+}
+
 /// Aligned so that vectors never straddle two cache lines.
 #[repr(align(64))]
 struct Buffer<S, const M: usize>([S; M]);

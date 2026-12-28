@@ -35,7 +35,7 @@ struct Bins<T, const N: usize> {
     high: [[MaybeUninit<T>; N]; 2],
 }
 
-pub(crate) fn run<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
+pub(crate) fn transform<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
     input: impl Fn(usize) -> &'a Complex<T>,
     output: &mut [Complex<T>; N],
     roots: &CyclicRoots<T>,

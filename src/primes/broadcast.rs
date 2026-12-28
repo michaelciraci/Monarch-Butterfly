@@ -4,7 +4,7 @@
 //! register and only the coefficients differ by lane.
 use crate::butterflies::unrolled;
 use crate::planner::Kernel;
-use crate::roots::{Roots, round};
+use crate::roots::{Roots, from_f64};
 use crate::simd::MAX_LANES;
 use crate::{Complex, FftScalar, Vector};
 
@@ -19,7 +19,7 @@ pub(crate) const fn supports<T: FftScalar>(n: usize) -> bool {
         && (fits(n, T::Simd::LANES) || fits(n, <T::Simd as Vector<T>>::Narrow::LANES))
 }
 
-pub(crate) fn run<T: FftScalar, const N: usize, const INVERSE: bool>(
+pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
@@ -47,30 +47,36 @@ const fn registers(n: usize, lanes: usize) -> usize {
 
 const fn kernel<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
     match registers(N, V::LANES) {
-        1 => transform::<T, V, N, INVERSE, 1>,
-        2 => transform::<T, V, N, INVERSE, 2>,
-        3 => transform::<T, V, N, INVERSE, 3>,
-        4 => transform::<T, V, N, INVERSE, 4>,
-        5 => transform::<T, V, N, INVERSE, 5>,
-        6 => transform::<T, V, N, INVERSE, 6>,
-        7 => transform::<T, V, N, INVERSE, 7>,
-        8 => transform::<T, V, N, INVERSE, 8>,
+        1 => transform_pairs::<T, V, N, INVERSE, 1>,
+        2 => transform_pairs::<T, V, N, INVERSE, 2>,
+        3 => transform_pairs::<T, V, N, INVERSE, 3>,
+        4 => transform_pairs::<T, V, N, INVERSE, 4>,
+        5 => transform_pairs::<T, V, N, INVERSE, 5>,
+        6 => transform_pairs::<T, V, N, INVERSE, 6>,
+        7 => transform_pairs::<T, V, N, INVERSE, 7>,
+        8 => transform_pairs::<T, V, N, INVERSE, 8>,
         _ => panic!("too many registers"),
     }
 }
 
 #[inline(always)]
-fn transform<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool, const R: usize>(
+fn transform_pairs<
+    T: FftScalar,
+    V: Vector<T>,
+    const N: usize,
+    const INVERSE: bool,
+    const REGISTERS: usize,
+>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
     const { assert!(N % 2 == 1 && N / 2 <= MAX_PAIRS && fits(N, V::LANES)) }
-    const { assert!(R == registers(N, V::LANES)) }
+    const { assert!(REGISTERS == registers(N, V::LANES)) }
     let samples = V::LANES / 2;
     let first = V::splat_sample(&input[0]);
     let mut dc = first;
-    let mut even = [first; R];
-    let mut odd = [first; R];
+    let mut even = [first; REGISTERS];
+    let mut odd = [first; REGISTERS];
     unrolled::<_, MAX_PAIRS>(
         #[inline(always)]
         |r| {
@@ -81,7 +87,7 @@ fn transform<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool, co
             let b = V::splat_sample(&input[N - 1 - r]);
             let (sum, diff) = (a + b, (a - b).swap_parts());
             dc = dc + sum;
-            unrolled::<_, R>(
+            unrolled::<_, REGISTERS>(
                 #[inline(always)]
                 |i| {
                     let [cos, sin] = coefficients::<T, V, N, INVERSE>(r + 1, 1 + i * samples);
@@ -96,7 +102,7 @@ fn transform<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool, co
         },
     );
     let ptr = output.as_mut_ptr();
-    unrolled::<_, R>(
+    unrolled::<_, REGISTERS>(
         #[inline(always)]
         |i| {
             let low = even[i] + odd[i];
@@ -108,7 +114,7 @@ fn transform<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool, co
                 |lane| V::LANES - 2 - lane / 2 * 2 + lane % 2,
             );
             // Stores can overlap, but write the same bins.
-            // SAFETY: `fits` keeps 1 + R * samples within N, and Complex<T> is
+            // SAFETY: `fits` keeps 1 + REGISTERS * samples within N, and Complex<T> is
             // a repr(C) pair.
             unsafe {
                 V::store(ptr.add(1 + i * samples).cast(), low);
@@ -129,13 +135,13 @@ fn coefficients<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>
     let root = |lane: usize| Roots::<N>::VALUES[pair * (bin + lane / 2) % N];
     let cos: [T; MAX_LANES] = core::array::from_fn(
         #[inline(always)]
-        |lane| round::<T>(root(lane).re),
+        |lane| from_f64::<T>(root(lane).re),
     );
     let sin: [T; MAX_LANES] = core::array::from_fn(
         #[inline(always)]
         |lane| {
             let sin = root(lane).im;
-            round::<T>(if (lane % 2 == 1) == INVERSE {
+            from_f64::<T>(if (lane % 2 == 1) == INVERSE {
                 sin
             } else {
                 -sin

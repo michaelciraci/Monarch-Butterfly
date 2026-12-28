@@ -1,349 +1,160 @@
-//! Rader's algorithm for primes above `MAX_TUNED_LEN`, inside the output buffer.
-//!
-//! Both transforms of length M = P - 1 are the same forward FFT, run in place. The
-//! permutations follow their cycles, so nothing needs more storage. M can have a
-//! large prime factor itself, which nests these steps.
-//!
-//! Arrays have the length N of the whole transform, because stable Rust cannot name
-//! P - 1 as a const argument.
-use crate::factors::generator;
-use crate::roots::fill_roots;
+//! The first pass for primes above `MAX_TUNED_LEN`, and the convolutions nested in it.
+use super::convolution::{Convolution, Schedule, schedule};
+use super::first_pass::{FirstInPlace, first_pass_in_place, solo_in_place};
+use super::lanes::StageVector;
+use super::later_passes::{later_passes, run_later};
+use super::plan::{FirstPass, LEVELS, expect_plan};
+use super::{StagedTables, Tables, roots};
+use crate::factors::largest_factor;
+use crate::roots::from_f64_all;
+use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
+use core::marker::PhantomData;
 
-// Marks the last position of each cycle.
-const END: u32 = 1 << 31;
-
-/// Everything but the inner FFT, in double precision.
-pub(super) struct Schedule<const N: usize> {
-    /// The input sample that each position starts with.
-    pub(super) load: [u32; N],
-    product: [u32; N],
-    pub(super) factors: [Complex<f64>; N],
-    finish: [u32; N],
-}
-
-/// `order` gives the sample that the inner FFT expects at each position.
-pub(super) const fn schedule<const N: usize>(
-    p: usize,
-    order: &[u32; N],
-    inverse: bool,
-) -> Schedule<N> {
-    if p < 3 {
-        // Unused levels of nesting.
-        return Schedule {
-            load: [0; N],
-            product: [0; N],
-            factors: [Complex::ZERO; N],
-            finish: [0; N],
-        };
-    }
-    let m = p - 1;
-    let g = generator(p);
-    let mut powers = [0; N];
-    let mut kernel = [Complex::ZERO; N];
-    let mut roots = [Complex::ZERO; N];
-    fill_roots(&mut roots, p, p);
-    let (mut i, mut value) = (0, 1);
-    while i < m {
-        powers[i] = value;
-        // Dividing by M here normalizes the inverse transform.
-        let w = roots[value];
-        let im = if inverse { w.im } else { -w.im };
-        kernel[(m - i) % m] = Complex {
-            re: w.re / m as f64,
-            im: im / m as f64,
-        };
-        value = value * g % p;
-        i += 1;
-    }
-    let bins = spectrum(kernel, m);
-    let mut load = [0; N];
-    let mut finish = [0; N];
-    let mut i = 0;
-    while i < m {
-        load[i + 1] = powers[order[i] as usize] as u32;
-        // The second transform is forward too, which reverses its results.
-        finish[powers[i] - 1] = i as u32;
-        i += 1;
-    }
-    let product = cycles(order, m);
-    let mut factors = [Complex::ZERO; N];
-    let mut i = 0;
-    while i < m {
-        let position = (product[i] & !END) as usize;
-        factors[i] = bins[order[position] as usize];
-        i += 1;
-    }
-    Schedule {
-        load,
-        product,
-        factors,
-        finish: cycles(&finish, m),
-    }
-}
-
-pub struct Convolution<T: 'static, const N: usize> {
-    product: [u32; N],
-    factors: [Complex<T>; N],
-    finish: [u32; N],
-    /// The inner FFT, in place on samples in block order.
-    inner: fn(&mut [Complex<T>]),
-}
-
-impl<T: FftScalar, const N: usize> Convolution<T, N> {
-    pub(super) const fn new(
-        schedule: &Schedule<N>,
-        factors: [Complex<T>; N],
-        inner: fn(&mut [Complex<T>]),
-    ) -> Self {
-        Self {
-            product: schedule.product,
-            factors,
-            finish: schedule.finish,
-            inner,
-        }
-    }
-
-    /// Transform P samples that are in `Schedule::load` order.
-    #[inline(always)]
-    pub(super) fn run(&self, data: &mut [Complex<T>]) {
-        let (dc, rest) = data.split_first_mut().unwrap();
-        let first = *dc;
-        (self.inner)(rest);
-        *dc = first + rest[0];
-        permute(&self.product, rest, |i, x| {
-            let w = self.factors[i];
-            Complex::new(
-                x.re.algebraic_mul(w.re)
-                    .algebraic_sub(x.im.algebraic_mul(w.im)),
-                x.re.algebraic_mul(w.im)
-                    .algebraic_add(x.im.algebraic_mul(w.re)),
-            )
-        });
-        // This reaches every output.
-        rest[0] = rest[0] + first;
-        (self.inner)(rest);
-        permute(&self.finish, rest, |_, x| x);
-    }
-}
-
-/// Save the first sample of each cycle, then fill each hole from the next
-/// position. The last hole gets the saved sample.
-#[inline(always)]
-fn permute<T: FftScalar>(
-    positions: &[u32],
-    data: &mut [Complex<T>],
-    scale: impl Fn(usize, Complex<T>) -> Complex<T>,
+#[inline(never)]
+pub(super) fn large_first_pass<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const N: usize,
+    const INVERSE: bool,
+>(
+    input: &[Complex<T>],
+    output: &mut [Complex<T>],
+    blocks: &[u32],
 ) {
-    let mut moves = positions[..data.len()].iter().copied().enumerate();
-    while let Some((mut i, mut entry)) = moves.next() {
-        let mut hole = (entry & !END) as usize;
-        let first = data[hole];
-        while entry & END == 0 {
-            let (j, next) = moves.next().unwrap();
-            let at = (next & !END) as usize;
-            data[hole] = scale(i, data[at]);
-            (i, entry, hole) = (j, next, at);
+    let load = const { &Outer::<T, V, W, N, INVERSE>::SCHEDULE.load };
+    let p = const { Outer::<T, V, W, N, INVERSE>::P };
+    assert!(input.len() == blocks.len() * p);
+    for (c, &block) in blocks.iter().enumerate() {
+        let column = &mut output[block as usize..][..p];
+        for (y, &i) in column.iter_mut().zip(load) {
+            *y = input[c + i as usize * blocks.len()];
         }
-        data[hole] = scale(i, first);
+        Outer::<T, V, W, N, INVERSE>::columns(column);
     }
 }
 
-/// Positions in the order `permute` visits them, for `to[i] = from[source[i]]`.
-const fn cycles<const N: usize>(source: &[u32; N], len: usize) -> [u32; N] {
-    let mut out = [0; N];
-    let mut seen = [false; N];
-    let (mut count, mut start) = (0, 0);
-    while start < len {
-        if !seen[start] {
-            let mut i = start;
-            while !seen[i] {
-                seen[i] = true;
-                out[count] = i as u32;
-                count += 1;
-                i = source[i] as usize;
-            }
-            out[count - 1] |= END;
-        }
-        start += 1;
-    }
-    out
+/// A first pass over columns of a prime length above `MAX_TUNED_LEN`.
+trait Columns<T, const N: usize> {
+    /// How many levels may follow.
+    const DEPTH: usize;
+    /// The sample in each position of a column.
+    const LOAD: [u32; N];
+    /// Transforms columns that are in load order.
+    const RUN: FirstInPlace<T>;
 }
 
-// Room for the power of two above 2N.
-type Padded<const N: usize> = [[Complex<f64>; N]; 4];
+struct NoColumns;
+impl<T, const N: usize> Columns<T, N> for NoColumns {
+    const DEPTH: usize = 0;
+    const LOAD: [u32; N] = [0; N];
+    const RUN: FirstInPlace<T> = |_| unreachable!();
+}
 
-/// Forward transform of the first `len` samples with Bluestein's algorithm.
-const fn spectrum<const N: usize>(mut x: [Complex<f64>; N], len: usize) -> [Complex<f64>; N] {
-    let size = (2 * len).next_power_of_two();
-    let mut roots: Padded<N> = [[Complex::ZERO; N]; 4];
-    let mut a: Padded<N> = [[Complex::ZERO; N]; 4];
-    let mut b: Padded<N> = [[Complex::ZERO; N]; 4];
-    let (roots, a, b) = (
-        roots.as_flattened_mut(),
-        a.as_flattened_mut(),
-        b.as_flattened_mut(),
+/// A convolution of length P - 1, whose first pass can use the next level.
+struct Large<T, V, Next, const W: usize, const N: usize, const INVERSE: bool>(
+    PhantomData<(T, V, Next)>,
+);
+
+type Inner<T, V, Next, const W: usize, const N: usize> = Large<T, V, Next, W, N, false>;
+type Fifth<T, V, const W: usize, const N: usize> = Inner<T, V, NoColumns, W, N>;
+type Fourth<T, V, const W: usize, const N: usize> = Inner<T, V, Fifth<T, V, W, N>, W, N>;
+type Third<T, V, const W: usize, const N: usize> = Inner<T, V, Fourth<T, V, W, N>, W, N>;
+type Second<T, V, const W: usize, const N: usize> = Inner<T, V, Third<T, V, W, N>, W, N>;
+type Outer<T, V, const W: usize, const N: usize, const INVERSE: bool> =
+    Large<T, V, Second<T, V, W, N>, W, N, INVERSE>;
+
+impl<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    Next: Columns<T, N>,
+    const W: usize,
+    const N: usize,
+    const INVERSE: bool,
+> Large<T, V, Next, W, N, INVERSE>
+{
+    const P: usize = large_prime(N, LEVELS - Next::DEPTH);
+    const M: usize = Self::P.saturating_sub(1);
+    const SCHEDULE: Schedule<N> = schedule(
+        Self::P,
+        &Self::TABLES.order(Self::M, W, &Next::LOAD),
+        INVERSE,
     );
-    // The chirp at i is the root at i^2 over 2 * len.
-    let mut chirp = [Complex::ZERO; N];
-    fill_roots(roots, 2 * len, 2 * len);
-    let (mut i, mut square) = (0, 0);
-    while i < len {
-        let w = roots[square];
-        chirp[i] = conj(w);
-        a[i] = product(x[i], chirp[i]);
-        b[i] = w;
-        if i > 0 {
-            b[size - i] = w;
-        }
-        square = (square + 2 * i + 1) % (2 * len);
-        i += 1;
-    }
-    fill_roots(roots, size, size);
-    forward(a, roots, size);
-    forward(b, roots, size);
-    let mut i = 0;
-    while i < size {
-        a[i] = product(a[i], b[i]);
-        i += 1;
-    }
-    backward(a, roots, size);
-    let mut i = 0;
-    while i < len {
-        let v = product(a[i], chirp[i]);
-        x[i] = Complex {
-            re: v.re / size as f64,
-            im: v.im / size as f64,
-        };
-        i += 1;
-    }
-    x
-}
 
-// The compiler limits the calls and iterations of a constant. So the next two
-// functions join two radix-2 stages per loop, without calls.
-
-/// Transform of `size` samples, a power of two, into bit-reversed order. `roots`
-/// are those of the inverse.
-const fn forward(x: &mut [Complex<f64>], roots: &[Complex<f64>], size: usize) {
-    let mut len = size;
-    while len >= 4 {
-        let (quarter, step) = (len / 4, size / len);
-        let mut k = 0;
-        while k < quarter {
-            let (u, v, w) = (roots[k * step], roots[2 * k * step], roots[3 * k * step]);
-            let mut i = k;
-            while i < size {
-                let (a, b) = (x[i], x[i + quarter]);
-                let (c, d) = (x[i + 2 * quarter], x[i + 3 * quarter]);
-                let (sum_re, sum_im) = (a.re + c.re, a.im + c.im);
-                let (diff_re, diff_im) = (a.re - c.re, a.im - c.im);
-                let (other_re, other_im) = (b.re + d.re, b.im + d.im);
-                let (turn_re, turn_im) = (b.im - d.im, d.re - b.re);
-                x[i] = Complex {
-                    re: sum_re + other_re,
-                    im: sum_im + other_im,
-                };
-                let (re, im) = (sum_re - other_re, sum_im - other_im);
-                x[i + quarter] = Complex {
-                    re: re * v.re + im * v.im,
-                    im: im * v.re - re * v.im,
-                };
-                let (re, im) = (diff_re + turn_re, diff_im + turn_im);
-                x[i + 2 * quarter] = Complex {
-                    re: re * u.re + im * u.im,
-                    im: im * u.re - re * u.im,
-                };
-                let (re, im) = (diff_re - turn_re, diff_im - turn_im);
-                x[i + 3 * quarter] = Complex {
-                    re: re * w.re + im * w.im,
-                    im: im * w.re - re * w.im,
-                };
-                i += len;
+    /// The transform of length P - 1.
+    fn inner(data: &mut [Complex<T>]) {
+        let first: FirstInPlace<T> = const {
+            let plan = expect_plan::<T>(Self::M, W);
+            match plan.first {
+                FirstPass::Lanes => {
+                    with_const!(const R = plan.radices[0]; first_pass_in_place::<T, V, W, R>)
+                }
+                FirstPass::Solo => with_const!(const R = plan.radices[0]; solo_in_place::<T, R>),
+                FirstPass::Large => Next::RUN,
             }
-            k += 1;
-        }
-        len /= 4;
+        };
+        first(data);
+        run_later(
+            const { &later_passes::<T, V, W, false, N>(Self::M) },
+            T::tables::<Self, N>(),
+            data,
+        );
     }
-    if len == 2 {
-        pairs(x, size);
+
+    #[inline(never)]
+    fn columns(data: &mut [Complex<T>]) {
+        let convolution = T::convolution::<Self, N>();
+        let p = const { Self::P };
+        for column in data.chunks_exact_mut(p) {
+            convolution.run(column);
+        }
     }
 }
 
-/// The inverse of `forward`, times `size`.
-const fn backward(x: &mut [Complex<f64>], roots: &[Complex<f64>], size: usize) {
-    let mut len = 4;
-    if !size.trailing_zeros().is_multiple_of(2) {
-        pairs(x, size);
-        len = 8;
-    }
-    while len <= size {
-        let (quarter, step) = (len / 4, size / len);
-        let mut k = 0;
-        while k < quarter {
-            let (u, v, w) = (roots[k * step], roots[2 * k * step], roots[3 * k * step]);
-            let mut i = k;
-            while i < size {
-                let a = x[i];
-                let (b, c, d) = (x[i + quarter], x[i + 2 * quarter], x[i + 3 * quarter]);
-                let (b_re, b_im) = (b.re * v.re - b.im * v.im, b.re * v.im + b.im * v.re);
-                let (c_re, c_im) = (c.re * u.re - c.im * u.im, c.re * u.im + c.im * u.re);
-                let (d_re, d_im) = (d.re * w.re - d.im * w.im, d.re * w.im + d.im * w.re);
-                let (sum_re, sum_im) = (a.re + b_re, a.im + b_im);
-                let (diff_re, diff_im) = (a.re - b_re, a.im - b_im);
-                let (other_re, other_im) = (c_re + d_re, c_im + d_im);
-                let (turn_re, turn_im) = (d_im - c_im, c_re - d_re);
-                x[i] = Complex {
-                    re: sum_re + other_re,
-                    im: sum_im + other_im,
-                };
-                x[i + quarter] = Complex {
-                    re: diff_re + turn_re,
-                    im: diff_im + turn_im,
-                };
-                x[i + 2 * quarter] = Complex {
-                    re: sum_re - other_re,
-                    im: sum_im - other_im,
-                };
-                x[i + 3 * quarter] = Complex {
-                    re: diff_re - turn_re,
-                    im: diff_im - turn_im,
-                };
-                i += len;
-            }
-            k += 1;
-        }
-        len *= 4;
-    }
+impl<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    Next: Columns<T, N>,
+    const W: usize,
+    const N: usize,
+    const INVERSE: bool,
+> StagedTables<T, N> for Large<T, V, Next, W, N, INVERSE>
+{
+    const TABLES: Tables<T, N> = Tables::new::<V, W>(Self::M, &roots(Self::M));
+    const CONVOLUTION: Convolution<T, N> = {
+        let schedule = &Self::SCHEDULE;
+        let inner = Large::<T, V, Next, W, N, false>::inner;
+        Convolution::new(schedule, from_f64_all(&schedule.factors), inner)
+    };
 }
 
-/// Transforms of two adjacent samples.
-const fn pairs(x: &mut [Complex<f64>], size: usize) {
+impl<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    Next: Columns<T, N>,
+    const W: usize,
+    const N: usize,
+    const INVERSE: bool,
+> Columns<T, N> for Large<T, V, Next, W, N, INVERSE>
+{
+    const DEPTH: usize = Next::DEPTH + 1;
+    const LOAD: [u32; N] = Self::SCHEDULE.load;
+    const RUN: FirstInPlace<T> = Self::columns;
+}
+
+/// The large prime at a level of nesting, or 0.
+const fn large_prime(mut n: usize, level: usize) -> usize {
     let mut i = 0;
-    while i < size {
-        let (a, b) = (x[i], x[i + 1]);
-        x[i] = Complex {
-            re: a.re + b.re,
-            im: a.im + b.im,
-        };
-        x[i + 1] = Complex {
-            re: a.re - b.re,
-            im: a.im - b.im,
-        };
-        i += 2;
-    }
-}
-
-const fn conj(a: Complex<f64>) -> Complex<f64> {
-    Complex {
-        re: a.re,
-        im: -a.im,
-    }
-}
-
-const fn product(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
-    Complex {
-        re: a.re * b.re - a.im * b.im,
-        im: a.re * b.im + a.im * b.re,
+    loop {
+        let p = largest_factor(n);
+        if p <= crate::MAX_TUNED_LEN {
+            return 0;
+        }
+        i += 1;
+        if i == level {
+            return p;
+        }
+        n = p - 1;
     }
 }
