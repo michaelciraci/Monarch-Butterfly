@@ -1,16 +1,13 @@
 name: AVX-512 benchmarks
 
-# Times two commits on the CPUs that hosted runners have. Start it by hand:
+# Times the same commit with AVX2 and AVX-512F. Start it by hand:
 # gh workflow run avx512.yml --ref <branch>
 on:
   workflow_dispatch:
     inputs:
       sizes:
         description: Up to 20 lengths
-        default: '36,74,107,135,163,167,173,179,181,189,334,358,359'
-      baseline:
-        description: Commit to compare with
-        default: 'HEAD^'
+        default: '8,16,20,32,48,64,80,96,100,128,192,256,512,1024,2048,4096'
       trials:
         description: Paired trials
         default: '9'
@@ -30,14 +27,11 @@ jobs:
         replica: [1, 2, 3, 4, 5, 6]
     env:
       CARGO_BUILD_JOBS: '1'
-      RUSTFLAGS: '-C target-cpu=native'
+      FFT_MONARCH_ONLY: '1'
       FFT_SIZES: ${{ inputs.sizes }}
-      BASELINE: ${{ inputs.baseline }}
       TRIALS: ${{ inputs.trials }}
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
       - name: Check for AVX-512
         id: cpu
         run: |
@@ -52,50 +46,57 @@ jobs:
           else
             echo 'No AVX-512. Nothing was measured.' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Build both commits
+      - name: Build Monarch with AVX2 and AVX-512F
         if: steps.cpu.outputs.avx512
+        shell: bash
         run: |
-          baseline=$(git rev-parse --verify --end-of-options "$BASELINE^{commit}")
-          { git rev-parse HEAD; echo "$baseline"; } > "$RUNNER_TEMP/results/commits.txt"
-          git worktree add --detach "$RUNNER_TEMP/old" "$baseline"
-          # Both sides use this commit's benchmark and dependencies.
-          rm -rf "$RUNNER_TEMP/old/benches"
-          cp -R benches "$RUNNER_TEMP/old/benches"
+          [[ "$TRIALS" =~ ^[1-9][0-9]*$ ]] || { echo 'Expected a positive trial count'; exit 1; }
+          git rev-parse HEAD > "$RUNNER_TEMP/results/commit.txt"
           cargo generate-lockfile
-          cp Cargo.lock "$RUNNER_TEMP/old/"
-          build() {
-            (cd "$1" && cargo bench --bench fft --no-run --message-format=json) |
-              jq -r 'select(.reason == "compiler-artifact" and .target.name == "fft") | .executable'
-          }
-          cp "$(build .)" "$RUNNER_TEMP/new-fft"
-          cp "$(build "$RUNNER_TEMP/old")" "$RUNNER_TEMP/old-fft"
-      - name: Time them in alternating order
+          # Hold CPU tuning, FMA, dependencies and source constant.
+          for side in avx2 avx512f; do
+            flags=(-C target-cpu=x86-64-v3)
+            if [[ $side == avx512f ]]; then flags+=(-C target-feature=+avx512f); fi
+            rustc --print cfg "${flags[@]}" > "$RUNNER_TEMP/results/$side.cfg"
+            RUSTFLAGS="${flags[*]}" cargo bench --locked --bench fft --no-run --message-format=json |
+              jq -er 'select(.reason == "compiler-artifact" and .target.name == "fft") | .executable' > "$RUNNER_TEMP/$side.path"
+            cp "$(cat "$RUNNER_TEMP/$side.path")" "$RUNNER_TEMP/$side-fft"
+          done
+      - name: Time Monarch in alternating order
         if: steps.cpu.outputs.avx512
+        shell: bash
         run: |
           cd "$RUNNER_TEMP/results"
           for ((trial = 0; trial < TRIALS; trial++)); do
-            order='new old'
-            if ((trial % 2)); then order='old new'; fi
+            order='avx512f avx2'
+            if ((trial % 2)); then order='avx2 avx512f'; fi
             for side in $order; do
               FFT_TRIAL=$trial "$RUNNER_TEMP/$side-fft" | sed "s/^/$side,$trial,/"
             done
           done > times.csv
           python3 - times.csv >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          import csv, sys
+          import csv, os, sys
           from collections import defaultdict
-          from statistics import median
+          from statistics import geometric_mean, median
 
           runs = defaultdict(dict)
-          for side, trial, size, precision, direction, monarch, rustfft in csv.reader(open(sys.argv[1])):
-              runs[int(size), precision, direction][side, trial] = float(monarch), float(rustfft)
-          print('Median times. Below 1 favors this commit, or Monarch.\n')
-          print('| Length | Type | Direction | New / old | Range | New / RustFFT | Old / RustFFT |')
-          print('|---:|---|---|---:|---|---:|---:|')
+          for side, trial, size, precision, direction, ns in csv.reader(open(sys.argv[1])):
+              runs[int(size), precision, direction][side, int(trial)] = float(ns)
+          trials = range(int(os.environ['TRIALS']))
+          if len(runs) != 4 * len(set(os.environ['FFT_SIZES'].split(','))):
+              sys.exit('Missing benchmark cases')
+          print('Monarch median times and paired time ratios. Below 1 favors AVX-512F.\n')
+          print('| Length | Type | Direction | AVX2 ns | AVX-512F ns | AVX-512F / AVX2 | Range |')
+          print('|---:|---|---|---:|---:|---:|---|')
+          ratios = defaultdict(list)
           for case, times in sorted(runs.items()):
-              pairs = [times['new', t][0] / times['old', t][0] for side, t in times if side == 'new']
-              new, old = (median(m / r for (s, _), (m, r) in times.items() if s == side) for side in ('new', 'old'))
-              row = *case, f'{median(pairs):.3f}', f'{min(pairs):.2f}-{max(pairs):.2f}', f'{new:.3f}', f'{old:.3f}'
+              avx2, avx512 = ([times[side, t] for t in trials] for side in ('avx2', 'avx512f'))
+              pairs = [a / b for a, b in zip(avx512, avx2)]
+              ratios[case[1]].append(median(pairs))
+              row = *case, f'{median(avx2):.2f}', f'{median(avx512):.2f}', f'{median(pairs):.3f}', f'{min(pairs):.2f}-{max(pairs):.2f}'
               print('|', ' | '.join(map(str, row)), '|')
+          for precision, values in sorted(ratios.items()):
+              print(f'\n{precision} geometric mean time ratio **{geometric_mean(values):.3f}**. AVX-512F won {sum(r < 1 for r in values)}/{len(values)} cases.')
           EOF
       - uses: actions/upload-artifact@v6
         if: always()
