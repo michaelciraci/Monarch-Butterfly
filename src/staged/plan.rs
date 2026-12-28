@@ -61,9 +61,10 @@ pub const fn try_plan(n: usize, lanes: usize, bytes: usize) -> Option<Plan> {
 pub(super) const fn expect_plan<T>(n: usize, lanes: usize) -> Plan {
     if n < 2 {
         // Unused levels of nesting.
-        return NO_PASSES;
+        NO_PASSES
+    } else {
+        try_plan(n, lanes, size_of::<Complex<T>>()).expect("no radix kernels for this length")
     }
-    try_plan(n, lanes, size_of::<Complex<T>>()).expect("no radix kernels for this length")
 }
 
 /// The cheapest known passes for `len` points, which end with `radix`.
@@ -198,9 +199,10 @@ const fn pass_cost(r: usize, len: usize, lanes: usize, bytes: usize) -> usize {
     // Rows this far apart share cache sets.
     let (way, ways) = if ARM { (16384, 4) } else { (4096, 8) };
     if (len * bytes).is_multiple_of(way) && r > ways {
-        return work * 3 / 2;
+        work * 3 / 2
+    } else {
+        work
     }
-    work
 }
 
 // Arithmetic, a twiddle, a load and a store, plus a charge for values that do not

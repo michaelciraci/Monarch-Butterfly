@@ -186,14 +186,15 @@ fn join<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, c
     read: impl Fn(usize) -> V,
 ) -> [V; Q] {
     if u == 0 {
-        return butterfly::<_, R, INVERSE, Q>(unrolled(read));
+        butterfly::<_, R, INVERSE, Q>(unrolled(read))
+    } else {
+        let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
+        let roots = &table[u];
+        butterfly::<_, R, INVERSE, Q>(unrolled(|j| {
+            let x = read(j);
+            if j == 0 { x } else { x.mul_root(roots[j]) }
+        }))
     }
-    let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
-    let roots = &table[u];
-    butterfly::<_, R, INVERSE, Q>(unrolled(|j| {
-        let x = read(j);
-        if j == 0 { x } else { x.mul_root(roots[j]) }
-    }))
 }
 
 /// Rows u of w^(u * j), to join Q transforms of length P.

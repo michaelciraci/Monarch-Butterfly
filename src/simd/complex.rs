@@ -33,10 +33,11 @@ pub(crate) trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     #[inline(always)]
     fn add_turned<const INVERSE: bool>(self, other: Self) -> [Self; 2] {
         if Self::FUSED {
-            return other.turned_mul_add::<INVERSE>(Self::Scalar::one(), self);
+            other.turned_mul_add::<INVERSE>(Self::Scalar::one(), self)
+        } else {
+            let x = other.turn::<INVERSE>();
+            [self + x, self - x]
         }
-        let x = other.turn::<INVERSE>();
-        [self + x, self - x]
     }
     /// `acc + x` and `acc - x`, where x is `self.turn() * factor`.
     #[inline(always)]

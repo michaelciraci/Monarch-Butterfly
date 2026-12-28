@@ -37,14 +37,14 @@ pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
         for (out, bin) in output.iter_mut().zip(bins) {
             *out = Complex::new(bin.re.0, bin.im.0);
         }
-        return;
-    }
-    let bins = butterfly::<_, N, INVERSE, N>(unrolled(
-        #[inline(always)]
-        |i| Interleaved::<T>::new(T::Simd::splat_sample(&input[i])),
-    ));
-    for (out, bin) in output.iter_mut().zip(bins) {
-        *out = bin.0.first_sample();
+    } else {
+        let bins = butterfly::<_, N, INVERSE, N>(unrolled(
+            #[inline(always)]
+            |i| Interleaved::<T>::new(T::Simd::splat_sample(&input[i])),
+        ));
+        for (out, bin) in output.iter_mut().zip(bins) {
+            *out = bin.0.first_sample();
+        }
     }
 }
 
@@ -227,12 +227,13 @@ fn sixteen<V: ComplexVector, const ROOTS: usize, const INVERSE: bool>(x: [V; 16]
 pub(crate) fn three<V: ComplexVector, const INVERSE: bool>(a: V, b: V, c: V) -> [V; 3] {
     let sum = b + c;
     let even = sum.mul_add(-V::Scalar::HALF, a);
-    if FUSED_RADIX3 {
-        let [x, y] = (b - c).turned_mul_add::<INVERSE>(V::Scalar::SQRT3_OVER_2, even);
-        return [a + sum, x, y];
-    }
-    let odd = (b - c).turned_scaled::<INVERSE>(V::Scalar::SQRT3_OVER_2);
-    [a + sum, even + odd, even - odd]
+    let [x, y] = if FUSED_RADIX3 {
+        (b - c).turned_mul_add::<INVERSE>(V::Scalar::SQRT3_OVER_2, even)
+    } else {
+        let odd = (b - c).turned_scaled::<INVERSE>(V::Scalar::SQRT3_OVER_2);
+        [even + odd, even - odd]
+    };
+    [a + sum, x, y]
 }
 
 // Good-Thomas, 2 x 3.
@@ -412,13 +413,14 @@ fn turned_sum<V: ComplexVector, const INVERSE: bool, const K: usize>(
         for j in 1..K {
             sum = values[j].turned_add::<INVERSE>(factors[j], sum);
         }
-        return sum;
+        sum
+    } else {
+        let mut sum = values[0].scaled(factors[0]);
+        for j in 1..K {
+            sum = values[j].mul_add(factors[j], sum);
+        }
+        sum.turn::<INVERSE>()
     }
-    let mut sum = values[0].scaled(factors[0]);
-    for j in 1..K {
-        sum = values[j].mul_add(factors[j], sum);
-    }
-    sum.turn::<INVERSE>()
 }
 
 #[inline(always)]

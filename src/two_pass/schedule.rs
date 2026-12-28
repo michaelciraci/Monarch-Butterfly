@@ -36,11 +36,9 @@ pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
     }
     let Some(h) = closest else { return None };
     let c = n / h;
-    if h.is_multiple_of(samples) {
-        return Some(h);
-    }
     // Longer first, unless only the shorter one fills registers.
-    let shorter = c.is_multiple_of(samples) || c >= samples && crate::tuning::long_second(h);
+    let shorter = !h.is_multiple_of(samples)
+        && (c.is_multiple_of(samples) || c >= samples && crate::tuning::long_second(h));
     Some(if shorter { c } else { h })
 }
 

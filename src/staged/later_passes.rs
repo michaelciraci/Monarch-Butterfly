@@ -86,9 +86,8 @@ const fn split_after<T: FftScalar, V: StageVector<T, W>, const W: usize>(
     s: usize,
 ) -> bool {
     if !V::SPLIT || s + 1 == plan.passes {
-        return false;
-    }
-    if s == 0 {
+        false
+    } else if s == 0 {
         // Standalone kernels always finish interleaved.
         matches!(plan.first, FirstPass::Lanes) && plan.radices[0].is_multiple_of(W)
     } else {

@@ -49,14 +49,15 @@ fn load_from<T: FftScalar, V: Vector<T>, const SAMPLES: usize>(
 ) -> Interleaved<T, V> {
     let last = input.len() - SAMPLES;
     if start <= last {
-        return Interleaved::new(load::<T, V, SAMPLES>(&input[start..]));
+        Interleaved::new(load::<T, V, SAMPLES>(&input[start..]))
+    } else {
+        let end = load::<T, V, SAMPLES>(&input[last..]);
+        Interleaved::new(end.pick(
+            end,
+            #[inline(always)]
+            |i| (i + 2 * (start - last)) % (2 * SAMPLES),
+        ))
     }
-    let end = load::<T, V, SAMPLES>(&input[last..]);
-    Interleaved::new(end.pick(
-        end,
-        #[inline(always)]
-        |i| (i + 2 * (start - last)) % (2 * SAMPLES),
-    ))
 }
 
 /// Multiplies row `row` of the SAMPLES columns from `start` on by their twiddles.
