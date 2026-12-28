@@ -29,12 +29,13 @@ FFT lengths are limited by their prime factorization and the compiler’s consta
 
 If the compiler reports "constant evaluation is taking a long time", add `#![allow(long_running_const_eval)]` to your crate.
 
-## Enabling AVX and FMA
+## Enabling AVX, FMA and AVX-512F
 
-SIMD code is chosen when you compile, not at run time. Compiling with the CPU's features will improve performance.
+Monarch selects SIMD at compile time. Choose features supported by every CPU that will run the binary.
 
 ```sh
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release  # any CPU with AVX2 and FMA
+RUSTFLAGS="-C target-feature=+avx512f" cargo build --release  # AVX-512 Foundation
 RUSTFLAGS="-C target-cpu=native" cargo build --release     # this machine's CPU
 ```
 

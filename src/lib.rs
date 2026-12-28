@@ -11,8 +11,9 @@
 //! ```
 //!
 //! SIMD code is chosen when you compile, not at run time. On x86-64, enable AVX2 and
-//! FMA with `RUSTFLAGS="-C target-cpu=x86-64-v3"`, or use `target-cpu=native` for the
-//! CPU of this machine. The default is SSE2.
+//! FMA with `RUSTFLAGS="-C target-cpu=x86-64-v3"` or AVX-512F with
+//! `RUSTFLAGS="-C target-feature=+avx512f"`. Use `target-cpu=native` for
+//! the CPU of this machine. The default is SSE2.
 //!
 //! For long FFTs, computing the twiddle factors can trigger the compiler's
 //! "constant evaluation is taking a long time" diagnostic. If that happens,

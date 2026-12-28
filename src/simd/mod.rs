@@ -5,7 +5,7 @@
 //! Split          [re0 re1 re2 re3] [im0 im1 im2 im3]
 //!
 //! split_lanes and join_lanes convert between layouts. On AVX the split
-//! representation keeps the native shuffle order within each 128-bit half.
+//! representation keeps the native shuffle order within each 128-bit chunk.
 use crate::FftScalar;
 use crate::factors::Below;
 use crate::scalar::Arithmetic;
@@ -13,8 +13,18 @@ use core::mem::MaybeUninit;
 use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
 
-/// Lanes of the widest vector, f32 on AVX.
-pub(crate) const MAX_LANES: usize = 8;
+/// Upper bound for coefficient tables, including the last partial register.
+pub(crate) const MAX_LANES: usize = if cfg!(all(target_arch = "x86_64", target_feature = "avx512f"))
+{
+    16
+} else {
+    8
+};
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+pub(crate) use native::CompactF32;
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
+pub(crate) type CompactF32 = F32;
 
 /// A vector of scalars. Public only because `Arithmetic` names it.
 pub trait Vector<T: Arithmetic>:
@@ -53,7 +63,7 @@ pub trait Vector<T: Arithmetic>:
     /// `from` must depend only on i, so that it becomes one shuffle.
     fn pick(self, other: Self, from: impl Fn(usize) -> usize) -> Self;
 
-    /// Alternates the lanes of two vectors, within each 128-bit half.
+    /// Alternates the lanes of two vectors, within each 128-bit chunk.
     fn interleave(self, other: Self) -> (Self, Self);
     /// Pairs the low 128-bit halves of two vectors, and the high ones.
     #[inline(always)]
@@ -88,7 +98,8 @@ pub trait Vector<T: Arithmetic>:
     }
 }
 
-/// The sample in lane i after `split_lanes`. It is its own inverse.
+/// The sample in lane i after `split_lanes`. The unpack instructions in
+/// `join_lanes` undo this permutation, even for four 128-bit chunks.
 pub(crate) const fn lane_order(i: usize, lanes: usize, half: usize) -> usize {
     let run = half / 2;
     i / half * run + i % half / run * (lanes / 2) + i % run
