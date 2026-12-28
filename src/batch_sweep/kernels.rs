@@ -89,14 +89,18 @@ fn tile<
             let bins = inlined_butterfly::<_, N, INV, H, _>(
                 #[inline(always)]
                 |r| {
-                    let values: [_; L] = from_fn(|i| {
-                        let col = g * W + i % W;
-                        if col < C {
-                            x[i / W * N + r * C + col]
-                        } else {
-                            zero
-                        }
-                    });
+                    // LLVM leaves `from_fn` out of line at 100 points.
+                    let values: [_; L] = unrolled(
+                        #[inline(always)]
+                        |i| {
+                            let col = g * W + i % W;
+                            if col < C {
+                                x[i / W * N + r * C + col]
+                            } else {
+                                zero
+                            }
+                        },
+                    );
                     Interleaved::<T>::new(load::<T, T::Simd, L>(&values))
                 },
             );
