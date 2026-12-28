@@ -136,7 +136,7 @@ fn transform<
                 first_group + SAMPLES * (group - 1)
             };
 
-            let bins: [_; HEIGHT] = butterfly::<_, N, INVERSE, HEIGHT, _>(
+            let bins: [_; HEIGHT] = butterfly::<_, N, INVERSE, HEIGHT>(
                 #[inline(always)]
                 |r| {
                     Interleaved::<T, V>::new(if (HEIGHT - r) * WIDTH < SAMPLES {
@@ -173,7 +173,7 @@ fn transform<
         #[inline(always)]
         |tile| {
             let row = first_row(tile, HEIGHT, SAMPLES);
-            let bins: [_; WIDTH] = butterfly::<_, N, INVERSE, WIDTH, _>(
+            let bins: [_; WIDTH] = butterfly::<_, N, INVERSE, WIDTH>(
                 #[inline(always)]
                 |c| {
                     if c < first_group {

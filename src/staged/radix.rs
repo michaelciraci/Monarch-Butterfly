@@ -122,7 +122,7 @@ fn whole_butterfly<V: ComplexVector, const R: usize, const INVERSE: bool, IO: Po
 // Iterates by reference, because LLVM copies long arrays taken by value.
 #[inline(always)]
 fn single_stage<V: ComplexVector, const R: usize, const INVERSE: bool>(io: &mut impl Port<V>) {
-    let bins = butterfly::<_, R, INVERSE, R, _>(|i| io.read(i));
+    let bins = butterfly::<_, R, INVERSE, R>(|i| io.read(i));
     for (k, &v) in bins.iter().enumerate() {
         io.write(k, v);
     }
@@ -157,7 +157,7 @@ fn columns<
 ) -> &[V; R] {
     const { assert!(P * Q == R) }
     for (j, row) in work.as_chunks_mut::<P>().0.iter_mut().enumerate() {
-        row.write_copy_of_slice(&butterfly::<_, R, INVERSE, P, _>(|i| read(i * Q + j)));
+        row.write_copy_of_slice(&butterfly::<_, R, INVERSE, P>(|i| read(i * Q + j)));
     }
     // SAFETY: Each of the Q columns wrote P values, and P * Q == R.
     unsafe { written(work) }
@@ -184,11 +184,11 @@ fn join<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, c
     read: impl Fn(usize) -> V,
 ) -> [V; Q] {
     if u == 0 {
-        return butterfly::<_, R, INVERSE, Q, _>(read);
+        return butterfly::<_, R, INVERSE, Q>(read);
     }
     let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
     let roots = &table[u];
-    butterfly::<_, R, INVERSE, Q, _>(|j| {
+    butterfly::<_, R, INVERSE, Q>(|j| {
         let x = read(j);
         if j == 0 { x } else { x.mul_root(roots[j]) }
     })
