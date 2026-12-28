@@ -40,19 +40,23 @@ const fn with_width<
     })
 }
 
-/// Earlier rows can load past their end into the next row. For any row too
-/// close to the end, shuffle from the last full register instead.
+/// Loads the samples from `start` on. If they reach past the end, the lanes there are
+/// unused, and the others come from the last full register.
 #[inline(always)]
-fn load_last_row<T: FftScalar, V: Vector<T>, const SAMPLES: usize>(
+fn load_from<T: FftScalar, V: Vector<T>, const SAMPLES: usize>(
     input: &[Complex<T>],
-    remaining: usize,
-) -> V {
-    let end = load::<T, V, SAMPLES>(&input[input.len() - SAMPLES..]);
-    end.pick(
+    start: usize,
+) -> Interleaved<T, V> {
+    let last = input.len() - SAMPLES;
+    if start <= last {
+        return Interleaved::new(load::<T, V, SAMPLES>(&input[start..]));
+    }
+    let end = load::<T, V, SAMPLES>(&input[last..]);
+    Interleaved::new(end.pick(
         end,
         #[inline(always)]
-        |i| (i + 2 * (SAMPLES - remaining)) % (2 * SAMPLES),
-    )
+        |i| (i + 2 * (start - last)) % (2 * SAMPLES),
+    ))
 }
 
 /// Multiplies row `row` of the SAMPLES columns from `start` on by their twiddles.
@@ -126,7 +130,8 @@ fn transform<
     // Put the partial group first. For WIDTH = 6 and SAMPLES = 4, group 0 holds
     // columns 0 and 1, and group 1 holds columns 2 through 5.
     let first_group = (WIDTH - 1) % SAMPLES + 1;
-    // After transposing, tiles[group][tile][lane] holds SAMPLES rows of one column.
+
+    // Transform the columns. tiles[group][tile][lane] holds SAMPLES rows of one column.
     let tiles: [[[Interleaved<T, V>; SAMPLES]; TILES]; GROUPS] = unrolled(
         #[inline(always)]
         |group| {
@@ -135,60 +140,51 @@ fn transform<
             } else {
                 first_group + SAMPLES * (group - 1)
             };
-
-            let bins: [_; HEIGHT] = butterfly::<_, N, INVERSE, HEIGHT>(
+            let bins = butterfly::<_, N, INVERSE, HEIGHT>(
                 #[inline(always)]
-                |r| {
-                    Interleaved::<T, V>::new(if (HEIGHT - r) * WIDTH < SAMPLES {
-                        load_last_row::<T, V, SAMPLES>(input, (HEIGHT - r) * WIDTH)
-                    } else {
-                        load::<T, V, SAMPLES>(&input[r * WIDTH + first_column..])
-                    })
-                },
+                |row| load_from::<T, V, SAMPLES>(input, row * WIDTH + first_column),
             );
-            let rotated: [_; HEIGHT] = unrolled(
+            let rows: [_; HEIGHT] = unrolled(
                 #[inline(always)]
-                |r| {
+                |row| {
                     // A single leading column has only unity twiddles.
-                    if r == 0 || (group == 0 && first_group == 1) {
-                        bins[r]
+                    if row == 0 || (group == 0 && first_group == 1) {
+                        bins[row]
                     } else {
-                        twiddle::<T, V, N, INVERSE, SAMPLES>(bins[r], r, first_column)
+                        twiddle::<T, V, N, INVERSE, SAMPLES>(bins[row], row, first_column)
                     }
                 },
             );
-
+            // Transpose.
             unrolled(
                 #[inline(always)]
                 |tile| {
-                    let row = first_row(tile, HEIGHT, SAMPLES);
-                    let rows: [_; SAMPLES] = unrolled(|i| rotated[row + i].0);
-                    V::transpose_samples(rows).map(Interleaved::new)
+                    let first = first_row(tile, HEIGHT, SAMPLES);
+                    V::transpose_samples(unrolled(|i| rows[first + i].0)).map(Interleaved::new)
                 },
             )
         },
     );
 
+    // Transform the rows.
     unrolled::<(), TILES>(
         #[inline(always)]
         |tile| {
-            let row = first_row(tile, HEIGHT, SAMPLES);
-            let bins: [_; WIDTH] = butterfly::<_, N, INVERSE, WIDTH>(
+            let bins = butterfly::<_, N, INVERSE, WIDTH>(
                 #[inline(always)]
-                |c| {
-                    if c < first_group {
-                        tiles[0][tile][c]
+                |column| {
+                    if column < first_group {
+                        tiles[0][tile][column]
                     } else {
-                        let c = c - first_group;
-                        tiles[1 + c / SAMPLES][tile][c % SAMPLES]
+                        let rest = column - first_group;
+                        tiles[1 + rest / SAMPLES][tile][rest % SAMPLES]
                     }
                 },
             );
+            let row = first_row(tile, HEIGHT, SAMPLES);
             unrolled::<(), WIDTH>(
                 #[inline(always)]
-                |k| {
-                    store::<T, V, SAMPLES>(bins[k], &mut output[k * HEIGHT + row..]);
-                },
+                |bin| store::<T, V, SAMPLES>(bins[bin], &mut output[bin * HEIGHT + row..]),
             );
         },
     );
