@@ -3,4 +3,4 @@ pub(crate) mod broadcast;
 pub(crate) mod cyclic;
 mod rader;
 
-pub(crate) use rader::Rader;
+pub(crate) use rader::{Rader, padded_len};
