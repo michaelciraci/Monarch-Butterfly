@@ -22,21 +22,40 @@ pub(super) fn current<T: FftScalar, const N: usize, const INV: bool>(
 // Each step swaps one bit of the row index with one bit of the column.
 #[inline(always)]
 fn transpose<T: FftScalar, const W: usize>(mut rows: [Interleaved<T>; W]) -> [Interleaved<T>; W] {
-    for bit in [1, 2] {
-        if bit < W {
-            rows = unrolled(
-                #[inline(always)]
-                |r| {
-                    Interleaved::new(rows[r].0.pick(rows[r ^ bit].0, |i| {
-                        if ((i / 2) ^ r) & bit == 0 {
-                            i
-                        } else {
-                            T::Simd::LANES + (i ^ (2 * bit))
-                        }
-                    }))
-                },
-            );
+    // Keep the lane maps independent of the row index. A captured row
+    // can turn a 16-lane pick into an out-of-line array construction.
+    #[inline(always)]
+    fn stage<T: FftScalar, const W: usize, const MASK: usize>(
+        rows: [Interleaved<T>; W],
+    ) -> [Interleaved<T>; W] {
+        // Each complex sample occupies two scalar lanes. The selected
+        // column bit chooses the source row, and the row bit replaces it.
+        #[inline(always)]
+        fn lane<const MASK: usize, const ROW: usize, T: FftScalar>(i: usize) -> usize {
+            if i & MASK == ROW {
+                i
+            } else {
+                T::Simd::LANES + (i ^ MASK)
+            }
         }
+        let bit = MASK / 2;
+        unrolled(
+            #[inline(always)]
+            |r| {
+                let a = rows[r].0;
+                let b = rows[r ^ bit].0;
+                Interleaved::new(if r & bit == 0 {
+                    a.pick(b, lane::<MASK, 0, T>)
+                } else {
+                    a.pick(b, lane::<MASK, MASK, T>)
+                })
+            },
+        )
+    }
+    const { assert!(matches!(W, 2 | 4)) }
+    rows = stage::<T, W, 2>(rows);
+    if W == 4 {
+        rows = stage::<T, W, 4>(rows);
     }
     rows
 }
