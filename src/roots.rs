@@ -1,5 +1,6 @@
 //! Tables of roots of unity.
 use crate::{Complex, FftScalar};
+use core::mem::transmute_copy;
 
 pub(crate) trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
@@ -9,31 +10,27 @@ impl<T: FftScalar, const N: usize> FftRoots<N> for T {
     const VALUES: [Complex<T>; N] = round_all(&Roots::<N>::VALUES);
 }
 
-/// Converts a coefficient in const evaluation, which cannot call trait methods.
+// Unsafe until const traits are stable.
 pub(crate) const fn round<T: FftScalar>(value: f64) -> T {
-    let single = value as f32;
-    // SAFETY: `FftScalar` is sealed. Its only types are f32 and f64, so the size
-    // identifies T.
+    // SAFETY: `FftScalar` is only f32 or f64, so the size identifies T.
     unsafe {
-        match const { size_of::<T>() } {
-            4 => *(&raw const single as *const T),
-            8 => *(&raw const value as *const T),
-            _ => unreachable!(),
+        if size_of::<T>() == 4 {
+            transmute_copy(&(value as f32))
+        } else {
+            transmute_copy(&value)
         }
     }
 }
 
-pub(crate) const fn negated<T: FftScalar>(mut value: T) -> T {
-    let bits = &raw mut value;
+pub(crate) const fn negated<T: FftScalar>(value: T) -> T {
     // SAFETY: As for `round`.
     unsafe {
-        match const { size_of::<T>() } {
-            4 => *(bits as *mut f32) *= -1.0,
-            8 => *(bits as *mut f64) *= -1.0,
-            _ => unreachable!(),
+        if size_of::<T>() == 4 {
+            transmute_copy(&-transmute_copy::<T, f32>(&value))
+        } else {
+            transmute_copy(&-transmute_copy::<T, f64>(&value))
         }
     }
-    value
 }
 
 pub(crate) const fn round_all<T: FftScalar, const N: usize>(
@@ -83,11 +80,10 @@ pub(crate) const fn directed<T: FftScalar, const N: usize, const INVERSE: bool>(
     roots
 }
 
-/// Fills `out` with the first `count` roots of order n. Symmetry keeps the angles
-/// small, which is more accurate and takes the compiler fewer steps.
-pub(crate) const fn fill_roots(out: &mut [Complex<f64>], count: usize, n: usize) {
+/// Fills `out` with the n roots of order n. Symmetry improves accuracy and compile time.
+pub(crate) const fn fill_roots(out: &mut [Complex<f64>], n: usize) {
     let mut k = 0;
-    while k < count {
+    while k < n {
         out[k] = if 2 * k > n {
             let w = out[n - k];
             Complex {
@@ -128,7 +124,7 @@ impl<const N: usize> Roots<N> {
     pub(crate) const VALUES: [Complex<f64>; N] = {
         const { assert!(N >= 1, "FFT root table requires N >= 1") };
         let mut roots = [Complex::new(0.0, 0.0); N];
-        fill_roots(&mut roots, N, N);
+        fill_roots(&mut roots, N);
         roots
     };
 }

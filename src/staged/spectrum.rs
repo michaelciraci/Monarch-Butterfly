@@ -21,7 +21,7 @@ pub(super) const fn spectrum<const N: usize>(
     );
     // The chirp at i is the root at i^2 over 2 * len.
     let mut chirp = [Complex::ZERO; N];
-    fill_roots(roots, 2 * len, 2 * len);
+    fill_roots(roots, 2 * len);
     let (mut i, mut square) = (0, 0);
     while i < len {
         let w = roots[square];
@@ -34,7 +34,7 @@ pub(super) const fn spectrum<const N: usize>(
         square = (square + 2 * i + 1) % (2 * len);
         i += 1;
     }
-    fill_roots(roots, size, size);
+    fill_roots(roots, size);
     forward(a, roots, size);
     forward(b, roots, size);
     let mut i = 0;

@@ -43,7 +43,7 @@ pub(super) const fn schedule<const N: usize>(
     let mut powers = [0; N];
     let mut kernel = [Complex::ZERO; N];
     let mut roots = [Complex::ZERO; N];
-    fill_roots(&mut roots, p, p);
+    fill_roots(&mut roots, p);
     let (mut i, mut value) = (0, 1);
     while i < m {
         powers[i] = value;

@@ -103,7 +103,7 @@ fn run_passes<
 
 const fn roots<T: FftScalar, const N: usize>(n: usize) -> [Complex<T>; N] {
     let mut roots = [Complex::new(0.0, 0.0); N];
-    fill_roots(&mut roots, n, n);
+    fill_roots(&mut roots, n);
     round_all(&roots)
 }
 
