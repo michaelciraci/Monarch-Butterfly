@@ -1,16 +1,13 @@
 //! Chooses the radix of every pass.
-use super::radix::{has_rader, has_radix};
+use super::cost::{CostModel, has_solo};
+use super::radix::has_radix;
 use crate::Complex;
-use crate::factors::{is_prime, radix_sum};
+use crate::factors::is_prime;
 
 pub(super) const MAX_PASSES: usize = 16;
 
 // Nested large primes. Five levels cover every length up to 20,000.
 pub(super) const LEVELS: usize = 5;
-
-const AVX512: bool = cfg!(all(target_arch = "x86_64", target_feature = "avx512f"));
-const VECTOR_BYTES: usize = if AVX512 { 64 } else { 32 };
-const ARM: bool = cfg!(target_arch = "aarch64");
 
 #[derive(Copy, Clone)]
 pub struct Plan {
@@ -55,7 +52,7 @@ pub enum FirstPass {
 
 /// The cheapest radices for n, or None if a factor has no kernel. Samples have `bytes`.
 pub const fn try_plan(n: usize, lanes: usize, bytes: usize) -> Option<Plan> {
-    nested_plan(n, lanes, bytes, LEVELS)
+    nested_plan(n, CostModel { lanes, bytes }, LEVELS)
 }
 
 pub(super) const fn expect_plan<T>(n: usize, lanes: usize) -> Plan {
@@ -79,7 +76,7 @@ struct Best {
 
 /// A shortest path over the divisors of n: each is either a first pass, or a smaller
 /// divisor and one more pass. `levels` limits how deep large primes nest.
-const fn nested_plan(n: usize, lanes: usize, bytes: usize, levels: usize) -> Option<Plan> {
+const fn nested_plan(n: usize, model: CostModel, levels: usize) -> Option<Plan> {
     // More than any length below a million has.
     const MAX_DIVISORS: usize = 256;
     let mut found = [Best {
@@ -95,13 +92,13 @@ const fn nested_plan(n: usize, lanes: usize, bytes: usize, levels: usize) -> Opt
         // can divide n. Skipping to it leaves at most 2 * sqrt(n) candidates.
         len = n / (n / len);
         if n.is_multiple_of(len) {
-            let mut best = best_first(n, len, lanes, bytes, levels);
+            let mut best = best_first(n, len, model, levels);
             let mut i = 0;
             while i < count {
                 let before = found[i];
                 let radix = len / before.len;
                 if len.is_multiple_of(before.len) && before.cost < usize::MAX && has_radix(radix) {
-                    let cost = before.cost + pass_cost(radix, before.len, lanes, bytes);
+                    let cost = before.cost + model.later_pass(radix, before.len);
                     if cost < best.cost {
                         best.cost = cost;
                         best.radix = radix;
@@ -139,7 +136,7 @@ const fn nested_plan(n: usize, lanes: usize, bytes: usize, levels: usize) -> Opt
 }
 
 /// The cheapest single pass for `len` points, as the first pass of length n.
-const fn best_first(n: usize, len: usize, lanes: usize, bytes: usize, levels: usize) -> Best {
+const fn best_first(n: usize, len: usize, model: CostModel, levels: usize) -> Best {
     let mut best = Best {
         len,
         cost: usize::MAX,
@@ -147,15 +144,10 @@ const fn best_first(n: usize, len: usize, lanes: usize, bytes: usize, levels: us
         first: FirstPass::Lanes,
     };
     // This needs a full vector of columns.
-    if len * lanes <= n && has_radix(len) {
-        // Partial groups repeat columns.
-        let columns = n / len;
-        best.cost = cost(len, lanes, bytes) * columns.next_multiple_of(lanes) / columns
-            + 30 * (len.next_multiple_of(lanes) - len) / len
-            + loop_cost(columns, lanes, bytes)
-            + first_cost(len, lanes, bytes);
+    if len * model.lanes <= n && has_radix(len) {
+        best.cost = model.first_pass(n, len);
     }
-    let solo = solo_cost(len) + first_cost(len, lanes, bytes);
+    let solo = model.solo_pass(len);
     if has_solo(len) && solo < best.cost {
         best.cost = solo;
         best.first = FirstPass::Solo;
@@ -163,93 +155,12 @@ const fn best_first(n: usize, len: usize, lanes: usize, bytes: usize, levels: us
     if len > crate::MAX_TUNED_LEN
         && levels > 0
         && is_prime(len)
-        && let Some(inner) = nested_plan(len - 1, lanes, bytes, levels - 1)
+        && let Some(inner) = nested_plan(len - 1, model, levels - 1)
     {
-        // Two inner transforms, a product and three permutations.
-        best.cost = 2 * inner.cost + 700;
+        best.cost = model.large_pass(inner.cost);
         best.first = FirstPass::Large;
     }
     best
-}
-
-const fn has_solo(r: usize) -> bool {
-    r >= 29 && r <= crate::MAX_TUNED_LEN && is_prime(r)
-}
-
-// The costs below are work per point, fitted to timings.
-const fn solo_cost(r: usize) -> usize {
-    560 + 12 * r
-}
-
-// A pass that joins transforms of length `len`.
-const fn pass_cost(r: usize, len: usize, lanes: usize, bytes: usize) -> usize {
-    // Padded copies stall.
-    if len < lanes {
-        return 5 * cost(r, lanes, bytes);
-    }
-    // These cannot stay split between passes.
-    let joined = if ARM && !len.is_multiple_of(lanes) {
-        40
-    } else {
-        0
-    };
-    let work = cost(r, lanes, bytes) * len.next_multiple_of(lanes) / len
-        + loop_cost(len, lanes, bytes)
-        + joined;
-    // Rows this far apart share cache sets.
-    let (way, ways) = if ARM { (16384, 4) } else { (4096, 8) };
-    if (len * bytes).is_multiple_of(way) && r > ways {
-        work * 3 / 2
-    } else {
-        work
-    }
-}
-
-// Arithmetic, a twiddle, a load and a store, plus a charge for values that do not
-// fit in registers.
-const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
-    let registers = if ARM || AVX512 { 32 } else { 16 };
-    let reloads = if !is_interleaved(lanes, bytes) {
-        let composite = r.is_multiple_of(2) || ARM && !is_prime(r);
-        let long = if lanes > 1 && r >= 16 && composite {
-            60
-        } else {
-            0
-        };
-        40 * (2 * r + 2).saturating_sub(registers) / r + long
-    } else if r + 2 <= registers {
-        0
-    } else if r.is_multiple_of(2) || has_rader(r) {
-        32
-    } else {
-        280 * (r + 2 - registers) / r
-    };
-    let short = if lanes > 1 && r == 2 { 10 } else { 0 };
-    20 * radix_sum(r) + 60 + reloads + short
-}
-
-// Decides between orders of the same radices.
-const fn first_cost(r: usize, lanes: usize, bytes: usize) -> usize {
-    if is_interleaved(lanes, bytes) {
-        if r == 16 { 10 } else { 0 }
-    } else if lanes * bytes == VECTOR_BYTES && (r == 4 || has_solo(r)) {
-        5
-    } else {
-        0
-    }
-}
-
-// Starting the loop over the columns.
-const fn loop_cost(columns: usize, lanes: usize, bytes: usize) -> usize {
-    if is_interleaved(lanes, bytes) {
-        30 / columns
-    } else {
-        0
-    }
-}
-
-const fn is_interleaved(lanes: usize, bytes: usize) -> bool {
-    cfg!(all(target_arch = "x86_64", target_feature = "avx")) && lanes * bytes == VECTOR_BYTES
 }
 
 #[cfg(test)]

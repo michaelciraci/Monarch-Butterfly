@@ -15,6 +15,7 @@ use later_passes::{later_passes, run_later};
 use plan::expect_plan;
 
 mod convolution;
+mod cost;
 mod first_pass;
 mod lanes;
 mod large;
