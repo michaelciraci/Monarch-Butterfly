@@ -1,6 +1,6 @@
 //! One short transform in every SIMD lane.
 use super::lanes::StageVector;
-use crate::butterflies::{has_butterfly, inlined_butterfly as butterfly};
+use crate::butterflies::{butterfly, has_butterfly};
 use crate::factors::{Below, is_prime};
 use crate::primes::Rader;
 use crate::simd::ComplexVector;

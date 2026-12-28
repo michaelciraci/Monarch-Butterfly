@@ -59,59 +59,30 @@ pub(crate) fn butterfly<
 >(
     at: F,
 ) -> [V; R] {
-    // A closure, so that LLVM may share the arithmetic between callers.
+    // Selected in a const block, so that only one butterfly is compiled. LLVM did not
+    // always inline closures as arms.
     let run: fn(F) -> [V; R] = const {
-        |at| {
-            let run = const { catalogue::<V, ROOTS, INVERSE, R, false, F>() };
-            run(at)
+        match R {
+            2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 12 | 16 | 25 => short::<V, ROOTS, INVERSE, R, F>,
+            14 => coprime::<V, ROOTS, INVERSE, R, 2, 7, F>,
+            15 => coprime::<V, ROOTS, INVERSE, R, 3, 5, F>,
+            18 => coprime::<V, ROOTS, INVERSE, R, 2, 9, F>,
+            20 => coprime::<V, ROOTS, INVERSE, R, 4, 5, F>,
+            21 => coprime::<V, ROOTS, INVERSE, R, 3, 7, F>,
+            24 => coprime::<V, ROOTS, INVERSE, R, 3, 8, F>,
+            28 => coprime::<V, ROOTS, INVERSE, R, 4, 7, F>,
+            7 => odd::<V, ROOTS, INVERSE, R, 3, F>,
+            11 => odd::<V, ROOTS, INVERSE, R, 5, F>,
+            13 => odd::<V, ROOTS, INVERSE, R, 6, F>,
+            17 => odd::<V, ROOTS, INVERSE, R, 8, F>,
+            19 => odd::<V, ROOTS, INVERSE, R, 9, F>,
+            23 => odd::<V, ROOTS, INVERSE, R, 11, F>,
+            29 => odd::<V, ROOTS, INVERSE, R, 14, F>,
+            31 => odd::<V, ROOTS, INVERSE, R, 15, F>,
+            _ => panic!("no butterfly of this length"),
         }
     };
     run(at)
-}
-
-#[inline(always)]
-pub(crate) fn inlined_butterfly<
-    V: ComplexVector,
-    const ROOTS: usize,
-    const INVERSE: bool,
-    const R: usize,
-    F: Fn(usize) -> V,
->(
-    at: F,
-) -> [V; R] {
-    let run = const { catalogue::<V, ROOTS, INVERSE, R, true, F>() };
-    run(at)
-}
-
-/// Call this in a const block, so that only one butterfly is compiled. LLVM did not
-/// always inline closures as arms.
-const fn catalogue<
-    V: ComplexVector,
-    const ROOTS: usize,
-    const INVERSE: bool,
-    const R: usize,
-    const UNROLL: bool,
-    F: Fn(usize) -> V,
->() -> fn(F) -> [V; R] {
-    match R {
-        2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 12 | 16 | 25 => short::<V, ROOTS, INVERSE, R, UNROLL, F>,
-        14 => coprime::<V, ROOTS, INVERSE, R, 2, 7, F>,
-        15 => coprime::<V, ROOTS, INVERSE, R, 3, 5, F>,
-        18 => coprime::<V, ROOTS, INVERSE, R, 2, 9, F>,
-        20 => coprime::<V, ROOTS, INVERSE, R, 4, 5, F>,
-        21 => coprime::<V, ROOTS, INVERSE, R, 3, 7, F>,
-        24 => coprime::<V, ROOTS, INVERSE, R, 3, 8, F>,
-        28 => coprime::<V, ROOTS, INVERSE, R, 4, 7, F>,
-        7 => odd::<V, ROOTS, INVERSE, R, 3, F>,
-        11 => odd::<V, ROOTS, INVERSE, R, 5, F>,
-        13 => odd::<V, ROOTS, INVERSE, R, 6, F>,
-        17 => odd::<V, ROOTS, INVERSE, R, 8, F>,
-        19 => odd::<V, ROOTS, INVERSE, R, 9, F>,
-        23 => odd::<V, ROOTS, INVERSE, R, 11, F>,
-        29 => odd::<V, ROOTS, INVERSE, R, 14, F>,
-        31 => odd::<V, ROOTS, INVERSE, R, 15, F>,
-        _ => panic!("no butterfly of this length"),
-    }
 }
 
 #[inline(always)]
@@ -120,7 +91,6 @@ fn short<
     const ROOTS: usize,
     const INVERSE: bool,
     const R: usize,
-    const UNROLL: bool,
     F: Fn(usize) -> V,
 >(
     at: F,
@@ -132,24 +102,24 @@ fn short<
         }
         3 => resize(three::<_, INVERSE>(at(0), at(1), at(2))),
         4 => resize(four::<_, INVERSE>(unrolled(at))),
-        5 => resize(five::<_, ROOTS, INVERSE>(collect::<_, _, UNROLL>(at))),
-        6 => resize(six::<_, INVERSE>(collect::<_, _, UNROLL>(at))),
-        8 => resize(eight::<_, INVERSE>(collect::<_, _, UNROLL>(at))),
-        9 => resize(nine::<_, ROOTS, INVERSE>(collect::<_, _, UNROLL>(at))),
+        5 => resize(five::<_, ROOTS, INVERSE>(unrolled(at))),
+        6 => resize(six::<_, INVERSE>(unrolled(at))),
+        8 => resize(eight::<_, INVERSE>(unrolled(at))),
+        9 => resize(nine::<_, ROOTS, INVERSE>(unrolled(at))),
         10 => resize(ten::<_, ROOTS, INVERSE>(at)),
         12 => resize(twelve::<_, INVERSE>(at)),
         16 => {
-            let rows = collect::<_, _, UNROLL>(
+            let rows = unrolled(
                 #[inline(always)]
                 |i| {
-                    collect::<_, _, UNROLL>(
+                    unrolled(
                         #[inline(always)]
                         |j| at(4 * i + j),
                     )
                 },
             );
             let bins = sixteen::<_, ROOTS, INVERSE>(rows);
-            resize(collect::<_, 16, UNROLL>(|k| bins[k % 2][k / 2]))
+            resize(unrolled::<_, 16>(|k| bins[k % 2][k / 2]))
         }
         25 => resize(twenty_five::<_, ROOTS, INVERSE>(at)),
         _ => unreachable!(),
@@ -512,13 +482,8 @@ fn resize<V: Copy, const FROM: usize, const TO: usize>(bins: [V; FROM]) -> [V; T
     *bins.first_chunk().unwrap()
 }
 
-// LLVM does not always inline `from_fn`.
-#[inline(always)]
-fn collect<V: Copy, const K: usize, const UNROLL: bool>(at: impl Fn(usize) -> V) -> [V; K] {
-    if UNROLL { unrolled(at) } else { from_fn(at) }
-}
-
-// Constant indices let LLVM fold the twiddles.
+// Unlike `from_fn`, LLVM always inlines this, and folds the twiddles of constant
+// indices.
 #[inline(always)]
 pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
     const { assert!(K > 0 && K <= 31) }
