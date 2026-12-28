@@ -74,7 +74,7 @@ const fn route<T: FftScalar>(n: usize) -> Route {
 
 pub(crate) type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N]);
 
-// Selected in a const block, so that only one function is compiled.
+// Selected in a const block: the other arms would fail their const asserts for this N.
 pub(crate) const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() -> Kernel<T, N> {
     match route::<T>(N) {
         Route::Identity => identity::<N, T>,

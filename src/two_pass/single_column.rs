@@ -1,6 +1,6 @@
 //! One column at a time, with the matrix in the output.
 use super::schedule::height;
-use crate::butterflies::butterfly;
+use crate::butterflies::{butterfly, unrolled};
 use crate::planner::Kernel;
 use crate::roots::{directed, spread};
 use crate::simd::Interleaved;
@@ -40,7 +40,8 @@ fn transform<
         table
     };
     for column in 0..WIDTH {
-        let bins = butterfly::<_, N, INVERSE, HEIGHT>(|i| load(&input[i * WIDTH + column]));
+        let bins =
+            butterfly::<_, N, INVERSE, HEIGHT>(unrolled(|i| load(&input[i * WIDTH + column])));
         for (i, bin) in bins.into_iter().enumerate() {
             let index = column * HEIGHT + i;
             let value = if i == 0 {
@@ -53,7 +54,7 @@ fn transform<
         }
     }
     for bin in 0..HEIGHT {
-        let bins = butterfly::<_, N, INVERSE, WIDTH>(|i| load(&output[i * HEIGHT + bin]));
+        let bins = butterfly::<_, N, INVERSE, WIDTH>(unrolled(|i| load(&output[i * HEIGHT + bin])));
         for (i, value) in bins.into_iter().enumerate() {
             output[i * HEIGHT + bin] = value.0.first_sample();
         }

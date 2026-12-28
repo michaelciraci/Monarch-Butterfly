@@ -1,6 +1,6 @@
 //! One short transform in every SIMD lane.
 use super::lanes::StageVector;
-use crate::butterflies::{butterfly, has_butterfly};
+use crate::butterflies::{butterfly, has_butterfly, unrolled};
 use crate::factors::{Below, is_prime};
 use crate::primes::Rader;
 use crate::simd::ComplexVector;
@@ -122,7 +122,7 @@ fn whole_butterfly<V: ComplexVector, const R: usize, const INVERSE: bool, IO: Po
 // Iterates by reference, because LLVM copies long arrays taken by value.
 #[inline(always)]
 fn single_stage<V: ComplexVector, const R: usize, const INVERSE: bool>(io: &mut impl Port<V>) {
-    let bins = butterfly::<_, R, INVERSE, R>(|i| io.read(i));
+    let bins = butterfly::<_, R, INVERSE, R>(unrolled(|i| io.read(i)));
     for (k, &v) in bins.iter().enumerate() {
         io.write(k, v);
     }
@@ -157,7 +157,9 @@ fn columns<
 ) -> &[V; R] {
     const { assert!(P * Q == R) }
     for (j, row) in work.as_chunks_mut::<P>().0.iter_mut().enumerate() {
-        row.write_copy_of_slice(&butterfly::<_, R, INVERSE, P>(|i| read(i * Q + j)));
+        row.write_copy_of_slice(&butterfly::<_, R, INVERSE, P>(unrolled(|i| {
+            read(i * Q + j)
+        })));
     }
     // SAFETY: Each of the Q columns wrote P values, and P * Q == R.
     unsafe { written(work) }
@@ -184,14 +186,14 @@ fn join<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, c
     read: impl Fn(usize) -> V,
 ) -> [V; Q] {
     if u == 0 {
-        return butterfly::<_, R, INVERSE, Q>(read);
+        return butterfly::<_, R, INVERSE, Q>(unrolled(read));
     }
     let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
     let roots = &table[u];
-    butterfly::<_, R, INVERSE, Q>(|j| {
+    butterfly::<_, R, INVERSE, Q>(unrolled(|j| {
         let x = read(j);
         if j == 0 { x } else { x.mul_root(roots[j]) }
-    })
+    }))
 }
 
 /// Rows u of w^(u * j), to join Q transforms of length P.

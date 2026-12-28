@@ -140,10 +140,10 @@ fn transform<
             } else {
                 first_group + SAMPLES * (group - 1)
             };
-            let bins = butterfly::<_, N, INVERSE, HEIGHT>(
+            let bins = butterfly::<_, N, INVERSE, HEIGHT>(unrolled(
                 #[inline(always)]
                 |row| load_from::<T, V, SAMPLES>(input, row * WIDTH + first_column),
-            );
+            ));
             let rows: [_; HEIGHT] = unrolled(
                 #[inline(always)]
                 |row| {
@@ -170,7 +170,7 @@ fn transform<
     unrolled::<(), TILES>(
         #[inline(always)]
         |tile| {
-            let bins = butterfly::<_, N, INVERSE, WIDTH>(
+            let bins = butterfly::<_, N, INVERSE, WIDTH>(unrolled(
                 #[inline(always)]
                 |column| {
                     if column < first_group {
@@ -180,7 +180,7 @@ fn transform<
                         tiles[1 + rest / SAMPLES][tile][rest % SAMPLES]
                     }
                 },
-            );
+            ));
             let row = first_row(tile, HEIGHT, SAMPLES);
             unrolled::<(), WIDTH>(
                 #[inline(always)]
