@@ -8,6 +8,10 @@ on:
       sizes:
         description: Up to 20 lengths
         default: '8,16,20,32,48,64,80,96,100,128,192,256,512,1024,2048,4096'
+      batch_sweep:
+        description: Run the fixed batch and vectorization sweep instead of the single FFT benchmarks
+        type: boolean
+        default: false
       short_plans:
         description: Also compare f32 decompositions for 16, 32, 48 and 80
         type: boolean
@@ -48,10 +52,25 @@ jobs:
           if grep -qFx 'target_feature="avx512f"' "$RUNNER_TEMP/results/compiler.txt"; then
             echo 'avx512=true' >> "$GITHUB_OUTPUT"
           else
-            echo 'No AVX-512. Nothing was measured.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'No AVX-512 on this runner.' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Compare vectorization across batches
+        if: inputs.batch_sweep
+        shell: bash
+        run: |
+          rustc --print cfg -C target-cpu=native > "$RUNNER_TEMP/results/host.cfg"
+          cargo generate-lockfile
+          for backend in avx2 avx512f; do
+            if grep -qx "target_feature=\"$backend\"" "$RUNNER_TEMP/results/host.cfg"; then
+              out="$RUNNER_TEMP/results/$backend"
+              scripts/batch-sweep.sh "$backend" "$out"
+              echo "#### $backend" >> "$GITHUB_STEP_SUMMARY"
+              cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+              echo >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
       - name: Build Monarch with AVX2 and AVX-512F
-        if: steps.cpu.outputs.avx512
+        if: steps.cpu.outputs.avx512 && !inputs.batch_sweep
         shell: bash
         run: |
           [[ "$TRIALS" =~ ^[1-9][0-9]*$ ]] || { echo 'Expected a positive trial count'; exit 1; }
@@ -67,7 +86,7 @@ jobs:
             cp "$(cat "$RUNNER_TEMP/$side.path")" "$RUNNER_TEMP/$side-fft"
           done
       - name: Time Monarch in alternating order
-        if: steps.cpu.outputs.avx512
+        if: steps.cpu.outputs.avx512 && !inputs.batch_sweep
         shell: bash
         run: |
           cd "$RUNNER_TEMP/results"
@@ -103,7 +122,7 @@ jobs:
               print(f'\n{precision} geometric mean time ratio **{geometric_mean(values):.3f}**. AVX-512F won {sum(r < 1 for r in values)}/{len(values)} cases.')
           EOF
       - name: Compare short f32 plans
-        if: steps.cpu.outputs.avx512 && inputs.short_plans
+        if: steps.cpu.outputs.avx512 && !inputs.batch_sweep && inputs.short_plans
         shell: bash
         env:
           RUSTFLAGS: "-C target-cpu=x86-64-v3 -C target-feature=+avx512f"

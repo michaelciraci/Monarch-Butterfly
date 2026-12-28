@@ -19,6 +19,8 @@
 //! "constant evaluation is taking a long time" diagnostic. If that happens,
 //! add `#![allow(long_running_const_eval)]` to your crate.
 
+#[cfg(all(test, batch_sweep))]
+mod batch_sweep;
 mod butterflies;
 mod factors;
 mod planner;
