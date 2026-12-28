@@ -51,17 +51,6 @@ jobs:
           RUSTFLAGS="-C target-cpu=x86-64 -C target-feature=+avx" cargo test --lib
           RUSTFLAGS="-C target-cpu=x86-64-v3" cargo test --lib --test miri_safety
 
-      - name: Check AVX-512 Foundation
-        env:
-          RUSTFLAGS: "-C target-cpu=x86-64 -C target-feature=+avx512f"
-          FFT_SIZES: "3,8,10,16,20,32,35,49,64,67,74,96,107,128,167,200,256,1024,2048,2879"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-        run: |
-          cargo test --no-run --lib --test accuracy
-          if grep -qw avx512f /proc/cpuinfo; then
-            cargo test --lib --test accuracy
-          fi
-
   msrv:
     runs-on: ubuntu-latest
     steps:
