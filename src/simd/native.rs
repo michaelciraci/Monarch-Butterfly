@@ -224,6 +224,8 @@ mod sse2 {
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+// AVX-512 only uses F32.
+#[cfg_attr(target_feature = "avx512f", allow(dead_code))]
 mod avx {
     use super::{sse2, *};
     use core::arch::x86_64::*;
@@ -238,7 +240,6 @@ mod avx {
         transpose transpose8,
         transpose_samples transpose_samples4,
         pair_halves _mm256_permute2f128_ps::<0x20>, _mm256_permute2f128_ps::<0x31>);
-    #[cfg(not(target_feature = "avx512f"))]
     vector!(F64: f64, 4, __m256d, narrow sse2::F64,
         _mm256_add_pd, _mm256_sub_pd, _mm256_mul_pd, _mm256_set1_pd,
         splat_sample |x: *const Complex<f64>| {
@@ -264,7 +265,6 @@ mod avx {
         [a, b, c, d, e, f, g, h]
     }
 
-    #[cfg(not(target_feature = "avx512f"))]
     #[inline(always)]
     fn transpose4([a, b, c, d]: [F64; 4]) -> [F64; 4] {
         let (a, c) = a.pair_halves(c);
@@ -289,7 +289,6 @@ mod avx {
         [a, b, c, d]
     }
 
-    #[cfg(not(target_feature = "avx512f"))]
     #[inline(always)]
     fn square_of_halves([a, b]: [F64; 2]) -> [F64; 2] {
         let (a, b) = a.pair_halves(b);

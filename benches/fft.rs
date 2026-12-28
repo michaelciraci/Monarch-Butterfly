@@ -70,18 +70,12 @@ fn compare<T: FftScalar + FftNum, const N: usize, const INVERSE: bool>(trial: Op
         cast(1e-8)
     };
 
-    // The AVX-512 workflow compares two Monarch binaries. Keep RustFFT's
-    // expected output above, but exclude it from the timing loop and CSV.
-    let monarch_only = trial.is_some() && std::env::var_os("FFT_MONARCH_ONLY").is_some();
     let mut times = [0.0; 2];
     let mut order = [0, 1];
     if trial.unwrap_or_default() % 2 == 1 {
         order.reverse();
     }
     for library in order {
-        if monarch_only && library == 1 {
-            continue;
-        }
         output.0.fill(zero);
         times[library] = if library == 0 {
             measure(&input.0, &mut output.0, |x, y| {
@@ -106,9 +100,7 @@ fn compare<T: FftScalar + FftNum, const N: usize, const INVERSE: bool>(trial: Op
     let [monarch, rustfft] = times;
     let precision = std::any::type_name::<T>();
     let direction = if INVERSE { "inverse" } else { "forward" };
-    if monarch_only {
-        println!("{N},{precision},{direction},{monarch:.6}");
-    } else if trial.is_some() {
+    if trial.is_some() {
         println!("{N},{precision},{direction},{monarch:.6},{rustfft:.6}");
     } else {
         println!(

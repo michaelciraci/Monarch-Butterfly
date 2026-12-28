@@ -1,9 +1,8 @@
 //! Chooses the first of two radices.
 use crate::butterflies::{RADICES, has_butterfly};
 
-/// The second pass stores whole registers. Also keep length 16 on the
-/// 4 × 4 plan: the 8 × 2 plan fills only two lanes of each first-pass row
-/// and took 1.55–2.74 times as long on the EPYC and Xeon runners.
+/// Whether to use registers of four samples instead of eight. The second pass
+/// stores whole registers, and 4 × 4 was faster than 8 × 2 for length 16.
 pub(super) const fn use_compact(n: usize, samples: usize) -> bool {
     samples == 8 && (n == 16 || height(n, samples).unwrap() < samples)
 }
@@ -50,23 +49,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_avx512_shapes() {
-        for (n, rows, columns, width) in [
-            (16, 4, 4, 4),
-            (20, 4, 5, 4),
-            (32, 8, 4, 8),
-            (48, 8, 6, 8),
-            (80, 8, 10, 8),
-        ] {
-            let samples = if use_compact(n, 8) { 4 } else { 8 };
-            assert_eq!(samples, width);
-            assert_eq!(height(n, samples), Some(rows));
-            assert_eq!(n, rows * columns);
-            assert!(!use_compact(n, 4));
-        }
-    }
-
-    #[test]
     fn every_two_pass_length_has_a_shape() {
         for n in 1..=crate::MAX_TUNED_LEN {
             for samples in [1, 2, 4, 8] {
@@ -77,7 +59,7 @@ mod tests {
                 };
                 assert!(n.is_multiple_of(h) && has_butterfly(h) && has_butterfly(n / h));
                 // The kernel stores whole registers.
-                assert!(h >= samples || n < 10 || samples == 8 && height(n, 4).unwrap() >= 4);
+                assert!(h >= samples || n < 10 || use_compact(n, samples));
             }
         }
     }

@@ -13,9 +13,8 @@ use core::mem::MaybeUninit;
 use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
 
-/// Upper bound for coefficient tables, including the last partial register.
-pub(crate) const MAX_LANES: usize = if cfg!(all(target_arch = "x86_64", target_feature = "avx512f"))
-{
+/// Lanes of the widest vector, f32 on AVX.
+pub(crate) const MAX_LANES: usize = if cfg!(target_feature = "avx512f") {
     16
 } else {
     8
@@ -98,8 +97,7 @@ pub trait Vector<T: Arithmetic>:
     }
 }
 
-/// The sample in lane i after `split_lanes`. The unpack instructions in
-/// `join_lanes` undo this permutation, even for four 128-bit chunks.
+/// The sample in lane i after `split_lanes`. `join_lanes` undoes it.
 pub(crate) const fn lane_order(i: usize, lanes: usize, half: usize) -> usize {
     let run = half / 2;
     i / half * run + i % half / run * (lanes / 2) + i % run
