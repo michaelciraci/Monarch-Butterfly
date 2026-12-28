@@ -6,7 +6,7 @@
 use crate::Complex;
 use crate::primes::Rader;
 use crate::primes::cyclic::{self, CyclicRoots};
-use crate::roots::{round_all, spread_all};
+use crate::roots::{from_f64_all, spread_all};
 use crate::staged::{Convolution, Powers, StagedTables, Tables, stage_roots};
 
 /// Other crates cannot name this trait, which seals `FftScalar`.
@@ -53,13 +53,13 @@ macro_rules! implement {
             #[inline(always)]
             fn rader_kernel<const N: usize, const M: usize, const INVERSE: bool>()
             -> &'static [[Complex<Self>; M]; 2] {
-                const { &spread_all(&round_all::<$t, M>(&Rader::<N, INVERSE>::spectrum::<M>())) }
+                const { &spread_all(&from_f64_all::<$t, M>(&Rader::<N, INVERSE>::spectrum::<M>())) }
             }
 
             #[inline(always)]
             fn rader_spectrum<const N: usize, const M: usize, const INVERSE: bool>()
             -> &'static [Complex<Self>; M] {
-                const { &round_all::<$t, M>(&Rader::<N, INVERSE>::spectrum::<M>()) }
+                const { &from_f64_all::<$t, M>(&Rader::<N, INVERSE>::spectrum::<M>()) }
             }
 
             #[inline(always)]

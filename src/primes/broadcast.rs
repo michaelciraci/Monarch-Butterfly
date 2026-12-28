@@ -4,7 +4,7 @@
 //! register and only the coefficients differ by lane.
 use crate::butterflies::unrolled;
 use crate::planner::Kernel;
-use crate::roots::{Roots, round};
+use crate::roots::{Roots, from_f64};
 use crate::simd::MAX_LANES;
 use crate::{Complex, FftScalar, Vector};
 
@@ -135,13 +135,13 @@ fn coefficients<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>
     let root = |lane: usize| Roots::<N>::VALUES[pair * (bin + lane / 2) % N];
     let cos: [T; MAX_LANES] = core::array::from_fn(
         #[inline(always)]
-        |lane| round::<T>(root(lane).re),
+        |lane| from_f64::<T>(root(lane).re),
     );
     let sin: [T; MAX_LANES] = core::array::from_fn(
         #[inline(always)]
         |lane| {
             let sin = root(lane).im;
-            round::<T>(if (lane % 2 == 1) == INVERSE {
+            from_f64::<T>(if (lane % 2 == 1) == INVERSE {
                 sin
             } else {
                 -sin

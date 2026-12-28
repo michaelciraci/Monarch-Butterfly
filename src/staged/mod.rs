@@ -3,7 +3,7 @@
 //! The first pass reads the input in digit-reversed order and transposes. Later
 //! passes run in place on W adjacent columns. Short transforms specialize the
 //! first few passes for their length. Longer ones share kernels by radix.
-use crate::roots::{fill_roots, round_all};
+use crate::roots::{fill_roots, from_f64_all};
 use crate::simd::{Interleaved, Split};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, Vector};
@@ -105,7 +105,7 @@ fn run_passes<
 const fn roots<T: FftScalar, const N: usize>(n: usize) -> [Complex<T>; N] {
     let mut roots = [Complex::new(0.0, 0.0); N];
     fill_roots(&mut roots, n);
-    round_all(&roots)
+    from_f64_all(&roots)
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use super::later_passes::{later_passes, run_later};
 use super::plan::{FirstPass, LEVELS, expect_plan};
 use super::{StagedTables, Tables, roots};
 use crate::factors::largest_factor;
-use crate::roots::round_all;
+use crate::roots::from_f64_all;
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
 use core::marker::PhantomData;
@@ -125,7 +125,7 @@ impl<
     const CONVOLUTION: Convolution<T, N> = {
         let schedule = &Self::SCHEDULE;
         let inner = Large::<T, V, Next, W, N, false>::inner;
-        Convolution::new(schedule, round_all(&schedule.factors), inner)
+        Convolution::new(schedule, from_f64_all(&schedule.factors), inner)
     };
 }
 

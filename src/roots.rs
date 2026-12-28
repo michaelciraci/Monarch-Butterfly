@@ -1,45 +1,48 @@
 //! Tables of roots of unity.
 use crate::{Complex, FftScalar};
-use core::mem::transmute_copy;
 
 pub(crate) trait FftRoots<const N: usize>: FftScalar {
     const VALUES: [Complex<Self>; N];
 }
 
 impl<T: FftScalar, const N: usize> FftRoots<N> for T {
-    const VALUES: [Complex<T>; N] = round_all(&Roots::<N>::VALUES);
+    const VALUES: [Complex<T>; N] = from_f64_all(&Roots::<N>::VALUES);
 }
 
 // Unsafe until const traits are stable.
-pub(crate) const fn round<T: FftScalar>(value: f64) -> T {
+// Function calls such as `transmute_copy` would slow const evaluation of long tables.
+pub(crate) const fn from_f64<T: FftScalar>(value: f64) -> T {
+    let single = value as f32;
     // SAFETY: `FftScalar` is only f32 or f64, so the size identifies T.
     unsafe {
-        if size_of::<T>() == 4 {
-            transmute_copy(&(value as f32))
+        if const { size_of::<T>() == 4 } {
+            *(&raw const single as *const T)
         } else {
-            transmute_copy(&value)
+            *(&raw const value as *const T)
         }
     }
 }
 
-pub(crate) const fn negated<T: FftScalar>(value: T) -> T {
-    // SAFETY: As for `round`.
+pub(crate) const fn negated<T: FftScalar>(mut value: T) -> T {
+    let bits = &raw mut value;
+    // SAFETY: As for `from_f64`.
     unsafe {
-        if size_of::<T>() == 4 {
-            transmute_copy(&-transmute_copy::<T, f32>(&value))
+        if const { size_of::<T>() == 4 } {
+            *(bits as *mut f32) *= -1.0;
         } else {
-            transmute_copy(&-transmute_copy::<T, f64>(&value))
+            *(bits as *mut f64) *= -1.0;
         }
     }
+    value
 }
 
-pub(crate) const fn round_all<T: FftScalar, const N: usize>(
+pub(crate) const fn from_f64_all<T: FftScalar, const N: usize>(
     values: &[Complex<f64>; N],
 ) -> [Complex<T>; N] {
-    let mut out = [Complex::new(round(0.0), round(0.0)); N];
+    let mut out = [Complex::new(from_f64(0.0), from_f64(0.0)); N];
     let mut i = 0;
     while i < N {
-        out[i] = Complex::new(round(values[i].re), round(values[i].im));
+        out[i] = Complex::new(from_f64(values[i].re), from_f64(values[i].im));
         i += 1;
     }
     out
