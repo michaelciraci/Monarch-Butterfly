@@ -60,32 +60,32 @@ pub(crate) fn butterfly<
 ) -> [V; R] {
     // Every arm has to compile for every R, so the lengths are literals.
     match R {
-        2 => resize(two(x[0], x[1])),
-        3 => resize(three::<_, INVERSE>(x[0], x[1], x[2])),
-        4 => resize(four::<_, INVERSE>(resize(x))),
-        5 => resize(five::<_, ROOTS, INVERSE>(resize(x))),
-        6 => resize(six::<_, INVERSE>(resize(x))),
-        7 => resize(odd::<_, ROOTS, INVERSE, 7, { 7 / 2 }>(resize(x))),
-        8 => resize(eight::<_, INVERSE>(resize(x))),
-        9 => resize(nine::<_, ROOTS, INVERSE>(resize(x))),
-        10 => resize(ten::<_, ROOTS, INVERSE>(resize(x))),
-        11 => resize(odd::<_, ROOTS, INVERSE, 11, { 11 / 2 }>(resize(x))),
-        12 => resize(twelve::<_, INVERSE>(resize(x))),
-        13 => resize(odd::<_, ROOTS, INVERSE, 13, { 13 / 2 }>(resize(x))),
-        14 => resize(coprime::<_, ROOTS, INVERSE, 14, 2, 7>(resize(x))),
-        15 => resize(coprime::<_, ROOTS, INVERSE, 15, 3, 5>(resize(x))),
-        16 => resize(sixteen::<_, ROOTS, INVERSE>(resize(x))),
-        17 => resize(odd::<_, ROOTS, INVERSE, 17, { 17 / 2 }>(resize(x))),
-        18 => resize(coprime::<_, ROOTS, INVERSE, 18, 2, 9>(resize(x))),
-        19 => resize(odd::<_, ROOTS, INVERSE, 19, { 19 / 2 }>(resize(x))),
-        20 => resize(coprime::<_, ROOTS, INVERSE, 20, 4, 5>(resize(x))),
-        21 => resize(coprime::<_, ROOTS, INVERSE, 21, 3, 7>(resize(x))),
-        23 => resize(odd::<_, ROOTS, INVERSE, 23, { 23 / 2 }>(resize(x))),
-        24 => resize(coprime::<_, ROOTS, INVERSE, 24, 3, 8>(resize(x))),
-        25 => resize(twenty_five::<_, ROOTS, INVERSE>(resize(x))),
-        28 => resize(coprime::<_, ROOTS, INVERSE, 28, 4, 7>(resize(x))),
-        29 => resize(odd::<_, ROOTS, INVERSE, 29, { 29 / 2 }>(resize(x))),
-        31 => resize(odd::<_, ROOTS, INVERSE, 31, { 31 / 2 }>(resize(x))),
+        2 => same_len(two(x[0], x[1])),
+        3 => same_len(three::<_, INVERSE>(x[0], x[1], x[2])),
+        4 => same_len(four::<_, INVERSE>(same_len(x))),
+        5 => same_len(five::<_, ROOTS, INVERSE>(same_len(x))),
+        6 => same_len(six::<_, INVERSE>(same_len(x))),
+        7 => same_len(odd::<_, ROOTS, INVERSE, 7, { 7 / 2 }>(same_len(x))),
+        8 => same_len(eight::<_, INVERSE>(same_len(x))),
+        9 => same_len(nine::<_, ROOTS, INVERSE>(same_len(x))),
+        10 => same_len(ten::<_, ROOTS, INVERSE>(same_len(x))),
+        11 => same_len(odd::<_, ROOTS, INVERSE, 11, { 11 / 2 }>(same_len(x))),
+        12 => same_len(twelve::<_, INVERSE>(same_len(x))),
+        13 => same_len(odd::<_, ROOTS, INVERSE, 13, { 13 / 2 }>(same_len(x))),
+        14 => same_len(coprime::<_, ROOTS, INVERSE, 14, 2, 7>(same_len(x))),
+        15 => same_len(coprime::<_, ROOTS, INVERSE, 15, 3, 5>(same_len(x))),
+        16 => same_len(sixteen::<_, ROOTS, INVERSE>(same_len(x))),
+        17 => same_len(odd::<_, ROOTS, INVERSE, 17, { 17 / 2 }>(same_len(x))),
+        18 => same_len(coprime::<_, ROOTS, INVERSE, 18, 2, 9>(same_len(x))),
+        19 => same_len(odd::<_, ROOTS, INVERSE, 19, { 19 / 2 }>(same_len(x))),
+        20 => same_len(coprime::<_, ROOTS, INVERSE, 20, 4, 5>(same_len(x))),
+        21 => same_len(coprime::<_, ROOTS, INVERSE, 21, 3, 7>(same_len(x))),
+        23 => same_len(odd::<_, ROOTS, INVERSE, 23, { 23 / 2 }>(same_len(x))),
+        24 => same_len(coprime::<_, ROOTS, INVERSE, 24, 3, 8>(same_len(x))),
+        25 => same_len(twenty_five::<_, ROOTS, INVERSE>(same_len(x))),
+        28 => same_len(coprime::<_, ROOTS, INVERSE, 28, 4, 7>(same_len(x))),
+        29 => same_len(odd::<_, ROOTS, INVERSE, 29, { 29 / 2 }>(same_len(x))),
+        31 => same_len(odd::<_, ROOTS, INVERSE, 31, { 31 / 2 }>(same_len(x))),
         _ => panic!("no butterfly of this length"),
     }
 }
@@ -140,13 +140,13 @@ fn factor<V: ComplexVector, const ROOTS: usize, const INVERSE: bool, const R: us
     x: [V; R],
 ) -> [V; R] {
     match R {
-        2 => resize(two(x[0], x[1])),
-        3 => resize(three::<_, INVERSE>(x[0], x[1], x[2])),
-        4 => resize(four::<_, INVERSE>(resize(x))),
-        5 => resize(five::<_, ROOTS, INVERSE>(resize(x))),
-        7 => resize(odd::<_, ROOTS, INVERSE, 7, { 7 / 2 }>(resize(x))),
-        8 => resize(eight::<_, INVERSE>(resize(x))),
-        9 => resize(nine::<_, ROOTS, INVERSE>(resize(x))),
+        2 => same_len(two(x[0], x[1])),
+        3 => same_len(three::<_, INVERSE>(x[0], x[1], x[2])),
+        4 => same_len(four::<_, INVERSE>(same_len(x))),
+        5 => same_len(five::<_, ROOTS, INVERSE>(same_len(x))),
+        7 => same_len(odd::<_, ROOTS, INVERSE, 7, { 7 / 2 }>(same_len(x))),
+        8 => same_len(eight::<_, INVERSE>(same_len(x))),
+        9 => same_len(nine::<_, ROOTS, INVERSE>(same_len(x))),
         _ => unreachable!(),
     }
 }
@@ -421,10 +421,10 @@ fn turned_sum<V: ComplexVector, const INVERSE: bool, const K: usize>(
     sum.turn::<INVERSE>()
 }
 
-// FROM == TO, which the compiler cannot see.
 #[inline(always)]
-fn resize<V: Copy, const FROM: usize, const TO: usize>(bins: [V; FROM]) -> [V; TO] {
-    *bins.first_chunk().unwrap()
+fn same_len<V: Copy, const FROM: usize, const TO: usize>(x: [V; FROM]) -> [V; TO] {
+    assert!(FROM == TO);
+    *x.first_chunk().unwrap()
 }
 
 // Unlike `from_fn`, LLVM always inlines this, and folds the twiddles of constant
