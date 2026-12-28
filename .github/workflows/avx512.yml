@@ -8,14 +8,6 @@ on:
       sizes:
         description: Up to 20 lengths
         default: '8,16,20,32,48,64,80,96,100,128,192,256,512,1024,2048,4096'
-      batch_sweep:
-        description: Run the fixed batch and vectorization sweep instead of the single FFT benchmarks
-        type: boolean
-        default: false
-      short_plans:
-        description: Also compare f32 decompositions for 16, 32, 48 and 80
-        type: boolean
-        default: false
       trials:
         description: Paired trials
         default: '9'
@@ -52,25 +44,10 @@ jobs:
           if grep -qFx 'target_feature="avx512f"' "$RUNNER_TEMP/results/compiler.txt"; then
             echo 'avx512=true' >> "$GITHUB_OUTPUT"
           else
-            echo 'No AVX-512 on this runner.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'No AVX-512. Nothing was measured.' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Compare vectorization across batches
-        if: inputs.batch_sweep
-        shell: bash
-        run: |
-          rustc --print cfg -C target-cpu=native > "$RUNNER_TEMP/results/host.cfg"
-          cargo generate-lockfile
-          for backend in avx2 avx512f; do
-            if grep -qx "target_feature=\"$backend\"" "$RUNNER_TEMP/results/host.cfg"; then
-              out="$RUNNER_TEMP/results/$backend"
-              scripts/batch-sweep.sh "$backend" "$out"
-              echo "#### $backend" >> "$GITHUB_STEP_SUMMARY"
-              cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
-              echo >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
       - name: Build Monarch with AVX2 and AVX-512F
-        if: steps.cpu.outputs.avx512 && !inputs.batch_sweep
+        if: steps.cpu.outputs.avx512
         shell: bash
         run: |
           [[ "$TRIALS" =~ ^[1-9][0-9]*$ ]] || { echo 'Expected a positive trial count'; exit 1; }
@@ -86,7 +63,7 @@ jobs:
             cp "$(cat "$RUNNER_TEMP/$side.path")" "$RUNNER_TEMP/$side-fft"
           done
       - name: Time Monarch in alternating order
-        if: steps.cpu.outputs.avx512 && !inputs.batch_sweep
+        if: steps.cpu.outputs.avx512
         shell: bash
         run: |
           cd "$RUNNER_TEMP/results"
@@ -120,36 +97,6 @@ jobs:
               print('|', ' | '.join(map(str, row)), '|')
           for precision, values in sorted(ratios.items()):
               print(f'\n{precision} geometric mean time ratio **{geometric_mean(values):.3f}**. AVX-512F won {sum(r < 1 for r in values)}/{len(values)} cases.')
-          EOF
-      - name: Compare short f32 plans
-        if: steps.cpu.outputs.avx512 && !inputs.batch_sweep && inputs.short_plans
-        shell: bash
-        env:
-          RUSTFLAGS: "-C target-cpu=x86-64-v3 -C target-feature=+avx512f"
-        run: |
-          cargo test --locked --release --lib measure_short_plans -- --ignored --nocapture |
-            grep '^plan,' > "$RUNNER_TEMP/results/plans.csv"
-          python3 - "$RUNNER_TEMP/results/plans.csv" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          import csv, os, sys
-          from collections import defaultdict
-          from statistics import median
-
-          runs = defaultdict(lambda: defaultdict(dict))
-          for _, n, direction, name, trial, ns in csv.reader(open(sys.argv[1])):
-              runs[int(n), direction][name][int(trial)] = float(ns)
-          trials = range(1, int(os.environ['TRIALS']) + 1)
-          if len(runs) != 8 or sum(map(len, runs.values())) != 26:
-              sys.exit('Missing short plans')
-          print('### Short f32 plans (same AVX-512F binary)\n')
-          print('Ratios below 1 beat the 256-bit plan for that length and direction.\n')
-          print('| Length | Direction | Width and shape | Median ns | Plan / 256-bit | Wins |')
-          print('|---:|---|---|---:|---:|---:|')
-          for (n, direction), plans in sorted(runs.items()):
-              base = next(v for k, v in plans.items() if k.startswith('256-'))
-              for name, values in sorted(plans.items()):
-                  pairs = [values[t] / base[t] for t in trials]
-                  wins = '-' if values is base else f'{sum(r < 1 for r in pairs)}/{len(pairs)}'
-                  print(f'| {n} | {direction} | {name} | {median(values.values()):.2f} | {median(pairs):.3f} | {wins} |')
           EOF
       - uses: actions/upload-artifact@v6
         if: always()
