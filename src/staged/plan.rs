@@ -54,16 +54,16 @@ pub enum FirstPass {
 }
 
 /// The cheapest radices for n, or None if a factor has no kernel. Samples have `bytes`.
-pub const fn plan(n: usize, lanes: usize, bytes: usize) -> Option<Plan> {
+pub const fn try_plan(n: usize, lanes: usize, bytes: usize) -> Option<Plan> {
     nested_plan(n, lanes, bytes, LEVELS)
 }
 
-pub(super) const fn chosen<T>(n: usize, lanes: usize) -> Plan {
+pub(super) const fn expect_plan<T>(n: usize, lanes: usize) -> Plan {
     if n < 2 {
         // Unused levels of nesting.
         return NO_PASSES;
     }
-    plan(n, lanes, size_of::<Complex<T>>()).expect("no radix kernels for this length")
+    try_plan(n, lanes, size_of::<Complex<T>>()).expect("no radix kernels for this length")
 }
 
 /// The cheapest known passes for `len` points, which end with `radix`.
@@ -207,7 +207,7 @@ const fn pass_cost(r: usize, len: usize, lanes: usize, bytes: usize) -> usize {
 // fit in registers.
 const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
     let registers = if ARM || AVX512 { 32 } else { 16 };
-    let reloads = if !interleaved(lanes, bytes) {
+    let reloads = if !is_interleaved(lanes, bytes) {
         let composite = r.is_multiple_of(2) || ARM && !is_prime(r);
         let long = if lanes > 1 && r >= 16 && composite {
             60
@@ -228,7 +228,7 @@ const fn cost(r: usize, lanes: usize, bytes: usize) -> usize {
 
 // Decides between orders of the same radices.
 const fn first_cost(r: usize, lanes: usize, bytes: usize) -> usize {
-    if interleaved(lanes, bytes) {
+    if is_interleaved(lanes, bytes) {
         if r == 16 { 10 } else { 0 }
     } else if lanes * bytes == VECTOR_BYTES && (r == 4 || has_solo(r)) {
         5
@@ -239,14 +239,14 @@ const fn first_cost(r: usize, lanes: usize, bytes: usize) -> usize {
 
 // Starting the loop over the columns.
 const fn loop_cost(columns: usize, lanes: usize, bytes: usize) -> usize {
-    if interleaved(lanes, bytes) {
+    if is_interleaved(lanes, bytes) {
         30 / columns
     } else {
         0
     }
 }
 
-const fn interleaved(lanes: usize, bytes: usize) -> bool {
+const fn is_interleaved(lanes: usize, bytes: usize) -> bool {
     cfg!(all(target_arch = "x86_64", target_feature = "avx")) && lanes * bytes == VECTOR_BYTES
 }
 
@@ -256,8 +256,8 @@ mod tests {
 
     #[test]
     fn only_the_first_pass_can_handle_a_prime_above_200() {
-        assert!(plan(211 * 199, 4, 8).is_some());
-        assert!(plan(211 * 211, 4, 8).is_none());
+        assert!(try_plan(211 * 199, 4, 8).is_some());
+        assert!(try_plan(211 * 211, 4, 8).is_none());
     }
 
     #[test]
@@ -269,7 +269,10 @@ mod tests {
             .chain([2879, 9839])
         {
             for (lanes, bytes) in [(1, 16), (2, 16), (4, 16), (8, 16), (1, 8), (4, 8), (8, 8)] {
-                assert!(plan(n, lanes, bytes).is_some(), "{n} with {lanes} lanes");
+                assert!(
+                    try_plan(n, lanes, bytes).is_some(),
+                    "{n} with {lanes} lanes"
+                );
             }
         }
     }

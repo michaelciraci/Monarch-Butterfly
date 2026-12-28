@@ -1,6 +1,6 @@
 //! Twiddles and input order.
 use super::lanes::{StageVector, arrange};
-use super::plan::{FirstPass, Plan, chosen};
+use super::plan::{FirstPass, Plan, expect_plan};
 use crate::{Complex, FftScalar};
 
 /// Room for 2N roots.
@@ -23,7 +23,7 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
         n: usize,
         roots: &[Complex<T>; N],
     ) -> Self {
-        let plan = chosen::<T>(n, W);
+        let plan = expect_plan::<T>(n, W);
         let mut out = Self {
             twiddles: [[roots[0]; N]; 2],
             edges: [[roots[0]; N]; 2],
@@ -74,7 +74,7 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
 
     /// The sample each position starts with when the first pass is in place.
     pub(super) const fn order(&self, n: usize, lanes: usize, load: &[u32; N]) -> [u32; N] {
-        let plan = chosen::<T>(n, lanes);
+        let plan = expect_plan::<T>(n, lanes);
         let mut order = [0; N];
         let columns = plan.columns(n);
         let mut i = 0;

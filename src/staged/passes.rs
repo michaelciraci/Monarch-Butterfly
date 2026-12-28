@@ -1,7 +1,7 @@
 //! The first pass, which transposes, and the later ones, which run in place.
 use super::lanes::{StageVector, arrange};
-use super::plan::{FirstPass, MAX_PASSES, chosen};
-use super::radix::{Port, Work, run, written};
+use super::plan::{FirstPass, MAX_PASSES, expect_plan};
+use super::radix::{Port, Work, radix_transform, written};
 use super::tables::{Tables, root_counts};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
@@ -12,14 +12,14 @@ const CACHE_BYTES: usize = 16 * 1024;
 
 pub(super) type First<T> = fn(&[Complex<T>], &mut [Complex<T>], &[u32]);
 
-/// `first` compiled for length N.
+/// `first_pass` compiled for length N.
 #[inline(never)]
-pub(super) fn fixed_first<
+pub(super) fn fixed_first_pass<
     T: FftScalar,
     V: StageVector<T, W>,
     const W: usize,
     const R: usize,
-    const INV: bool,
+    const INVERSE: bool,
     const N: usize,
 >(
     input: &[Complex<T>],
@@ -28,7 +28,7 @@ pub(super) fn fixed_first<
 ) {
     let input: &[Complex<T>; N] = input.try_into().unwrap();
     let output: &mut [Complex<T>; N] = output.try_into().unwrap();
-    first::<T, V, W, R, INV>(input, output, blocks);
+    first_pass::<T, V, W, R, INVERSE>(input, output, blocks);
 }
 
 struct Input<'a, T: FftScalar, V, const W: usize, const R: usize> {
@@ -56,7 +56,13 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> Port<V>
 
 /// Transform W columns at a time and transpose them into their output blocks.
 #[inline(always)]
-fn first<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const INV: bool>(
+fn first_pass<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const R: usize,
+    const INVERSE: bool,
+>(
     input: &[Complex<T>],
     output: &mut [Complex<T>],
     blocks: &[u32],
@@ -74,7 +80,7 @@ fn first<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, con
         // The last group can repeat columns.
         let base = base.min(columns - W);
         port.base = base;
-        run::<T, V, W, R, INV, _>(&mut port, &mut work);
+        radix_transform::<T, V, W, R, INVERSE, _>(&mut port, &mut work);
         // SAFETY: Kernels write every bin.
         let bins = unsafe { written(&port.bins) };
         let blocks: &[u32; W] = blocks[base..].first_chunk().unwrap();
@@ -112,7 +118,7 @@ fn write_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize
 
 /// Inline so the prime kernel can read a column with a constant stride.
 #[inline(always)]
-pub(super) fn solo<T: FftScalar, const R: usize, const INV: bool>(
+pub(super) fn solo<T: FftScalar, const R: usize, const INVERSE: bool>(
     input: &[Complex<T>],
     output: &mut [Complex<T>],
     blocks: &[u32],
@@ -121,7 +127,7 @@ pub(super) fn solo<T: FftScalar, const R: usize, const INV: bool>(
     assert!(input.len() == R * columns);
     for (c, &block) in blocks.iter().enumerate() {
         let out = output[block as usize..].first_chunk_mut::<R>().unwrap();
-        crate::planner::prime::<T, R, INV, _>(|r| &input[r * columns + c], out);
+        crate::planner::prime_transform::<T, R, INVERSE, _>(|r| &input[r * columns + c], out);
     }
 }
 
@@ -132,13 +138,18 @@ pub(super) type FirstInPlace<T> = fn(&mut [Complex<T>]);
 pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>]) {
     for block in data.as_chunks_mut::<R>().0 {
         let input = *block;
-        crate::planner::prime::<T, R, false, _>(|r| &input[r], block);
+        crate::planner::prime_transform::<T, R, false, _>(|r| &input[r], block);
     }
 }
 
-/// `first` for samples that are already in block order, always forward.
+/// `first_pass` for samples that are already in block order, always forward.
 #[inline(never)]
-pub(super) fn first_in_place<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize>(
+pub(super) fn first_pass_in_place<
+    T: FftScalar,
+    V: StageVector<T, W>,
+    const W: usize,
+    const R: usize,
+>(
     data: &mut [Complex<T>],
 ) {
     let blocks = data.len() / R;
@@ -146,7 +157,7 @@ pub(super) fn first_in_place<T: FftScalar, V: StageVector<T, W>, const W: usize,
     let mut work = [MaybeUninit::uninit(); R];
     let mut run = |data: &[Complex<T>]| {
         let mut bins = read_rows::<T, V, W, R>(data);
-        run::<T, V, W, R, false, _>(&mut bins, &mut work);
+        radix_transform::<T, V, W, R, false, _>(&mut bins, &mut work);
         bins
     };
     // Transform an overlapping last group before its blocks are overwritten.
@@ -213,7 +224,7 @@ pub(super) const fn later_passes<
     T: FftScalar,
     V: StageVector<T, W>,
     const W: usize,
-    const INV: bool,
+    const INVERSE: bool,
     const N: usize,
 >(
     n: usize,
@@ -222,7 +233,7 @@ pub(super) const fn later_passes<
     let fixed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
         && n == N
         && n * size_of::<Complex<T>>() <= CACHE_BYTES;
-    let plan = chosen::<T>(n, W);
+    let plan = expect_plan::<T>(n, W);
     let mut len = plan.radices[0];
     let unused: Pass<T> = |_, _, _, _| unreachable!();
     let mut steps = [Step {
@@ -244,10 +255,10 @@ pub(super) const fn later_passes<
         let edges = edge + partial;
         steps[s - 1] = Step {
             pass: with_const!(const R = radix; match (split, out) {
-                (true, true) => select_pass::<T, V, W, R, INV, true, true, N>(s, fixed),
-                (true, false) => select_pass::<T, V, W, R, INV, true, false, N>(s, fixed),
-                (false, true) => select_pass::<T, V, W, R, INV, false, true, N>(s, fixed),
-                (false, false) => select_pass::<T, V, W, R, INV, false, false, N>(s, fixed),
+                (true, true) => select_pass::<T, V, W, R, INVERSE, true, true, N>(s, fixed),
+                (true, false) => select_pass::<T, V, W, R, INVERSE, true, false, N>(s, fixed),
+                (false, true) => select_pass::<T, V, W, R, INVERSE, false, true, N>(s, fixed),
+                (false, false) => select_pass::<T, V, W, R, INVERSE, false, false, N>(s, fixed),
             }),
             len,
             joined: len * radix,
@@ -303,7 +314,7 @@ const fn select_pass<
     V: StageVector<T, W>,
     const W: usize,
     const R: usize,
-    const INV: bool,
+    const INVERSE: bool,
     const SPLIT_IN: bool,
     const SPLIT_OUT: bool,
     const N: usize,
@@ -312,10 +323,10 @@ const fn select_pass<
     fixed: bool,
 ) -> Pass<T> {
     match s {
-        1 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 1>,
-        2 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 2>,
-        3 if fixed => fixed_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, N, 3>,
-        _ => shared_pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>,
+        1 if fixed => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, N, 1>,
+        2 if fixed => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, N, 2>,
+        3 if fixed => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, N, 3>,
+        _ => shared_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT>,
     }
 }
 
@@ -326,7 +337,7 @@ fn fixed_pass<
     V: StageVector<T, W>,
     const W: usize,
     const R: usize,
-    const INV: bool,
+    const INVERSE: bool,
     const SPLIT_IN: bool,
     const SPLIT_OUT: bool,
     const N: usize,
@@ -338,8 +349,8 @@ fn fixed_pass<
     edges: &[Complex<T>],
 ) {
     let data: &mut [Complex<T>; N] = data.try_into().unwrap();
-    let len = const { chosen::<T>(N, W).length_before(S) };
-    pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>(data, len, twiddles, edges);
+    let len = const { expect_plan::<T>(N, W).length_before(S) };
+    pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT>(data, len, twiddles, edges);
 }
 
 /// `pass` for any length.
@@ -349,7 +360,7 @@ fn shared_pass<
     V: StageVector<T, W>,
     const W: usize,
     const R: usize,
-    const INV: bool,
+    const INVERSE: bool,
     const SPLIT_IN: bool,
     const SPLIT_OUT: bool,
 >(
@@ -358,7 +369,7 @@ fn shared_pass<
     twiddles: &[Complex<T>],
     edges: &[Complex<T>],
 ) {
-    pass::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT>(data, len, twiddles, edges);
+    pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT>(data, len, twiddles, edges);
 }
 
 /// One butterfly on W adjacent columns, whose R inputs are `stride` apart.
@@ -370,7 +381,7 @@ struct Group<
     V,
     const W: usize,
     const R: usize,
-    const INV: bool,
+    const INVERSE: bool,
     const SPLIT_IN: bool,
     const SPLIT_OUT: bool,
     const BUFFER_OUTPUT: bool,
@@ -385,11 +396,11 @@ impl<
     V: StageVector<T, W>,
     const W: usize,
     const R: usize,
-    const INV: bool,
+    const INVERSE: bool,
     const SPLIT_IN: bool,
     const SPLIT_OUT: bool,
     const BUFFER_OUTPUT: bool,
-> Port<V> for Group<'_, T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, BUFFER_OUTPUT>
+> Port<V> for Group<'_, T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, BUFFER_OUTPUT>
 {
     #[inline(always)]
     fn read(&self, r: usize) -> V {
@@ -407,7 +418,7 @@ impl<
             let at = (r - 1) * V::ROWS * W;
             debug_assert!(at + V::ROWS * W <= self.roots.len());
             // SAFETY: `pass` checks that the slice holds R - 1 rotations.
-            unsafe { x.rotate::<INV>(self.roots.as_ptr().add(at).cast()) }
+            unsafe { x.rotate::<INVERSE>(self.roots.as_ptr().add(at).cast()) }
         }
     }
     #[inline(always)]
@@ -434,7 +445,7 @@ fn pass<
     V: StageVector<T, W>,
     const W: usize,
     const R: usize,
-    const INV: bool,
+    const INVERSE: bool,
     const SPLIT_IN: bool,
     const SPLIT_OUT: bool,
 >(
@@ -457,17 +468,17 @@ fn pass<
         let start = block.as_mut_ptr();
         // Transform an overlapping edge before its columns are overwritten.
         if partial && len > W {
-            let mut port = Group::<T, V, W, R, INV, false, false, true> {
+            let mut port = Group::<T, V, W, R, INVERSE, false, false, true> {
                 // SAFETY: W < len, and every chunk ends with its row.
                 data: unsafe { start.add(len - W) },
                 stride: len,
                 roots: edges,
                 bins: &mut bins,
             };
-            run::<T, V, W, R, INV, _>(&mut port, &mut work);
+            radix_transform::<T, V, W, R, INVERSE, _>(&mut port, &mut work);
         }
         for g in 0..len / W {
-            let mut port = Group::<T, V, W, R, INV, SPLIT_IN, SPLIT_OUT, false> {
+            let mut port = Group::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, false> {
                 // SAFETY: g < len / W, so each chunk stays inside its row.
                 data: unsafe { start.add(g * W) },
                 stride: len,
@@ -475,7 +486,7 @@ fn pass<
                 roots: unsafe { twiddles.get_unchecked(g * group..(g + 1) * group) },
                 bins: &mut bins,
             };
-            run::<T, V, W, R, INV, _>(&mut port, &mut work);
+            radix_transform::<T, V, W, R, INVERSE, _>(&mut port, &mut work);
         }
         if partial && len > W {
             // SAFETY: The kernel for the edge wrote every bin.
@@ -484,14 +495,14 @@ fn pass<
                 v.store(block[(r + 1) * len - W..].first_chunk_mut().unwrap());
             }
         } else if partial {
-            pad::<T, V, W, R, INV>(block, len, edges);
+            pad::<T, V, W, R, INVERSE>(block, len, edges);
         }
     }
 }
 
 /// `pass` for one block with fewer than W columns.
 #[inline(never)]
-fn pad<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const INV: bool>(
+fn pad<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const INVERSE: bool>(
     block: &mut [Complex<T>],
     len: usize,
     edges: &[Complex<T>],
@@ -507,10 +518,10 @@ fn pad<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const
             let edge = &edges[(r - 1) * len..][..len];
             let roots = core::array::from_fn(|i| *edge.get(V::ORDER[i]).unwrap_or(&zero));
             // SAFETY: `arrange` returns every row.
-            *v = unsafe { v.rotate::<INV>(arrange(&roots, V::SPLIT).as_ptr()) };
+            *v = unsafe { v.rotate::<INVERSE>(arrange(&roots, V::SPLIT).as_ptr()) };
         }
     }
-    run::<T, V, W, R, INV, _>(&mut bins, &mut work);
+    radix_transform::<T, V, W, R, INVERSE, _>(&mut bins, &mut work);
     for (r, v) in bins.iter().enumerate() {
         v.store(&mut row);
         block[r * len..][..len].copy_from_slice(&row[..len]);

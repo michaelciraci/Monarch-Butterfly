@@ -33,11 +33,11 @@ pub(super) trait StageVector<T: FftScalar, const W: usize>:
     }
     /// Lane j of row i becomes lane i of row j.
     fn transpose(rows: [&Self; W]) -> [Self; W];
-    /// Multiply by W roots from `arrange`, or by their conjugates unless INV is set.
+    /// Multiply by W roots from `arrange`, or by their conjugates unless INVERSE is set.
     ///
     /// # Safety
     /// `roots` must point to `ROWS` rows.
-    unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<T>; W]) -> Self;
+    unsafe fn rotate<const INVERSE: bool>(self, roots: *const [Complex<T>; W]) -> Self;
 }
 
 /// Roots for W samples. Split values use one row, of W cosines and then W sines.
@@ -113,11 +113,11 @@ impl<T: FftScalar, S: Vector<T> + 'static, const W: usize> StageVector<T, W> for
         core::array::from_fn(|i| Split::new(re[i], im[i]))
     }
     #[inline(always)]
-    unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<T>; W]) -> Self {
+    unsafe fn rotate<const INVERSE: bool>(self, roots: *const [Complex<T>; W]) -> Self {
         // SAFETY: The caller provides one row.
         let Split { re: c, im: s, .. } = Self::load_split(unsafe { &*roots });
         let (re, im) = (self.re * c, self.im * c);
-        if INV {
+        if INVERSE {
             Split::new(self.im.neg_mul_add(s, re), self.re.mul_add(s, im))
         } else {
             Split::new(self.im.mul_add(s, re), self.re.neg_mul_add(s, im))

@@ -42,7 +42,7 @@ const fn route<T: FftScalar>(n: usize) -> Route {
     assert!(n >= 1, "FFT length must be at least 1");
     if n > MAX_TUNED_LEN {
         assert!(
-            staged::plan(n, staged::lanes::<T>(n), size_of::<Complex<T>>()).is_some(),
+            staged::try_plan(n, staged::lanes::<T>(n), size_of::<Complex<T>>()).is_some(),
             "unsupported FFT length: the planner cannot handle this combination of prime factors"
         );
         return Route::Staged;
@@ -70,19 +70,19 @@ pub(crate) type Kernel<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T
 pub(crate) const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() -> Kernel<T, N> {
     match route::<T>(N) {
         Route::Identity => identity::<N, T>,
-        Route::Broadcast => broadcast::run::<T, N, INVERSE>,
+        Route::Broadcast => broadcast::transform::<T, N, INVERSE>,
         Route::Butterfly => butterflies::transform::<T, N, INVERSE>,
-        Route::TwoPass => two_pass::apply::<T, N, INVERSE>,
+        Route::TwoPass => two_pass::transform::<T, N, INVERSE>,
         Route::Staged => staged::transform::<T, N, INVERSE>,
         Route::Rader | Route::PaddedRader | Route::Cyclic => {
-            |input, output| prime::<T, N, INVERSE, _>(|i| &input[i], output)
+            |input, output| prime_transform::<T, N, INVERSE, _>(|i| &input[i], output)
         }
     }
 }
 
 /// Read either a contiguous prime transform or a column of a staged transform.
 #[inline(always)]
-pub(crate) fn prime<
+pub(crate) fn prime_transform<
     'a,
     T: FftScalar,
     const N: usize,
@@ -99,7 +99,7 @@ pub(crate) fn prime<
             Route::PaddedRader if N <= 169 => Rader::<N, INVERSE>::convolve::<T, 336>,
             Route::PaddedRader => Rader::<N, INVERSE>::convolve::<T, 384>,
             Route::Cyclic => {
-                |read, out| cyclic::run::<T, N, INVERSE>(read, out, T::cyclic_roots::<N>())
+                |read, out| cyclic::transform::<T, N, INVERSE>(read, out, T::cyclic_roots::<N>())
             }
             // Short prime columns can still use a butterfly or a broadcast kernel.
             _ => |read, out| {

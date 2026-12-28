@@ -31,13 +31,13 @@ impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T> {
         T::Simd::transpose_samples(rows.map(|v| v.0)).map(Self::new)
     }
     #[inline(always)]
-    unsafe fn rotate<const INV: bool>(self, roots: *const [Complex<T>; W]) -> Self {
+    unsafe fn rotate<const INVERSE: bool>(self, roots: *const [Complex<T>; W]) -> Self {
         // SAFETY: The caller provides two rows.
         let [re, im] = unsafe { &*roots.cast::<[[Complex<T>; W]; 2]>() };
         let (re, im) = (Self::load(re).0, Self::load(im).0);
         // The table already has the signs of the inverse.
         let crossed = self.0.swap_parts() * im;
-        Self::new(if INV {
+        Self::new(if INVERSE {
             self.0.mul_add(re, crossed)
         } else {
             self.0.mul_add(re, T::Simd::splat(-T::zero()) - crossed)

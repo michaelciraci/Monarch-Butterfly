@@ -11,10 +11,10 @@ use crate::staged::{Convolution, Powers, StagedTables, Tables, stage_roots};
 
 /// Other crates cannot name this trait, which seals `FftScalar`.
 pub trait Statics: Sized + 'static {
-    fn stage_roots<const D: usize, const INV: bool, const S: usize, const R: usize>()
-    -> &'static [[Complex<Self>; R]; S];
+    fn stage_roots<const R: usize, const INVERSE: bool, const P: usize, const Q: usize>()
+    -> &'static [[Complex<Self>; Q]; P];
 
-    fn powers<const D: usize>() -> &'static [[Self; 2]; D];
+    fn powers<const R: usize>() -> &'static [[Self; 2]; R];
 
     fn cyclic_roots<const N: usize>() -> &'static CyclicRoots<Self>;
 
@@ -35,14 +35,14 @@ macro_rules! implement {
     ($t:ty) => {
         impl Statics for $t {
             #[inline(always)]
-            fn stage_roots<const D: usize, const INV: bool, const S: usize, const R: usize>()
-            -> &'static [[Complex<Self>; R]; S] {
-                const { &stage_roots::<$t, D, INV, S, R>() }
+            fn stage_roots<const R: usize, const INVERSE: bool, const P: usize, const Q: usize>()
+            -> &'static [[Complex<Self>; Q]; P] {
+                const { &stage_roots::<$t, R, INVERSE, P, Q>() }
             }
 
             #[inline(always)]
-            fn powers<const D: usize>() -> &'static [[Self; 2]; D] {
-                const { &Powers::<$t, D>::TABLE }
+            fn powers<const R: usize>() -> &'static [[Self; 2]; R] {
+                const { &Powers::<$t, R>::TABLE }
             }
 
             #[inline(always)]

@@ -48,20 +48,21 @@ pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     }
 }
 
+/// ROOTS is the order of the table that the twiddles come from, a multiple of R.
 #[inline(always)]
 pub(crate) fn butterfly<
     V: ComplexVector,
-    const N: usize,
+    const ROOTS: usize,
     const INVERSE: bool,
-    const LEN: usize,
+    const R: usize,
     F: Fn(usize) -> V,
 >(
     at: F,
-) -> [V; LEN] {
+) -> [V; R] {
     // A closure, so that LLVM may share the arithmetic between callers.
-    let run: fn(F) -> [V; LEN] = const {
+    let run: fn(F) -> [V; R] = const {
         |at| {
-            let run = const { catalogue::<V, N, INVERSE, LEN, false, F>() };
+            let run = const { catalogue::<V, ROOTS, INVERSE, R, false, F>() };
             run(at)
         }
     };
@@ -71,14 +72,14 @@ pub(crate) fn butterfly<
 #[inline(always)]
 pub(crate) fn inlined_butterfly<
     V: ComplexVector,
-    const N: usize,
+    const ROOTS: usize,
     const INVERSE: bool,
-    const LEN: usize,
+    const R: usize,
     F: Fn(usize) -> V,
 >(
     at: F,
-) -> [V; LEN] {
-    let run = const { catalogue::<V, N, INVERSE, LEN, true, F>() };
+) -> [V; R] {
+    let run = const { catalogue::<V, ROOTS, INVERSE, R, true, F>() };
     run(at)
 }
 
@@ -86,29 +87,29 @@ pub(crate) fn inlined_butterfly<
 /// always inline closures as arms.
 const fn catalogue<
     V: ComplexVector,
-    const N: usize,
+    const ROOTS: usize,
     const INVERSE: bool,
-    const LEN: usize,
+    const R: usize,
     const UNROLL: bool,
     F: Fn(usize) -> V,
->() -> fn(F) -> [V; LEN] {
-    match LEN {
-        2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 12 | 16 | 25 => short::<V, N, INVERSE, LEN, UNROLL, F>,
-        14 => coprime::<V, N, INVERSE, LEN, 2, 7, F>,
-        15 => coprime::<V, N, INVERSE, LEN, 3, 5, F>,
-        18 => coprime::<V, N, INVERSE, LEN, 2, 9, F>,
-        20 => coprime::<V, N, INVERSE, LEN, 4, 5, F>,
-        21 => coprime::<V, N, INVERSE, LEN, 3, 7, F>,
-        24 => coprime::<V, N, INVERSE, LEN, 3, 8, F>,
-        28 => coprime::<V, N, INVERSE, LEN, 4, 7, F>,
-        7 => odd::<V, N, INVERSE, LEN, 3, F>,
-        11 => odd::<V, N, INVERSE, LEN, 5, F>,
-        13 => odd::<V, N, INVERSE, LEN, 6, F>,
-        17 => odd::<V, N, INVERSE, LEN, 8, F>,
-        19 => odd::<V, N, INVERSE, LEN, 9, F>,
-        23 => odd::<V, N, INVERSE, LEN, 11, F>,
-        29 => odd::<V, N, INVERSE, LEN, 14, F>,
-        31 => odd::<V, N, INVERSE, LEN, 15, F>,
+>() -> fn(F) -> [V; R] {
+    match R {
+        2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 12 | 16 | 25 => short::<V, ROOTS, INVERSE, R, UNROLL, F>,
+        14 => coprime::<V, ROOTS, INVERSE, R, 2, 7, F>,
+        15 => coprime::<V, ROOTS, INVERSE, R, 3, 5, F>,
+        18 => coprime::<V, ROOTS, INVERSE, R, 2, 9, F>,
+        20 => coprime::<V, ROOTS, INVERSE, R, 4, 5, F>,
+        21 => coprime::<V, ROOTS, INVERSE, R, 3, 7, F>,
+        24 => coprime::<V, ROOTS, INVERSE, R, 3, 8, F>,
+        28 => coprime::<V, ROOTS, INVERSE, R, 4, 7, F>,
+        7 => odd::<V, ROOTS, INVERSE, R, 3, F>,
+        11 => odd::<V, ROOTS, INVERSE, R, 5, F>,
+        13 => odd::<V, ROOTS, INVERSE, R, 6, F>,
+        17 => odd::<V, ROOTS, INVERSE, R, 8, F>,
+        19 => odd::<V, ROOTS, INVERSE, R, 9, F>,
+        23 => odd::<V, ROOTS, INVERSE, R, 11, F>,
+        29 => odd::<V, ROOTS, INVERSE, R, 14, F>,
+        31 => odd::<V, ROOTS, INVERSE, R, 15, F>,
         _ => panic!("no butterfly of this length"),
     }
 }
@@ -116,26 +117,26 @@ const fn catalogue<
 #[inline(always)]
 fn short<
     V: ComplexVector,
-    const N: usize,
+    const ROOTS: usize,
     const INVERSE: bool,
-    const LEN: usize,
+    const R: usize,
     const UNROLL: bool,
     F: Fn(usize) -> V,
 >(
     at: F,
-) -> [V; LEN] {
-    match LEN {
+) -> [V; R] {
+    match R {
         2 => {
             let (a, b) = (at(0), at(1));
             resize([a + b, a - b])
         }
         3 => resize(three::<_, INVERSE>(at(0), at(1), at(2))),
         4 => resize(four::<_, INVERSE>(unrolled(at))),
-        5 => resize(five::<_, N, INVERSE>(collect::<_, _, UNROLL>(at))),
+        5 => resize(five::<_, ROOTS, INVERSE>(collect::<_, _, UNROLL>(at))),
         6 => resize(six::<_, INVERSE>(collect::<_, _, UNROLL>(at))),
         8 => resize(eight::<_, INVERSE>(collect::<_, _, UNROLL>(at))),
-        9 => resize(nine::<_, N, INVERSE>(collect::<_, _, UNROLL>(at))),
-        10 => resize(ten::<_, N, INVERSE>(at)),
+        9 => resize(nine::<_, ROOTS, INVERSE>(collect::<_, _, UNROLL>(at))),
+        10 => resize(ten::<_, ROOTS, INVERSE>(at)),
         12 => resize(twelve::<_, INVERSE>(at)),
         16 => {
             let rows = collect::<_, _, UNROLL>(
@@ -147,10 +148,10 @@ fn short<
                     )
                 },
             );
-            let bins = sixteen::<_, N, INVERSE>(rows);
+            let bins = sixteen::<_, ROOTS, INVERSE>(rows);
             resize(collect::<_, 16, UNROLL>(|k| bins[k % 2][k / 2]))
         }
-        25 => resize(twenty_five::<_, N, INVERSE>(at)),
+        25 => resize(twenty_five::<_, ROOTS, INVERSE>(at)),
         _ => unreachable!(),
     }
 }
@@ -159,17 +160,17 @@ fn short<
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn coprime<
     V: ComplexVector,
-    const N: usize,
+    const ROOTS: usize,
     const INVERSE: bool,
-    const LEN: usize,
+    const R: usize,
     const A: usize,
     const B: usize,
     F: Fn(usize) -> V,
 >(
     at: F,
-) -> [V; LEN] {
+) -> [V; R] {
     const {
-        assert!(LEN == A * B);
+        assert!(R == A * B);
         let (mut a, mut b) = (A, B);
         while b != 0 {
             (a, b) = (b, a % b);
@@ -179,16 +180,16 @@ fn coprime<
     let rows: [_; B] = unrolled(
         #[inline(always)]
         |b| {
-            factor::<_, N, INVERSE, A>(unrolled(
+            factor::<_, ROOTS, INVERSE, A>(unrolled(
                 #[inline(always)]
-                |a| at((B * a + A * b) % LEN),
+                |a| at((B * a + A * b) % R),
             ))
         },
     );
     let bins: [_; A] = unrolled(
         #[inline(always)]
         |a| {
-            factor::<_, N, INVERSE, B>(from_fn(
+            factor::<_, ROOTS, INVERSE, B>(from_fn(
                 #[inline(always)]
                 |b| rows[b][a],
             ))
@@ -201,17 +202,17 @@ fn coprime<
 }
 
 #[inline(always)]
-fn factor<V: ComplexVector, const N: usize, const INVERSE: bool, const LEN: usize>(
-    x: [V; LEN],
-) -> [V; LEN] {
-    match LEN {
+fn factor<V: ComplexVector, const ROOTS: usize, const INVERSE: bool, const R: usize>(
+    x: [V; R],
+) -> [V; R] {
+    match R {
         2 => resize([x[0] + x[1], x[0] - x[1]]),
         3 => resize(three::<_, INVERSE>(x[0], x[1], x[2])),
         4 => resize(four::<_, INVERSE>(resize(x))),
-        5 => resize(five::<_, N, INVERSE>(resize(x))),
-        7 => resize(odd::<_, N, INVERSE, 7, 3, _>(|i| x[i])),
+        5 => resize(five::<_, ROOTS, INVERSE>(resize(x))),
+        7 => resize(odd::<_, ROOTS, INVERSE, 7, 3, _>(|i| x[i])),
         8 => resize(eight::<_, INVERSE>(resize(x))),
-        9 => resize(nine::<_, N, INVERSE>(resize(x))),
+        9 => resize(nine::<_, ROOTS, INVERSE>(resize(x))),
         _ => unreachable!(),
     }
 }
@@ -264,7 +265,7 @@ pub(crate) fn eight<V: ComplexVector, const INVERSE: bool>(
 
 // Decimation in frequency: sums give even bins, differences odd ones.
 #[inline(always)]
-pub(crate) fn sixteen<V: ComplexVector, const N: usize, const INVERSE: bool>(
+pub(crate) fn sixteen<V: ComplexVector, const ROOTS: usize, const INVERSE: bool>(
     [a, b, c, d]: [[V; 4]; 4],
 ) -> [[V; 8]; 2] {
     let first = |i: usize| if i < 4 { a[i] } else { b[i - 4] };
@@ -277,7 +278,9 @@ pub(crate) fn sixteen<V: ComplexVector, const N: usize, const INVERSE: bool>(
             2 => eighth_turn::<_, INVERSE>(x),
             4 => x.turn::<INVERSE>(),
             6 => three_eighths_turn::<_, INVERSE>(x),
-            _ => x.mul_root(scalar_twiddle::<N, INVERSE, V::Scalar>(i * (N / 16))),
+            _ => x.mul_root(scalar_twiddle::<ROOTS, INVERSE, V::Scalar>(
+                i * (ROOTS / 16),
+            )),
         }
     };
     [
@@ -325,13 +328,13 @@ pub(crate) fn six<V: ComplexVector, const INVERSE: bool>([a, b, c, d, e, f]: [V;
 }
 
 #[inline(always)]
-pub(crate) fn nine<V: ComplexVector, const N: usize, const INVERSE: bool>(
+pub(crate) fn nine<V: ComplexVector, const ROOTS: usize, const INVERSE: bool>(
     [a, b, c, d, e, f, g, h, i]: [V; 9],
 ) -> [V; 9] {
     let u = three::<_, INVERSE>(a, d, g);
     let v = three::<_, INVERSE>(b, e, h);
     let w = three::<_, INVERSE>(c, f, i);
-    let root = |k: usize| scalar_twiddle::<N, INVERSE, V::Scalar>(k * (N / 9));
+    let root = |k: usize| scalar_twiddle::<ROOTS, INVERSE, V::Scalar>(k * (ROOTS / 9));
     let x = three::<_, INVERSE>(u[0], v[0], w[0]);
     let y = three::<_, INVERSE>(u[1], v[1].mul_root(root(1)), w[1].mul_root(root(2)));
     let z = three::<_, INVERSE>(u[2], v[2].mul_root(root(2)), w[2].mul_root(root(4)));
@@ -352,11 +355,11 @@ pub(crate) fn twelve<V: ComplexVector, const INVERSE: bool>(at: impl Fn(usize) -
 }
 
 #[inline(always)]
-pub(crate) fn five<V: ComplexVector, const N: usize, const INVERSE: bool>(
+pub(crate) fn five<V: ComplexVector, const ROOTS: usize, const INVERSE: bool>(
     [a, b, c, d, e]: [V; 5],
 ) -> [V; 5] {
-    let w1 = scalar_twiddle::<N, true, V::Scalar>(N / 5);
-    let w2 = scalar_twiddle::<N, true, V::Scalar>(2 * (N / 5));
+    let w1 = scalar_twiddle::<ROOTS, true, V::Scalar>(ROOTS / 5);
+    let w2 = scalar_twiddle::<ROOTS, true, V::Scalar>(2 * (ROOTS / 5));
     let (s1, s2) = (b + e, c + d);
     let (d1, d2) = (b - e, c - d);
     let cosine = |p, q| s2.mul_add(q, s1.mul_add(p, a));
@@ -373,13 +376,13 @@ pub(crate) fn five<V: ComplexVector, const N: usize, const INVERSE: bool>(
 }
 
 #[inline(always)]
-pub(crate) fn twenty_five<V: ComplexVector, const N: usize, const INVERSE: bool>(
+pub(crate) fn twenty_five<V: ComplexVector, const ROOTS: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
 ) -> [V; 25] {
     let columns: [_; 5] = unrolled(
         #[inline(always)]
         |j| {
-            five::<_, N, INVERSE>(unrolled(
+            five::<_, ROOTS, INVERSE>(unrolled(
                 #[inline(always)]
                 |i| at(5 * i + j),
             ))
@@ -388,14 +391,16 @@ pub(crate) fn twenty_five<V: ComplexVector, const N: usize, const INVERSE: bool>
     let rows: [_; 5] = unrolled(
         #[inline(always)]
         |k| {
-            five::<_, N, INVERSE>(unrolled(
+            five::<_, ROOTS, INVERSE>(unrolled(
                 #[inline(always)]
                 |j| {
                     let x = columns[j][k];
                     if j * k == 0 {
                         x
                     } else {
-                        x.mul_root(scalar_twiddle::<N, INVERSE, V::Scalar>(j * k * (N / 25)))
+                        x.mul_root(scalar_twiddle::<ROOTS, INVERSE, V::Scalar>(
+                            j * k * (ROOTS / 25),
+                        ))
                     }
                 },
             ))
@@ -409,53 +414,54 @@ pub(crate) fn twenty_five<V: ComplexVector, const N: usize, const INVERSE: bool>
 
 // Good-Thomas, 2 x 5.
 #[inline(always)]
-pub(crate) fn ten<V: ComplexVector, const N: usize, const INVERSE: bool>(
+pub(crate) fn ten<V: ComplexVector, const ROOTS: usize, const INVERSE: bool>(
     at: impl Fn(usize) -> V,
 ) -> [V; 10] {
     let [a, b, c, d, e] = [at(0), at(2), at(4), at(6), at(8)];
     let [f, g, h, i, j] = [at(5), at(7), at(9), at(1), at(3)];
-    let even = five::<_, N, INVERSE>([a + f, b + g, c + h, d + i, e + j]);
-    let odd = five::<_, N, INVERSE>([a - f, b - g, c - h, d - i, e - j]);
+    let even = five::<_, ROOTS, INVERSE>([a + f, b + g, c + h, d + i, e + j]);
+    let odd = five::<_, ROOTS, INVERSE>([a - f, b - g, c - h, d - i, e - j]);
     [
         even[0], odd[1], even[2], odd[3], even[4], odd[0], even[1], odd[2], even[3], odd[4],
     ]
 }
 
-// Bins k and LEN - k share their sums and differ in one sign.
+// Bins k and R - k share their sums and differ in one sign.
 #[inline(always)]
 pub(crate) fn odd<
     V: ComplexVector,
-    const N: usize,
+    const ROOTS: usize,
     const INVERSE: bool,
-    const LEN: usize,
+    const R: usize,
     const PAIRS: usize,
     F: Fn(usize) -> V,
 >(
     at: F,
-) -> [V; LEN] {
-    const { assert!(LEN == 2 * PAIRS + 1) }
+) -> [V; R] {
+    const { assert!(R == 2 * PAIRS + 1) }
     let x0 = at(0);
     let sums: [_; PAIRS] = unrolled(
         #[inline(always)]
-        |i| at(i + 1) + at(LEN - i - 1),
+        |i| at(i + 1) + at(R - i - 1),
     );
     let diffs: [_; PAIRS] = unrolled(
         #[inline(always)]
-        |i| at(i + 1) - at(LEN - i - 1),
+        |i| at(i + 1) - at(R - i - 1),
     );
     let dc = sums.into_iter().fold(x0, |sum, x| sum + x);
     let bins: [_; PAIRS] = unrolled(
         #[inline(always)]
         |i| {
-            let roots: [_; PAIRS] =
-                unrolled(|j| scalar_twiddle::<N, true, V::Scalar>((j + 1) * (i + 1) * (N / LEN)));
+            let roots: [_; PAIRS] = unrolled(|j| {
+                scalar_twiddle::<ROOTS, true, V::Scalar>((j + 1) * (i + 1) * (ROOTS / R))
+            });
             odd_pair::<_, INVERSE, PAIRS>(x0, &sums, &diffs, &roots)
         },
     );
     unrolled(|k| match k {
         0 => dc,
         k if k <= PAIRS => bins[k - 1][0],
-        _ => bins[LEN - 1 - k][1],
+        _ => bins[R - 1 - k][1],
     })
 }
 

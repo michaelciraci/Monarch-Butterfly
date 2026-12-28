@@ -16,11 +16,15 @@ pub(super) const fn has_radix(r: usize) -> bool {
 /// If (r - 1) / 2 is prime too, as for 47 and 59, Rader needs a butterfly of that
 /// length, and the direct sum takes up to a third less time.
 pub(super) const fn has_rader(r: usize) -> bool {
-    r > 2 && r <= crate::MAX_TUNED_LEN && is_prime(r) && !is_prime(r / 2) && split(r - 1).is_some()
+    r > 2
+        && r <= crate::MAX_TUNED_LEN
+        && is_prime(r)
+        && !is_prime(r / 2)
+        && factor_pair(r - 1).is_some()
 }
 
 // The most even split into two butterflies. On x86 the larger one runs first.
-const fn split(n: usize) -> Option<(usize, usize)> {
+const fn factor_pair(n: usize) -> Option<(usize, usize)> {
     let mut best = None;
     let mut p = 2;
     while p * p <= n {
@@ -37,12 +41,12 @@ const fn split(n: usize) -> Option<(usize, usize)> {
 }
 
 /// Storage that is written before it is read. Clearing it would be slow.
-pub(super) type Work<V, const D: usize> = [MaybeUninit<V>; D];
+pub(super) type Work<V, const R: usize> = [MaybeUninit<V>; R];
 
 /// # Safety
 /// Every element must have been written.
 #[inline(always)]
-pub(super) unsafe fn written<V, const D: usize>(work: &Work<V, D>) -> &[V; D] {
+pub(super) unsafe fn written<V, const R: usize>(work: &Work<V, R>) -> &[V; R] {
     // SAFETY: MaybeUninit<V> has the layout of V, and the caller wrote it all.
     unsafe { &*core::ptr::from_ref(work).cast() }
 }
@@ -54,7 +58,7 @@ pub(super) trait Port<V> {
     fn write(&mut self, k: usize, v: V);
 }
 
-impl<V: Copy, const D: usize> Port<V> for [V; D] {
+impl<V: Copy, const R: usize> Port<V> for [V; R] {
     #[inline(always)]
     fn read(&self, i: usize) -> V {
         self[i]
@@ -65,39 +69,41 @@ impl<V: Copy, const D: usize> Port<V> for [V; D] {
     }
 }
 
-/// One D-point transform per SIMD lane, which writes every bin. `work` holds values
+/// One R-point transform per SIMD lane, which writes every bin. `work` holds values
 /// between stages.
 #[inline(always)]
-pub(super) fn run<
+pub(super) fn radix_transform<
     T: FftScalar,
     V: StageVector<T, W>,
     const W: usize,
-    const D: usize,
-    const INV: bool,
+    const R: usize,
+    const INVERSE: bool,
     IO: Port<V>,
 >(
     io: &mut IO,
-    work: &mut Work<V, D>,
+    work: &mut Work<V, R>,
 ) {
-    let run: fn(&mut IO, &mut Work<V, D>) = const {
-        assert!(has_radix(D));
-        if D == 16 && V::SPLIT {
+    let run: fn(&mut IO, &mut Work<V, R>) = const {
+        assert!(has_radix(R));
+        if R == 16 && V::SPLIT {
             // Split values take two registers each.
-            two::<_, D, INV, 2, 8>
-        } else if D == 16 {
-            two::<_, D, INV, 4, 4>
-        } else if has_butterfly(D) {
-            whole::<_, D, INV, IO>
-        } else if !has_rader(D) {
-            |io, work| direct::<_, D, INV>(io, work, &Rader::<D, false>::POWERS, T::powers::<D>())
+            two_stage::<_, R, INVERSE, 2, 8>
+        } else if R == 16 {
+            two_stage::<_, R, INVERSE, 4, 4>
+        } else if has_butterfly(R) {
+            whole_butterfly::<_, R, INVERSE, IO>
+        } else if !has_rader(R) {
+            |io, work| {
+                cyclic::<_, R, INVERSE>(io, work, &Rader::<R, false>::POWERS, T::powers::<R>())
+            }
         } else {
-            with_const!(const P = D; prime::<
+            with_const!(const P = R; rader::<
                 _,
-                D,
-                INV,
+                R,
+                INVERSE,
                 { P - 1 },
-                { rader_split(P).0 },
-                { rader_split(P).1 },
+                { rader_factor_pair(P).0 },
+                { rader_factor_pair(P).1 },
             >)
         }
     };
@@ -106,92 +112,104 @@ pub(super) fn run<
 
 // A named function, because LLVM would not inline a closure.
 #[inline(always)]
-fn whole<V: ComplexVector, const D: usize, const INV: bool, IO: Port<V>>(
+fn whole_butterfly<V: ComplexVector, const R: usize, const INVERSE: bool, IO: Port<V>>(
     io: &mut IO,
-    _: &mut Work<V, D>,
+    _: &mut Work<V, R>,
 ) {
-    one::<_, D, INV>(io);
+    single_stage::<_, R, INVERSE>(io);
 }
 
 // Iterates by reference, because LLVM copies long arrays taken by value.
 #[inline(always)]
-fn one<V: ComplexVector, const D: usize, const INV: bool>(io: &mut impl Port<V>) {
-    let bins = butterfly::<_, D, INV, D, _>(|i| io.read(i));
+fn single_stage<V: ComplexVector, const R: usize, const INVERSE: bool>(io: &mut impl Port<V>) {
+    let bins = butterfly::<_, R, INVERSE, R, _>(|i| io.read(i));
     for (k, &v) in bins.iter().enumerate() {
         io.write(k, v);
     }
 }
 
-/// Two stages, with D = P * Q.
+/// Two stages, with R = P * Q.
 #[inline(always)]
-fn two<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const Q: usize>(
+fn two_stage<
+    V: ComplexVector,
+    const R: usize,
+    const INVERSE: bool,
+    const P: usize,
+    const Q: usize,
+>(
     io: &mut impl Port<V>,
-    work: &mut Work<V, D>,
+    work: &mut Work<V, R>,
 ) {
-    let values = columns::<_, D, INV, P, Q>(work, |i| io.read(i));
-    rows::<_, D, INV, P, Q>(values, |k, x| io.write(k, x));
+    let values = columns::<_, R, INVERSE, P, Q>(work, |i| io.read(i));
+    rows::<_, R, INVERSE, P, Q>(values, |k, x| io.write(k, x));
 }
 
 #[inline(always)]
-fn columns<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const Q: usize>(
-    work: &mut Work<V, D>,
+fn columns<
+    V: ComplexVector,
+    const R: usize,
+    const INVERSE: bool,
+    const P: usize,
+    const Q: usize,
+>(
+    work: &mut Work<V, R>,
     read: impl Fn(usize) -> V,
-) -> &[V; D] {
-    const { assert!(P * Q == D) }
+) -> &[V; R] {
+    const { assert!(P * Q == R) }
     for (j, row) in work.as_chunks_mut::<P>().0.iter_mut().enumerate() {
-        row.write_copy_of_slice(&butterfly::<_, D, INV, P, _>(|i| read(i * Q + j)));
+        row.write_copy_of_slice(&butterfly::<_, R, INVERSE, P, _>(|i| read(i * Q + j)));
     }
-    // SAFETY: Each of the Q columns wrote P values, and P * Q == D.
+    // SAFETY: Each of the Q columns wrote P values, and P * Q == R.
     unsafe { written(work) }
 }
 
 #[inline(always)]
-fn rows<V: ComplexVector, const D: usize, const INV: bool, const P: usize, const Q: usize>(
-    values: &[V; D],
+fn rows<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, const Q: usize>(
+    values: &[V; R],
     mut write: impl FnMut(usize, V),
 ) {
-    const { assert!(P * Q == D) }
+    const { assert!(P * Q == R) }
     for u in 0..P {
-        let bins = join::<_, D, INV, P, Q>(u, |j| values[j * P + u]);
+        let bins = join::<_, R, INVERSE, P, Q>(u, |j| values[j * P + u]);
         for (v, &x) in bins.iter().enumerate() {
             write(v * P + u, x);
         }
     }
 }
 
-// Join R transforms of length S at bin u.
+// Join Q transforms of length P at bin u.
 #[inline(always)]
-fn join<V: ComplexVector, const D: usize, const INV: bool, const S: usize, const R: usize>(
+fn join<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, const Q: usize>(
     u: usize,
     read: impl Fn(usize) -> V,
-) -> [V; R] {
+) -> [V; Q] {
     if u == 0 {
-        return butterfly::<_, D, INV, R, _>(read);
+        return butterfly::<_, R, INVERSE, Q, _>(read);
     }
-    let table = V::Scalar::stage_roots::<D, INV, S, R>();
+    let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
     let roots = &table[u];
-    butterfly::<_, D, INV, R, _>(|j| {
+    butterfly::<_, R, INVERSE, Q, _>(|j| {
         let x = read(j);
         if j == 0 { x } else { x.mul_root(roots[j]) }
     })
 }
 
-/// Rows u of w^(u * j), to join R transforms of length S.
+/// Rows u of w^(u * j), to join Q transforms of length P.
 pub(crate) const fn stage_roots<
     T: FftScalar,
-    const D: usize,
-    const INV: bool,
-    const S: usize,
     const R: usize,
->() -> [[Complex<T>; R]; S] {
-    let values = &<T as FftRoots<D>>::VALUES;
-    let mut table = [[values[0]; R]; S];
+    const INVERSE: bool,
+    const P: usize,
+    const Q: usize,
+>() -> [[Complex<T>; Q]; P] {
+    let values = &<T as FftRoots<R>>::VALUES;
+    let mut table = [[values[0]; Q]; P];
     let mut u = 0;
-    while u < S {
+    while u < P {
         let mut j = 0;
-        while j < R {
-            let k = u * j * (D / (S * R));
-            table[u][j] = values[if INV { k } else { (D - k) % D }];
+        while j < Q {
+            let k = u * j * (R / (P * Q));
+            table[u][j] = values[if INVERSE { k } else { (R - k) % R }];
             j += 1;
         }
         u += 1;
@@ -200,22 +218,22 @@ pub(crate) const fn stage_roots<
 }
 
 #[inline(always)]
-fn prime<
+fn rader<
     V: ComplexVector,
-    const D: usize,
-    const INV: bool,
+    const R: usize,
+    const INVERSE: bool,
     const M: usize,
     const P: usize,
     const Q: usize,
 >(
     io: &mut impl Port<V>,
-    work: &mut Work<V, D>,
+    work: &mut Work<V, R>,
 ) {
     const {
-        assert!(D == M + 1 && Rader::<D, INV>::POWERS[1].get() != 0);
+        assert!(R == M + 1 && Rader::<R, INVERSE>::POWERS[1].get() != 0);
     }
     let work = work.first_chunk_mut::<M>().unwrap();
-    let powers = Rader::<D, INV>::POWERS.first_chunk::<M>().unwrap();
+    let powers = Rader::<R, INVERSE>::POWERS.first_chunk::<M>().unwrap();
     let dc = io.read(0);
 
     // Read the first FFT in generator order.
@@ -228,7 +246,7 @@ fn prime<
     let inner = unsafe { written(&inner) };
 
     // Multiply by the spectrum as the second FFT reads each bin.
-    let spectrum = V::Scalar::rader_spectrum::<D, M, INV>();
+    let spectrum = V::Scalar::rader_spectrum::<R, M, INVERSE>();
     // Adding the first sample at frequency zero reaches every output.
     let values = columns::<_, M, false, P, Q>(work, |i| {
         let x = inner[i].mul_root(spectrum[i]);
@@ -240,22 +258,22 @@ fn prime<
 }
 
 // The two factors of Rader's inner length.
-const fn rader_split(p: usize) -> (usize, usize) {
-    match split(p - 1) {
+const fn rader_factor_pair(p: usize) -> (usize, usize) {
+    match factor_pair(p - 1) {
         Some(factors) => factors,
         None => (1, 1),
     }
 }
 
-// Cosines and sines at g^i for i in 0..D - 1.
-pub(crate) struct Powers<T, const D: usize>(core::marker::PhantomData<T>);
-impl<T: FftScalar, const D: usize> Powers<T, D> {
-    pub(crate) const TABLE: [[T; 2]; D] = {
-        let mut table = [[<T as FftRoots<D>>::VALUES[0].im; 2]; D];
+// Cosines and sines at g^i for i in 0..R - 1.
+pub(crate) struct Powers<T, const R: usize>(core::marker::PhantomData<T>);
+impl<T: FftScalar, const R: usize> Powers<T, R> {
+    pub(crate) const TABLE: [[T; 2]; R] = {
+        let mut table = [[<T as FftRoots<R>>::VALUES[0].im; 2]; R];
         let mut i = 0;
-        while i + 1 < D {
-            let k = Rader::<D, false>::POWERS[i].get();
-            let root = <T as FftRoots<D>>::VALUES[k];
+        while i + 1 < R {
+            let k = Rader::<R, false>::POWERS[i].get();
+            let root = <T as FftRoots<R>>::VALUES[k];
             table[i] = [root.re, root.im];
             i += 1;
         }
@@ -265,16 +283,16 @@ impl<T: FftScalar, const D: usize> Powers<T, D> {
 
 /// `primes::cyclic` with one transform per lane.
 #[inline(always)]
-fn direct<V: ComplexVector, const D: usize, const INV: bool>(
+fn cyclic<V: ComplexVector, const R: usize, const INVERSE: bool>(
     io: &mut impl Port<V>,
-    work: &mut Work<V, D>,
-    powers: &[Below<D>],
+    work: &mut Work<V, R>,
+    powers: &[Below<R>],
     roots: &[[V::Scalar; 2]],
 ) {
     // Bins per pass over the samples. Each needs four registers.
     use crate::tuning::PRIME_GROUPS as BINS;
-    let half = D / 2;
-    assert!(powers.len() == D && roots.len() == D);
+    let half = R / 2;
+    assert!(powers.len() == R && roots.len() == R);
     let first = io.read(0);
     let mut dc = first;
     let (sums, diffs) = work[..2 * half].split_at_mut(half);
@@ -301,7 +319,7 @@ fn direct<V: ComplexVector, const D: usize, const INV: bool>(
             }
         }
         for b in 0..BINS {
-            let odd = odd[b].turn::<INV>();
+            let odd = odd[b].turn::<INVERSE>();
             io.write(powers[base + b].get(), even[b] + odd);
             io.write(powers[base + b + half].get(), even[b] - odd);
         }

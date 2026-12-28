@@ -9,16 +9,16 @@ use crate::{Complex, FftRoots, FftScalar, Vector};
 
 pub(super) const fn kernel<T: FftScalar, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
     let rows = height(N, 1).expect("a length with two butterflies");
-    with_const!(const H = rows; with_width::<T, N, INVERSE, H>())
+    with_const!(const HEIGHT = rows; with_width::<T, N, INVERSE, HEIGHT>())
 }
 
-const fn with_width<T: FftScalar, const N: usize, const INVERSE: bool, const H: usize>()
+const fn with_width<T: FftScalar, const N: usize, const INVERSE: bool, const HEIGHT: usize>()
 -> Kernel<T, N> {
-    with_const!(const W = N / H; apply::<T, N, INVERSE, H, W>)
+    with_const!(const WIDTH = N / HEIGHT; transform::<T, N, INVERSE, HEIGHT, WIDTH>)
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn apply<
+fn transform<
     T: FftScalar,
     const N: usize,
     const INVERSE: bool,
