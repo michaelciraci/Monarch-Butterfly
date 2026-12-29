@@ -18,9 +18,9 @@ impl<T: FftScalar> Row<T> {
         rows: [Self; K],
         op: impl Fn([T::Compact; K]) -> T::Compact,
     ) -> Self {
+        const { assert!(8_usize.is_multiple_of(T::Compact::LANES)) }
         let mut out = rows[0];
         let lanes = T::Compact::LANES;
-        assert!(lanes > 0 && 8 % lanes == 0);
         let mut i = 0;
         while i < 8 {
             let inputs = from_fn(|j| T::Compact::load(&parts(&rows[j].0)[i..]));

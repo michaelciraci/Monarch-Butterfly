@@ -10,6 +10,9 @@ use core::mem::MaybeUninit;
 // Early passes finish one block of this size before the next.
 const CACHE_BYTES: usize = 16 * 1024;
 
+// Up to here, constant lengths gain more than blocking for the cache.
+const FIXED_BYTES: usize = 64 * 1024;
+
 /// Every pass after the first. Only used as a constant.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum LaterPasses<T: FftScalar, const N: usize> {
@@ -21,8 +24,7 @@ pub(super) enum LaterPasses<T: FftScalar, const N: usize> {
     Shared(SharedPasses<T>),
 }
 
-// Enough for every length that fits in `CACHE_BYTES`.
-const MAX_FIXED: usize = 3;
+const MAX_FIXED: usize = 5;
 
 type FixedPass<T, const N: usize> = fn(&mut [Complex<T>; N], &Tables<T, N>);
 
@@ -108,13 +110,14 @@ macro_rules! with_pass {
 
 impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
     pub(super) const fn new<V: StageVector<T, W>, const W: usize, const INVERSE: bool>() -> Self {
+        let plan = &expect_plan::<T>(N, W);
         // Not on microcontrollers, to save flash.
         let fixed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
-            && N * size_of::<Complex<T>>() <= CACHE_BYTES;
+            && N * size_of::<Complex<T>>() <= FIXED_BYTES
+            && plan.passes <= MAX_FIXED + 1;
         if !fixed {
             return Self::Shared(SharedPasses::new::<V, W, INVERSE>(N));
         }
-        let plan = &expect_plan::<T>(N, W);
         let unused: FixedPass<T, N> = |_, _| unreachable!();
         let mut passes = [unused; MAX_FIXED];
         let mut s = 1;
@@ -123,6 +126,8 @@ impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
                 1 => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP, N, 1>,
                 2 => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP, N, 2>,
                 3 => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP, N, 3>,
+                4 => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP, N, 4>,
+                5 => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP, N, 5>,
                 _ => panic!("too many passes for a short transform"),
             });
             s += 1;
@@ -391,8 +396,15 @@ fn pass<
         }
 
         if OVERLAP {
-            for (r, v) in bins.iter().enumerate() {
-                v.store(block[(r + 1) * len - W..].first_chunk_mut().unwrap());
+            let mut edge = Group::<T, V, W, R, INVERSE, false, false, 0> {
+                // SAFETY: As for the first `edge`.
+                data: unsafe { start.add(len - W) },
+                stride: len,
+                roots: &[],
+                bins: &mut [],
+            };
+            for (r, &v) in bins.iter().enumerate() {
+                edge.write(r, v);
             }
         }
     }

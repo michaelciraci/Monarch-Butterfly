@@ -289,13 +289,12 @@ impl<T: FftScalar, const R: usize> Powers<T, R> {
 fn cyclic<V: ComplexVector, const R: usize, const INVERSE: bool>(
     io: &mut impl Port<V>,
     work: &mut Work<V, R>,
-    powers: &[Below<R>],
-    roots: &[[V::Scalar; 2]],
+    powers: &[Below<R>; R],
+    roots: &[[V::Scalar; 2]; R],
 ) {
     // Bins per pass over the samples. Each needs four registers.
     use crate::tuning::PRIME_GROUPS as BINS;
     let half = R / 2;
-    assert!(powers.len() == R && roots.len() == R);
     let first = io.read(0);
     let mut dc = first;
     let (sums, diffs) = work[..2 * half].split_at_mut(half);
