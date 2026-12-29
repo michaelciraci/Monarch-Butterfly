@@ -106,6 +106,9 @@ fn block<T: FftScalar, const N: usize, const B: usize>(
     let half = N / 2;
     assert!(lanes <= half && k + (B - 1) * lanes < half);
     assert!(sums.len() == half && diffs.len() == half);
+    // Slice once so LLVM can elide bounds checks in the loop.
+    let span = half - 1 + B * lanes;
+    let [cosines, sines] = roots.0.each_ref().map(|row| &row[k..k + span]);
     let zero = T::Simd::splat(T::zero());
     let mut even_re = [T::Simd::splat(first.re); B];
     let mut even_im = [T::Simd::splat(first.im); B];
@@ -115,15 +118,9 @@ fn block<T: FftScalar, const N: usize, const B: usize>(
         let (sr, si) = (T::Simd::splat(sum.re), T::Simd::splat(sum.im));
         let (dr, di) = (T::Simd::splat(diff.re), T::Simd::splat(diff.im));
         for b in 0..B {
-            let at = i + k + b * lanes;
-            // SAFETY: i and k + b * lanes are both below half. The table
-            // has MAX_LANES extra entries for the final vector.
-            let (cos, sin) = unsafe {
-                (
-                    T::Simd::load(roots.0[0].get_unchecked(at..at + lanes)),
-                    T::Simd::load(roots.0[1].get_unchecked(at..at + lanes)),
-                )
-            };
+            let at = i + b * lanes;
+            let cos = T::Simd::load(&cosines[at..at + lanes]);
+            let sin = T::Simd::load(&sines[at..at + lanes]);
             even_re[b] = T::Simd::mul_add(sr, cos, even_re[b]);
             even_im[b] = T::Simd::mul_add(si, cos, even_im[b]);
             odd_re[b] = T::Simd::mul_add(dr, sin, odd_re[b]);
