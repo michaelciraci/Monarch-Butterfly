@@ -2,7 +2,7 @@
 use crate::butterflies::{RADICES, has_butterfly};
 
 /// Whether to use registers of four samples instead of eight. The second pass
-/// stores whole registers, and 4 × 4 was faster than 8 × 2 for length 16.
+/// stores whole registers, and 4 x 4 was faster than 8 x 2 for length 16.
 pub(super) const fn use_compact(n: usize, samples: usize) -> bool {
     samples == 8 && (n == 16 || height(n, samples).unwrap() < samples)
 }

@@ -1,6 +1,6 @@
 //! The two passes, with one full register of samples per value.
 use super::schedule::height;
-use crate::butterflies::{butterfly, unrolled};
+use crate::butterflies::{Butterfly, unrolled};
 use crate::planner::Kernel;
 use crate::roots::scalar_twiddle;
 use crate::simd::interleaved::{Interleaved, load, store};
@@ -144,7 +144,7 @@ fn transform<
             } else {
                 first_group + SAMPLES * (group - 1)
             };
-            let bins = butterfly::<_, N, INVERSE, HEIGHT>(unrolled(
+            let bins = Butterfly::<_, N, INVERSE>::run::<HEIGHT>(unrolled(
                 #[inline(always)]
                 |row| load_from::<T, V, SAMPLES>(input, row * WIDTH + first_column),
             ));
@@ -174,7 +174,7 @@ fn transform<
     unrolled::<(), TILES>(
         #[inline(always)]
         |tile| {
-            let bins = butterfly::<_, N, INVERSE, WIDTH>(unrolled(
+            let bins = Butterfly::<_, N, INVERSE>::run::<WIDTH>(unrolled(
                 #[inline(always)]
                 |column| {
                     if column < first_group {
