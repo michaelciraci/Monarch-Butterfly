@@ -300,7 +300,8 @@ impl<
         if r == 0 {
             x
         } else {
-            let at = (r - 1) * V::ROWS;
+            // The minimum helps LLVM elide the bounds check.
+            let at = (r - 1).min(R - 2) * V::ROWS;
             x.rotate::<INVERSE>(&self.roots[at..])
         }
     }

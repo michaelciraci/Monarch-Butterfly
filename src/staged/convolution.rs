@@ -125,18 +125,21 @@ fn permute<T: FftScalar>(cycles: &[u32], data: &mut [Complex<T>]) {
     // The `cycles` function checks the positions. The minimum shows LLVM that they fit.
     let last = data.len() - 1;
     let position = |entry: u32| ((entry & !END) as usize).min(last);
-    let mut i = 0;
-    while i < cycles.len() {
-        let mut hole = position(cycles[i]);
+    let mut entries = cycles.iter();
+    while let Some(&entry) = entries.next() {
+        let mut hole = position(entry);
         let first = data[hole];
-        while cycles[i] & END == 0 {
-            let next = position(cycles[i + 1]);
-            data[hole] = data[next];
-            hole = next;
-            i += 1;
+        if entry & END == 0 {
+            for &entry in entries.by_ref() {
+                let next = position(entry);
+                data[hole] = data[next];
+                hole = next;
+                if entry & END != 0 {
+                    break;
+                }
+            }
         }
         data[hole] = first;
-        i += 1;
     }
 }
 
