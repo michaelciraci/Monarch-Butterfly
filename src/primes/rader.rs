@@ -71,7 +71,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
     // The second transform is forward too. Its results in reverse order are those of
     // the inverse.
     pub(crate) fn convolve<'a, T: FftScalar, const M: usize>(
-        input: impl Fn(usize) -> &'a Complex<T>,
+        input: impl Fn(Below<N>) -> &'a Complex<T>,
         output: &mut [Complex<T>; N],
     ) {
         const { assert!(Self::ACTIVE && (M == Self::LEN || M >= 2 * Self::LEN - 1)) }
@@ -94,16 +94,13 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             }
         };
         forward(values, spectrum);
-        let dc = *input(0) + spectrum[0];
+        let first = *input(const { Below::new(0) });
+        let dc = first + spectrum[0];
         let kernel = T::rader_kernel::<N, M, INVERSE>();
-        let at = multiply::<T, T::Simd>(spectrum, kernel.each_ref().map(|row| &row[..]), 0);
-        multiply::<T, <T::Simd as Vector<T>>::Narrow>(
-            spectrum,
-            kernel.each_ref().map(|row| &row[..]),
-            at,
-        );
+        let at = multiply::<T, T::Simd, M>(spectrum, kernel, 0);
+        multiply::<T, <T::Simd as Vector<T>>::Narrow, M>(spectrum, kernel, at);
         // A constant added to the DC bin reaches every result.
-        spectrum[0] = spectrum[0] + *input(0);
+        spectrum[0] = spectrum[0] + first;
         forward(spectrum, values);
         output[0] = dc;
         output[1] = values[0];
@@ -116,9 +113,9 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
 /// Multiplies whole registers of samples from `at` on, and returns where the rest
 /// starts.
 #[inline(always)]
-fn multiply<T: FftScalar, V: Vector<T>>(
-    x: &mut [Complex<T>],
-    [re, im]: [&[Complex<T>]; 2],
+fn multiply<T: FftScalar, V: Vector<T>, const M: usize>(
+    x: &mut [Complex<T>; M],
+    [re, im]: &[[Complex<T>; M]; 2],
     mut at: usize,
 ) -> usize {
     if V::LANES == 1 {
@@ -128,11 +125,10 @@ fn multiply<T: FftScalar, V: Vector<T>>(
                 x.im.fused_mul_add(re.im, x.re * im.im),
             );
         }
-        return x.len();
+        return M;
     }
     let samples = V::LANES / 2;
-    assert!(re.len() == x.len() && im.len() == x.len());
-    while at + samples <= x.len() {
+    while at + samples <= M {
         let out = parts_mut(&mut x[at..]);
         let v = V::load(out);
         let turned = v.swap_parts() * V::load(parts(&im[at..]));

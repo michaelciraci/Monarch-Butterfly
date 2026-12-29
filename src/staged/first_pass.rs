@@ -107,7 +107,11 @@ pub(super) fn solo<T: FftScalar, const R: usize, const INVERSE: bool, const N: u
     for (c, &block) in blocks[..columns].iter().enumerate() {
         let block = (block as usize).min(N - R);
         let out = output[block..].first_chunk_mut::<R>().unwrap();
-        crate::planner::prime_transform::<T, R, INVERSE, _>(|r| &input[r * columns + c], out);
+        crate::planner::prime_transform::<T, R, INVERSE, _>(
+            // SAFETY: r < R and c < N / R.
+            |r| unsafe { input.get_unchecked(r.get() * columns + c) },
+            out,
+        );
     }
 }
 
@@ -118,7 +122,7 @@ pub(super) type FirstInPlace<T> = fn(&mut [Complex<T>]);
 pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>]) {
     for block in data.as_chunks_mut::<R>().0 {
         let input = *block;
-        crate::planner::prime_transform::<T, R, false, _>(|r| &input[r], block);
+        crate::planner::prime_transform::<T, R, false, _>(|r| &input[r.get()], block);
     }
 }
 

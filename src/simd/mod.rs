@@ -160,7 +160,7 @@ pub(crate) fn store_samples<T: FftScalar, B: Vector<T>, const W: usize>(
 /// Not a plain loop on AVX2, where LLVM would use slow gather instructions.
 #[inline(always)]
 pub(crate) fn gather<'a, T: FftScalar, const N: usize>(
-    input: impl Fn(usize) -> &'a Complex<T>,
+    input: impl Fn(Below<N>) -> &'a Complex<T>,
     order: &[Below<N>],
     out: &mut [MaybeUninit<Complex<T>>],
 ) {
@@ -175,7 +175,7 @@ pub(crate) fn gather<'a, T: FftScalar, const N: usize>(
             .iter()
             .zip(out.as_chunks_mut::<2>().0)
         {
-            let [a, b] = at.map(|i| core::ptr::from_ref(input(i.get())));
+            let [a, b] = at.map(|i| core::ptr::from_ref(input(i)));
             // SAFETY: The size selects the scalar type. Each pointer reads or
             // writes whole samples inside checked references.
             unsafe {
@@ -195,7 +195,7 @@ pub(crate) fn gather<'a, T: FftScalar, const N: usize>(
     }
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     for (&at, out) in order.iter().zip(out) {
-        out.write(*input(at.get()));
+        out.write(*input(at));
     }
 }
 

@@ -3,6 +3,7 @@
 //! Samples and bins are in the order of powers of a generator g. Then sample i
 //! meets bin k at root g^(i + k), which one table of N - 1 roots holds.
 use super::Rader;
+use crate::factors::Below;
 use crate::simd::MAX_LANES;
 use crate::tuning::PRIME_GROUPS as BLOCK;
 use crate::{Complex, FftRoots, FftScalar, MAX_TUNED_LEN, Vector};
@@ -36,7 +37,7 @@ struct Bins<T, const N: usize> {
 }
 
 pub(crate) fn transform<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
-    input: impl Fn(usize) -> &'a Complex<T>,
+    input: impl Fn(Below<N>) -> &'a Complex<T>,
     output: &mut [Complex<T>; N],
     roots: &CyclicRoots<T>,
 ) {
@@ -46,10 +47,11 @@ pub(crate) fn transform<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
     let powers = &Rader::<N, false>::POWERS;
     let (low, high) = powers[..N - 1].split_at(half);
     let (sums, diffs) = output[..N - 1].split_at_mut(half);
-    let mut dc = *input(0);
+    let first = *input(const { Below::new(0) });
+    let mut dc = first;
     for i in 0..half {
-        let a = *input(low[i].get());
-        let b = *input(high[i].get());
+        let a = *input(low[i]);
+        let b = *input(high[i]);
         sums[i] = a + b;
         diffs[i] = a - b;
         dc = dc + sums[i];
@@ -71,14 +73,14 @@ pub(crate) fn transform<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
             3 => block::<T, N, 3>,
             _ => block::<T, N, BLOCK>,
         };
-        run(k, *input(0), sums, diffs, roots, &mut bins);
+        run(k, first, sums, diffs, roots, &mut bins);
         k += width * T::Simd::LANES;
     }
 
     // The inverse exchanges bins k and -k.
     let (low, high) = if INVERSE { (high, low) } else { (low, high) };
     output[0] = dc;
-    let mut scatter = |[re, im]: &[[MaybeUninit<T>; N]; 2], order: &[crate::factors::Below<N>]| {
+    let mut scatter = |[re, im]: &[[MaybeUninit<T>; N]; 2], order: &[Below<N>]| {
         for (&at, (&re, &im)) in order.iter().zip(re.iter().zip(im)) {
             // SAFETY: The blocks wrote ceil(half / lanes) vectors into each
             // array. Each order reads only the first half entries.

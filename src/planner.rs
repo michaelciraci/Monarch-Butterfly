@@ -1,6 +1,6 @@
 //! Chooses the kernel for every length at compile time.
 use crate::butterflies::{self, has_butterfly};
-use crate::factors::{is_prime, largest_factor};
+use crate::factors::{Below, is_prime, largest_factor};
 use crate::primes::{Rader, broadcast, cyclic, padded_len};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, MAX_TUNED_LEN, Vector, staged, two_pass};
@@ -83,7 +83,7 @@ pub(crate) const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() 
         Route::TwoPass => two_pass::transform::<T, N, INVERSE>,
         Route::Staged => staged::transform::<T, N, INVERSE>,
         Route::Rader | Route::PaddedRader | Route::Cyclic => {
-            |input, output| prime_transform::<T, N, INVERSE, _>(|i| &input[i], output)
+            |input, output| prime_transform::<T, N, INVERSE, _>(|i| &input[i.get()], output)
         }
     }
 }
@@ -95,7 +95,7 @@ pub(crate) fn prime_transform<
     T: FftScalar,
     const N: usize,
     const INVERSE: bool,
-    F: Fn(usize) -> &'a Complex<T>,
+    F: Fn(Below<N>) -> &'a Complex<T>,
 >(
     input: F,
     output: &mut [Complex<T>; N],
@@ -111,7 +111,7 @@ pub(crate) fn prime_transform<
             }
             // Short columns of a staged transform.
             Route::Butterfly | Route::Broadcast => |read, out| {
-                let samples: [_; N] = core::array::from_fn(|r| *read(r));
+                let samples: [_; N] = core::array::from_fn(|r| *read(Below::new(r)));
                 let run = const { kernel::<N, INVERSE, T>() };
                 run(&samples, out);
             },
