@@ -11,7 +11,7 @@ use core::marker::PhantomData;
 use first_pass::{First, fixed_first_pass, solo};
 use lanes::{StageVector, keeps_interleaved};
 use large::large_first_pass;
-use later_passes::{later_passes, run_later};
+use later_passes::LaterPasses;
 use plan::expect_plan;
 
 mod convolution;
@@ -41,7 +41,7 @@ pub fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     x: &[Complex<T>; N],
     y: &mut [Complex<T>; N],
 ) {
-    let run: fn(&[Complex<T>], &mut [Complex<T>]) = const {
+    let run: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = const {
         match (keeps_interleaved(N, size_of::<Complex<T>>()), lanes::<T>(N)) {
             (true, 2) => run_passes::<T, Interleaved<T>, 2, N, INVERSE>,
             (true, 4) => run_passes::<T, Interleaved<T>, 4, N, INVERSE>,
@@ -81,25 +81,23 @@ fn run_passes<
     const N: usize,
     const INVERSE: bool,
 >(
-    x: &[Complex<T>],
-    y: &mut [Complex<T>],
+    x: &[Complex<T>; N],
+    y: &mut [Complex<T>; N],
 ) {
-    assert!(x.len() == N && y.len() == N);
-    let first: First<T> = const {
+    let first: First<T, N> = const {
         let plan = expect_plan::<T>(N, W);
         match plan.first {
             FirstPass::Lanes => {
                 with_const!(const R = plan.radices[0]; fixed_first_pass::<T, V, W, R, INVERSE, N>)
             }
-            FirstPass::Solo => with_const!(const R = plan.radices[0]; solo::<T, R, INVERSE>),
+            FirstPass::Solo => with_const!(const R = plan.radices[0]; solo::<T, R, INVERSE, N>),
             FirstPass::Large => large_first_pass::<T, V, W, N, INVERSE>,
         }
     };
     let tables = T::tables::<Whole<V, W>, N>();
-    let later = const { &later_passes::<T, V, W, INVERSE, N>(N) };
-    let columns = const { expect_plan::<T>(N, W).columns(N) };
-    first(x, y, &tables.blocks[..columns]);
-    run_later(later, tables, y);
+    let later = const { &LaterPasses::<T, N>::new::<V, W, INVERSE>() };
+    first(x, y, &tables.blocks);
+    later.run(tables, y);
 }
 
 const fn roots<T: FftScalar, const N: usize>(n: usize) -> [Complex<T>; N] {

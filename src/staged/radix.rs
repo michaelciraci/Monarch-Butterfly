@@ -47,8 +47,8 @@ pub(super) type Work<V, const R: usize> = [MaybeUninit<V>; R];
 /// Every element must have been written.
 #[inline(always)]
 pub(super) unsafe fn written<V, const R: usize>(work: &Work<V, R>) -> &[V; R] {
-    // SAFETY: MaybeUninit<V> has the layout of V, and the caller wrote it all.
-    unsafe { &*core::ptr::from_ref(work).cast() }
+    // SAFETY: The caller initialized all R elements.
+    unsafe { work.assume_init_ref() }.first_chunk().unwrap()
 }
 
 /// Where a kernel reads its inputs and writes its bins. Kernels finish reading

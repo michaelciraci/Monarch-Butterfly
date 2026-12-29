@@ -4,26 +4,7 @@ use super::radix::{Port, Work, radix_transform, written};
 use crate::{Complex, FftScalar};
 use core::mem::MaybeUninit;
 
-pub(super) type First<T> = fn(&[Complex<T>], &mut [Complex<T>], &[u32]);
-
-/// `first_pass` compiled for length N.
-#[inline(never)]
-pub(super) fn fixed_first_pass<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INVERSE: bool,
-    const N: usize,
->(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-    blocks: &[u32],
-) {
-    let input: &[Complex<T>; N] = input.try_into().unwrap();
-    let output: &mut [Complex<T>; N] = output.try_into().unwrap();
-    first_pass::<T, V, W, R, INVERSE>(input, output, blocks);
-}
+pub(super) type First<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N], &[u32; N]);
 
 struct Input<'a, T: FftScalar, V, const W: usize, const R: usize> {
     input: &'a [Complex<T>],
@@ -49,20 +30,21 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> Port<V>
 }
 
 /// Transform W columns at a time and transpose them into their output blocks.
-#[inline(always)]
-fn first_pass<
+#[inline(never)]
+pub(super) fn fixed_first_pass<
     T: FftScalar,
     V: StageVector<T, W>,
     const W: usize,
     const R: usize,
     const INVERSE: bool,
+    const N: usize,
 >(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-    blocks: &[u32],
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+    blocks: &[u32; N],
 ) {
-    let columns = input.len() / R;
-    assert!(columns >= W && blocks.len() == columns);
+    const { assert!(N.is_multiple_of(R) && N / R >= W) }
+    let columns = N / R;
     let mut work = [MaybeUninit::uninit(); R];
     let mut port = Input::<T, V, W, R> {
         input,
@@ -78,7 +60,8 @@ fn first_pass<
         // SAFETY: Kernels write every bin.
         let bins = unsafe { written(&port.bins) };
         let blocks: &[u32; W] = blocks[base..].first_chunk().unwrap();
-        write_rows(bins, output, |lane| blocks[lane] as usize);
+        // `Tables::new` checks the blocks. The minimum shows LLVM that they fit.
+        write_rows(bins, output, |lane| (blocks[lane] as usize).min(N - R));
     }
 }
 
@@ -96,7 +79,9 @@ fn write_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize
             &bins[(row + V::ORDER[k]).min(R - 1)]
         }));
         for (lane, v) in rows.iter().enumerate() {
-            let dest = &mut output[start(V::ORDER[lane]) + row..];
+            let base = start(V::ORDER[lane]);
+            let block = &mut output[base..base + R];
+            let dest = &mut block[row..];
             if R < W {
                 let mut out = [Complex::new(T::zero(), T::zero()); W];
                 v.store(&mut out);
@@ -112,15 +97,16 @@ fn write_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize
 
 /// Inline so the prime kernel can read a column with a constant stride.
 #[inline(always)]
-pub(super) fn solo<T: FftScalar, const R: usize, const INVERSE: bool>(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-    blocks: &[u32],
+pub(super) fn solo<T: FftScalar, const R: usize, const INVERSE: bool, const N: usize>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+    blocks: &[u32; N],
 ) {
-    let columns = blocks.len();
-    assert!(input.len() == R * columns);
-    for (c, &block) in blocks.iter().enumerate() {
-        let out = output[block as usize..].first_chunk_mut::<R>().unwrap();
+    const { assert!(N.is_multiple_of(R)) }
+    let columns = N / R;
+    for (c, &block) in blocks[..columns].iter().enumerate() {
+        let block = (block as usize).min(N - R);
+        let out = output[block..].first_chunk_mut::<R>().unwrap();
         crate::planner::prime_transform::<T, R, INVERSE, _>(|r| &input[r * columns + c], out);
     }
 }
@@ -136,7 +122,7 @@ pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>
     }
 }
 
-/// `first_pass` for samples that are already in block order, always forward.
+/// The first pass for samples that are already in block order, always forward.
 #[inline(never)]
 pub(super) fn first_pass_in_place<
     T: FftScalar,

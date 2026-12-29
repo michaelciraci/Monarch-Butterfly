@@ -5,7 +5,7 @@
 use crate::butterflies::unrolled;
 use crate::planner::Kernel;
 use crate::roots::{Roots, from_f64};
-use crate::simd::MAX_LANES;
+use crate::simd::{MAX_LANES, parts_mut};
 use crate::{Complex, FftScalar, Vector};
 
 const MAX_PAIRS: usize = 15;
@@ -101,7 +101,6 @@ fn transform_pairs<
             );
         },
     );
-    let ptr = output.as_mut_ptr();
     unrolled::<_, REGISTERS>(
         #[inline(always)]
         |i| {
@@ -114,12 +113,8 @@ fn transform_pairs<
                 |lane| V::LANES - 2 - lane / 2 * 2 + lane % 2,
             );
             // Stores can overlap, but write the same bins.
-            // SAFETY: `fits` keeps 1 + REGISTERS * samples within N, and Complex<T> is
-            // a repr(C) pair.
-            unsafe {
-                V::store(ptr.add(1 + i * samples).cast(), low);
-                V::store(ptr.add(N - (i + 1) * samples).cast(), high);
-            }
+            V::store(parts_mut(&mut output[1 + i * samples..]), low);
+            V::store(parts_mut(&mut output[N - (i + 1) * samples..]), high);
         },
     );
     output[0] = dc.first_sample();
@@ -148,6 +143,5 @@ fn coefficients<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>
             })
         },
     );
-    // SAFETY: Both arrays hold at least one register.
-    unsafe { [V::load(cos.as_ptr()), V::load(sin.as_ptr())] }
+    [V::load(&cos), V::load(&sin)]
 }

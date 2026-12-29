@@ -62,7 +62,9 @@ pub(super) const fn schedule<const N: usize>(
     let mut finish = [0; N];
     let mut i = 0;
     while i < m {
-        load[i + 1] = powers[order[i] as usize] as u32;
+        let sample = powers[order[i] as usize];
+        assert!(sample < p);
+        load[i + 1] = sample as u32;
         // The second transform is forward too, which reverses its results.
         finish[powers[i] - 1] = i as u32;
         i += 1;
@@ -112,8 +114,11 @@ impl<T: FftScalar, const N: usize> Convolution<T, N> {
         let first = *dc;
         (self.inner)(rest);
         *dc = first + rest[0];
-        permute(&self.product, rest, |i, x| {
-            let w = self.factors[i];
+        let moves = self.product[..rest.len()]
+            .iter()
+            .copied()
+            .zip(&self.factors);
+        permute(moves, rest, |w, x| {
             Complex::new(
                 x.re.algebraic_mul(w.re)
                     .algebraic_sub(x.im.algebraic_mul(w.im)),
@@ -124,29 +129,35 @@ impl<T: FftScalar, const N: usize> Convolution<T, N> {
         // This reaches every output.
         rest[0] = rest[0] + first;
         (self.inner)(rest);
-        permute(&self.finish, rest, |_, x| x);
+        let moves = self.finish[..rest.len()].iter().map(|&entry| (entry, ()));
+        permute(moves, rest, |(), x| x);
     }
 }
 
 /// Save the first sample of each cycle, then fill each hole from the next
 /// position. The last hole gets the saved sample.
 #[inline(always)]
-fn permute<T: FftScalar>(
-    positions: &[u32],
+fn permute<T: FftScalar, F>(
+    mut moves: impl Iterator<Item = (u32, F)>,
     data: &mut [Complex<T>],
-    scale: impl Fn(usize, Complex<T>) -> Complex<T>,
+    scale: impl Fn(F, Complex<T>) -> Complex<T>,
 ) {
-    let mut moves = positions[..data.len()].iter().copied().enumerate();
-    while let Some((mut i, mut entry)) = moves.next() {
-        let mut hole = (entry & !END) as usize;
+    // `cycles` checks the positions. The minimum shows LLVM that they fit.
+    let last = data.len() - 1;
+    let position = |entry: u32| ((entry & !END) as usize).min(last);
+    while let Some((mut entry, mut factor)) = moves.next() {
+        let mut hole = position(entry);
         let first = data[hole];
         while entry & END == 0 {
-            let (j, next) = moves.next().unwrap();
-            let at = (next & !END) as usize;
-            data[hole] = scale(i, data[at]);
-            (i, entry, hole) = (j, next, at);
+            // Every cycle ends with END.
+            let Some((next, next_factor)) = moves.next() else {
+                break;
+            };
+            let at = position(next);
+            data[hole] = scale(factor, data[at]);
+            (entry, factor, hole) = (next, next_factor, at);
         }
-        data[hole] = scale(i, first);
+        data[hole] = scale(factor, first);
     }
 }
 
@@ -159,6 +170,7 @@ const fn cycles<const N: usize>(source: &[u32; N], len: usize) -> [u32; N] {
         if !seen[start] {
             let mut i = start;
             while !seen[i] {
+                assert!(i < len);
                 seen[i] = true;
                 out[count] = i as u32;
                 count += 1;

@@ -59,14 +59,16 @@ macro_rules! vector {
             type Narrow = $narrow;
 
             #[inline(always)]
-            unsafe fn load(ptr: *const $scalar) -> Self {
-                // SAFETY: The caller provides a full register of scalars.
-                Self(unsafe { ptr.cast::<$register>().read_unaligned() })
+            fn load(input: &[$scalar]) -> Self {
+                Self::new(*input.first_chunk().unwrap())
             }
             #[inline(always)]
-            unsafe fn store(ptr: *mut $scalar, value: Self) {
-                // SAFETY: The caller provides room for a full register.
-                unsafe { ptr.cast::<$register>().write_unaligned(value.0) }
+            fn store(output: &mut [$scalar], value: Self) {
+                *output.first_chunk_mut().unwrap() = value.lanes();
+            }
+            #[inline(always)]
+            fn store_uninit(output: &mut [core::mem::MaybeUninit<$scalar>], value: Self) {
+                output[..$lanes].write_copy_of_slice(&value.lanes());
             }
             #[inline(always)]
             fn splat(value: $scalar) -> Self {

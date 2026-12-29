@@ -35,10 +35,8 @@ pub(super) trait StageVector<T: FftScalar, const W: usize>:
     /// Lane j of row i becomes lane i of row j.
     fn transpose(rows: [&Self; W]) -> [Self; W];
     /// Multiply by W roots from `arrange`, or by their conjugates unless INVERSE is set.
-    ///
-    /// # Safety
-    /// `roots` must point to `ROWS` rows.
-    unsafe fn rotate<const INVERSE: bool>(self, roots: *const [Complex<T>; W]) -> Self;
+    /// The first `ROWS` rows hold one rotation.
+    fn rotate<const INVERSE: bool>(self, roots: &[[Complex<T>; W]]) -> Self;
 }
 
 /// Roots for W samples. Split values use one row, of W cosines and then W sines.
@@ -114,9 +112,8 @@ impl<T: FftScalar, S: Vector<T> + 'static, const W: usize> StageVector<T, W> for
         core::array::from_fn(|i| Split::new(re[i], im[i]))
     }
     #[inline(always)]
-    unsafe fn rotate<const INVERSE: bool>(self, roots: *const [Complex<T>; W]) -> Self {
-        // SAFETY: The caller provides one row.
-        let Split { re: c, im: s, .. } = Self::load_split(unsafe { &*roots });
+    fn rotate<const INVERSE: bool>(self, roots: &[[Complex<T>; W]]) -> Self {
+        let Split { re: c, im: s, .. } = Self::load_split(&roots[0]);
         let (re, im) = (self.re * c, self.im * c);
         if INVERSE {
             Split::new(self.im.neg_mul_add(s, re), self.re.mul_add(s, im))
@@ -155,9 +152,8 @@ impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T> {
         T::Simd::transpose_samples(rows.map(|v| v.0)).map(Self::new)
     }
     #[inline(always)]
-    unsafe fn rotate<const INVERSE: bool>(self, roots: *const [Complex<T>; W]) -> Self {
-        // SAFETY: The caller provides two rows.
-        let [re, im] = unsafe { &*roots.cast::<[[Complex<T>; W]; 2]>() };
+    fn rotate<const INVERSE: bool>(self, roots: &[[Complex<T>; W]]) -> Self {
+        let [re, im] = roots.first_chunk::<2>().unwrap();
         let (re, im) = (Self::load(re).0, Self::load(im).0);
         // The table already has the signs of the inverse.
         let crossed = self.0.swap_parts() * im;
