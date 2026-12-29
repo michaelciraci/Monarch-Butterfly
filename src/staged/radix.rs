@@ -141,7 +141,12 @@ fn two_stage<
     work: &mut Work<V, R>,
 ) {
     let values = columns::<_, R, INVERSE, P, Q>(work, |i| io.read(i));
-    rows::<_, R, INVERSE, P, Q>(values, |k, x| io.write(k, x));
+    for u in 0..P {
+        let bins = join::<_, R, INVERSE, P, Q>(values, u);
+        for (v, &x) in bins.iter().enumerate() {
+            io.write(v * P + u, x);
+        }
+    }
 }
 
 #[inline(always)]
@@ -165,21 +170,7 @@ fn columns<
     unsafe { written(work) }
 }
 
-#[inline(always)]
-fn rows<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, const Q: usize>(
-    values: &[V; R],
-    mut write: impl FnMut(usize, V),
-) {
-    const { assert!(P * Q == R) }
-    for u in 0..P {
-        let bins = join::<_, R, INVERSE, P, Q>(values, u);
-        for (v, &x) in bins.iter().enumerate() {
-            write(v * P + u, x);
-        }
-    }
-}
-
-// Join Q transforms of length P at bin u.
+// Join Q transforms of length P at bin u. Result v is bin v * P + u.
 #[inline(always)]
 fn join<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, const Q: usize>(
     values: &[V; R],
@@ -242,10 +233,13 @@ fn rader<
     // Read the first FFT in generator order.
     let values = columns::<_, M, false, P, Q>(work, |i| io.read(powers[i].get()));
     let mut inner = [MaybeUninit::uninit(); M];
-    rows::<_, M, false, P, Q>(values, |k, x| {
-        inner[k].write(x);
-    });
-    // SAFETY: `rows` wrote every bin.
+    for u in 0..P {
+        let bins = join::<_, M, false, P, Q>(values, u);
+        for (v, &x) in bins.iter().enumerate() {
+            inner[v * P + u].write(x);
+        }
+    }
+    // SAFETY: Each of the P joins wrote Q bins, and P * Q == M.
     let inner = unsafe { written(&inner) };
 
     // Multiply by the spectrum as the second FFT reads each bin.
@@ -257,7 +251,12 @@ fn rader<
     });
     io.write(0, dc + inner[0]);
     // A second forward FFT gives the reversed order required by Rader.
-    rows::<_, M, false, P, Q>(values, |k, x| io.write(powers[k].get(), x));
+    for u in 0..P {
+        let bins = join::<_, M, false, P, Q>(values, u);
+        for (v, &x) in bins.iter().enumerate() {
+            io.write(powers[v * P + u].get(), x);
+        }
+    }
 }
 
 // The two factors of Rader's inner length.
