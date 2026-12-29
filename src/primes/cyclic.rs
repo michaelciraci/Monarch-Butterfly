@@ -36,6 +36,7 @@ struct Bins<T, const N: usize> {
     high: [[MaybeUninit<T>; N]; 2],
 }
 
+#[inline(always)]
 pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool, const LEN: usize>(
     input: Column<'_, T, N, LEN>,
     output: &mut [Complex<T>; N],
