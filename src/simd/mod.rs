@@ -8,6 +8,7 @@
 //! representation keeps the native shuffle order within each 128-bit chunk.
 use crate::FftScalar;
 use crate::factors::Below;
+use crate::primes::Column;
 use crate::scalar::Arithmetic;
 use core::mem::MaybeUninit;
 use core::ops::{Add, Mul, Sub};
@@ -155,12 +156,12 @@ pub(crate) fn store_samples<T: FftScalar, B: Vector<T>, const W: usize>(
     B::store(&mut x[W..], b);
 }
 
-/// Copies `*input(order[i])` to `out[i]` and initializes all of `out`.
+/// Copies `*input.get(order[i])` to `out[i]` and initializes all of `out`.
 ///
 /// Not a plain loop on AVX2, where LLVM would use slow gather instructions.
 #[inline(always)]
-pub(crate) fn gather<'a, T: FftScalar, const N: usize>(
-    input: impl Fn(Below<N>) -> &'a Complex<T>,
+pub(crate) fn gather<T: FftScalar, const N: usize, const LEN: usize>(
+    input: Column<'_, T, N, LEN>,
     order: &[Below<N>],
     out: &mut [MaybeUninit<Complex<T>>],
 ) {
@@ -175,7 +176,7 @@ pub(crate) fn gather<'a, T: FftScalar, const N: usize>(
             .iter()
             .zip(out.as_chunks_mut::<2>().0)
         {
-            let [a, b] = at.map(|i| core::ptr::from_ref(input(i)));
+            let [a, b] = at.map(|i| core::ptr::from_ref(input.get(i)));
             // SAFETY: The size selects the scalar type. Each pointer reads or
             // writes whole samples inside checked references.
             unsafe {
@@ -195,7 +196,7 @@ pub(crate) fn gather<'a, T: FftScalar, const N: usize>(
     }
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     for (&at, out) in order.iter().zip(out) {
-        out.write(*input(at));
+        out.write(*input.get(at));
     }
 }
 

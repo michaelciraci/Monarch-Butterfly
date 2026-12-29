@@ -172,7 +172,7 @@ fn rows<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, c
 ) {
     const { assert!(P * Q == R) }
     for u in 0..P {
-        let bins = join::<_, R, INVERSE, P, Q>(u, |j| values[j * P + u]);
+        let bins = join::<_, R, INVERSE, P, Q>(values, u);
         for (v, &x) in bins.iter().enumerate() {
             write(v * P + u, x);
         }
@@ -182,16 +182,16 @@ fn rows<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, c
 // Join Q transforms of length P at bin u.
 #[inline(always)]
 fn join<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, const Q: usize>(
+    values: &[V; R],
     u: usize,
-    read: impl Fn(usize) -> V,
 ) -> [V; Q] {
     if u == 0 {
-        butterfly::<_, R, INVERSE, Q>(unrolled(read))
+        butterfly::<_, R, INVERSE, Q>(unrolled(|j| values[j * P]))
     } else {
         let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
         let roots = &table[u];
         butterfly::<_, R, INVERSE, Q>(unrolled(|j| {
-            let x = read(j);
+            let x = values[j * P + u];
             if j == 0 { x } else { x.mul_root(roots[j]) }
         }))
     }
