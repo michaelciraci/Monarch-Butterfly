@@ -271,7 +271,8 @@ struct Group<
     const SPLIT_OUT: bool,
     const BUFFERED_BINS: usize,
 > {
-    data: *mut Complex<T>,
+    block: &'a mut [Complex<T>],
+    column: usize,
     stride: usize,
     roots: &'a [[Complex<T>; W]],
     bins: &'a mut [V; BUFFERED_BINS],
@@ -290,8 +291,10 @@ impl<
     #[inline(always)]
     fn read(&self, r: usize) -> V {
         debug_assert!(r < R);
-        // SAFETY: `pass` checks that all R chunks of W samples are in bounds.
-        let x = unsafe { &*self.data.add(r * self.stride).cast::<[Complex<T>; W]>() };
+        let start = r * self.stride + self.column;
+        // SAFETY: pass ensures column + W <= stride and block.len() == R * stride.
+        let x = unsafe { self.block.get_unchecked(start..start + W) };
+        let x = x.as_array::<W>().unwrap();
         let x = if SPLIT_IN {
             V::load_split(x)
         } else {
@@ -312,8 +315,10 @@ impl<
             self.bins[k] = v;
             return;
         }
-        // SAFETY: As in `read`. The port has exclusive access to the data.
-        let out = unsafe { &mut *self.data.add(k * self.stride).cast::<[Complex<T>; W]>() };
+        let start = k * self.stride + self.column;
+        // SAFETY: As in `read`, the W samples are within row k.
+        let out = unsafe { self.block.get_unchecked_mut(start..start + W) };
+        let out = out.as_mut_array::<W>().unwrap();
         if SPLIT_OUT {
             v.store_split(out);
         } else {
@@ -350,14 +355,13 @@ fn pass<
     let mut rest = data;
     while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
         rest = after;
-        let start = block.as_mut_ptr();
         let mut bins = [V::zero(); R];
 
         // For len = 6 and W = 4, read columns 2..6 before overwriting 0..4.
         if OVERLAP {
             let mut edge = Group::<T, V, W, R, INVERSE, false, false, R> {
-                // SAFETY: W < len, and every chunk ends with its row.
-                data: unsafe { start.add(len - W) },
+                block,
+                column: len - W,
                 stride: len,
                 roots: edges.as_chunks::<W>().0,
                 bins: &mut bins,
@@ -372,8 +376,8 @@ fn pass<
             let roots =
                 unsafe { twiddles.get_unchecked(g * roots_per_group..(g + 1) * roots_per_group) };
             let mut port = Group::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, 0> {
-                // SAFETY: g < len / W, so each chunk stays inside its row.
-                data: unsafe { start.add(g * W) },
+                block,
+                column: g * W,
                 stride: len,
                 roots: roots.as_chunks::<W>().0,
                 bins: &mut [],
@@ -383,8 +387,8 @@ fn pass<
 
         if OVERLAP {
             let mut edge = Group::<T, V, W, R, INVERSE, false, false, 0> {
-                // SAFETY: As for the first `edge`.
-                data: unsafe { start.add(len - W) },
+                block,
+                column: len - W,
                 stride: len,
                 roots: &[],
                 bins: &mut [],
