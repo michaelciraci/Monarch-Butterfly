@@ -44,7 +44,10 @@ pub(super) fn fixed_first_pass<
     output: &mut [Complex<T>; N],
     blocks: &[u32; N],
 ) {
-    const { assert!(N.is_multiple_of(R) && N / R >= W) }
+    const {
+        assert!(N.is_multiple_of(R));
+        assert!(N / R >= W);
+    }
     let columns = N / R;
     let mut work = [MaybeUninit::uninit(); R];
     let mut port = Input::<T, V, W, R> {
@@ -135,7 +138,8 @@ pub(super) fn first_pass_in_place<
     data: &mut [Complex<T>],
 ) {
     let blocks = data.len() / R;
-    assert!(blocks >= W && data.len() == blocks * R);
+    assert!(blocks >= W);
+    assert!(data.len() == blocks * R);
     let mut work = [MaybeUninit::uninit(); R];
     let mut run = |data: &[Complex<T>]| {
         let mut bins = read_rows::<T, V, W, R>(data);

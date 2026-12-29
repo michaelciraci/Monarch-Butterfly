@@ -433,7 +433,7 @@ fn same_len<V: Copy, const FROM: usize, const TO: usize>(x: [V; FROM]) -> [V; TO
 // indices.
 #[inline(always)]
 pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
-    const { assert!(K > 0 && K <= 31) }
+    const { assert!(matches!(K, 1..=31)) }
     if cfg!(debug_assertions) {
         return from_fn(f);
     }

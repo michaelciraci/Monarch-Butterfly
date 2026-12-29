@@ -75,7 +75,10 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         input: Column<'_, T, N, LEN>,
         output: &mut [Complex<T>; N],
     ) {
-        const { assert!(Self::ACTIVE && (M == Self::LEN || M >= 2 * Self::LEN - 1)) }
+        const {
+            assert!(Self::ACTIVE);
+            assert!(M == Self::LEN || M >= 2 * Self::LEN - 1);
+        }
         // So that multiply leaves no rest.
         const { assert!(M.is_multiple_of(2)) }
         let powers = &Self::POWERS[..Self::LEN];

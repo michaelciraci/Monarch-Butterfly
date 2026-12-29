@@ -159,7 +159,8 @@ mod tests {
     #[test]
     fn single_column_scope() {
         for n in 1..=MAX_TUNED_LEN {
-            assert!(!sse2_single(n, 4) && !sse2_single(n, 8));
+            assert!(!sse2_single(n, 4));
+            assert!(!sse2_single(n, 8));
             let x86 = cfg!(target_arch = "x86_64");
             assert_eq!(sse2_single(n, 2), x86 && n > 64 && n != 128);
         }

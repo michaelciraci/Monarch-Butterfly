@@ -70,7 +70,11 @@ fn transform_pairs<
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    const { assert!(N % 2 == 1 && N / 2 <= MAX_PAIRS && fits(N, V::LANES)) }
+    const {
+        assert!(N % 2 == 1);
+        assert!(N / 2 <= MAX_PAIRS);
+        assert!(fits(N, V::LANES));
+    }
     const { assert!(REGISTERS == registers(N, V::LANES)) }
     let samples = V::LANES / 2;
     let first = V::splat_sample(&input[0]);

@@ -107,8 +107,10 @@ fn block<T: FftScalar, const N: usize, const B: usize>(
     const { assert!(T::Simd::LANES <= MAX_LANES) }
     let lanes = T::Simd::LANES;
     let half = N / 2;
-    assert!(lanes <= half && k + (B - 1) * lanes < half);
-    assert!(sums.len() == half && diffs.len() == half);
+    assert!(lanes <= half);
+    assert!(k + (B - 1) * lanes < half);
+    assert!(sums.len() == half);
+    assert!(diffs.len() == half);
     // Slice once so LLVM can elide bounds checks in the loop.
     let span = half - 1 + B * lanes;
     let [cosines, sines] = roots.0.each_ref().map(|row| &row[k..k + span]);

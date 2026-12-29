@@ -340,7 +340,8 @@ fn pass<
 ) {
     let mut work = [MaybeUninit::uninit(); R];
     let roots_per_group = (R - 1) * V::ROWS * W;
-    assert!(len >= W && twiddles.len() == len / W * roots_per_group);
+    assert!(len >= W);
+    assert!(twiddles.len() == len / W * roots_per_group);
     debug_assert!(OVERLAP != len.is_multiple_of(W));
     assert!(!OVERLAP || edges.len() == roots_per_group);
 

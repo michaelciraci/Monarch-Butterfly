@@ -26,7 +26,8 @@ pub(super) fn large_first_pass<
     let load = const { &Outer::<T, V, W, N, INVERSE>::SCHEDULE.load };
     let p = const {
         let p = Outer::<T, V, W, N, INVERSE>::P;
-        assert!(p == Plan::new::<T>(N, W).radices[0] && N.is_multiple_of(p));
+        assert!(p == Plan::new::<T>(N, W).radices[0]);
+        assert!(N.is_multiple_of(p));
         p
     };
     let blocks = &blocks[..N / p];

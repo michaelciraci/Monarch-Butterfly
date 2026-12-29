@@ -224,7 +224,8 @@ fn rader<
     work: &mut Work<V, R>,
 ) {
     const {
-        assert!(R == M + 1 && Rader::<R, INVERSE>::POWERS[1].get() != 0);
+        assert!(R == M + 1);
+        assert!(Rader::<R, INVERSE>::POWERS[1].get() != 0);
     }
     let work = work.first_chunk_mut::<M>().unwrap();
     let powers = Rader::<R, INVERSE>::POWERS.first_chunk::<M>().unwrap();
