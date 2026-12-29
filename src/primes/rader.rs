@@ -1,5 +1,6 @@
 //! Rader's algorithm: a prime transform as a cyclic convolution of length N - 1.
 use crate::factors::{Below, generator, is_prime};
+use crate::primes::Column;
 use crate::roots::Roots;
 use crate::simd::{gather, parts, parts_mut};
 use crate::{Complex, FftScalar, Vector};
@@ -70,8 +71,8 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
 
     // The second transform is forward too. Its results in reverse order are those of
     // the inverse.
-    pub(crate) fn convolve<'a, T: FftScalar, const M: usize>(
-        input: impl Fn(Below<N>) -> &'a Complex<T>,
+    pub(crate) fn convolve<T: FftScalar, const LEN: usize, const M: usize>(
+        input: Column<'_, T, N, LEN>,
         output: &mut [Complex<T>; N],
     ) {
         const { assert!(Self::ACTIVE && (M == Self::LEN || M >= 2 * Self::LEN - 1)) }
@@ -80,7 +81,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         let powers = &Self::POWERS[..Self::LEN];
         let mut buffer = Buffer([const { MaybeUninit::uninit() }; M]);
         let (samples, padding) = buffer.0.split_at_mut(Self::LEN);
-        gather(&input, powers, samples);
+        gather(input, powers, samples);
         padding.fill(MaybeUninit::new(Complex::new(T::zero(), T::zero())));
         // SAFETY: Both parts are initialized now.
         let values: &mut [Complex<T>; M] = unsafe { &mut *(&raw mut buffer.0).cast() };
@@ -94,7 +95,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
             }
         };
         forward(values, spectrum);
-        let first = *input(const { Below::new(0) });
+        let first = *input.get(const { Below::new(0) });
         let dc = first + spectrum[0];
         let kernel = T::rader_kernel::<N, M, INVERSE>();
         let at = multiply::<T, T::Simd, M>(spectrum, kernel, 0);

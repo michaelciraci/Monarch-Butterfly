@@ -2,7 +2,7 @@
 //!
 //! Samples and bins are in the order of powers of a generator g. Then sample i
 //! meets bin k at root g^(i + k), which one table of N - 1 roots holds.
-use super::Rader;
+use super::{Column, Rader};
 use crate::factors::Below;
 use crate::simd::MAX_LANES;
 use crate::tuning::PRIME_GROUPS as BLOCK;
@@ -36,22 +36,23 @@ struct Bins<T, const N: usize> {
     high: [[MaybeUninit<T>; N]; 2],
 }
 
-pub(crate) fn transform<'a, T: FftScalar, const N: usize, const INVERSE: bool>(
-    input: impl Fn(Below<N>) -> &'a Complex<T>,
+#[inline(always)]
+pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool, const LEN: usize>(
+    input: Column<'_, T, N, LEN>,
     output: &mut [Complex<T>; N],
-    roots: &CyclicRoots<T>,
 ) {
+    let roots = T::cyclic_roots::<N>();
     let half = N / 2;
     // Powers half a cycle apart are negatives modulo N. Combine each
     // pair as we load it, using the output as temporary storage.
     let powers = &Rader::<N, false>::POWERS;
     let (low, high) = powers[..N - 1].split_at(half);
     let (sums, diffs) = output[..N - 1].split_at_mut(half);
-    let first = *input(const { Below::new(0) });
+    let first = *input.get(const { Below::new(0) });
     let mut dc = first;
     for i in 0..half {
-        let a = *input(low[i]);
-        let b = *input(high[i]);
+        let a = *input.get(low[i]);
+        let b = *input.get(high[i]);
         sums[i] = a + b;
         diffs[i] = a - b;
         dc = dc + sums[i];

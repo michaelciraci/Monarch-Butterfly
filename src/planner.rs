@@ -1,7 +1,7 @@
 //! Chooses the kernel for every length at compile time.
 use crate::butterflies::{self, has_butterfly};
 use crate::factors::{Below, is_prime, largest_factor};
-use crate::primes::{Rader, broadcast, cyclic, padded_len};
+use crate::primes::{Column, Rader, broadcast, cyclic, padded_len};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, MAX_TUNED_LEN, Vector, staged, two_pass};
 
@@ -82,36 +82,35 @@ pub(crate) const fn kernel<const N: usize, const INVERSE: bool, T: FftScalar>() 
         Route::Butterfly => butterflies::transform::<T, N, INVERSE>,
         Route::TwoPass => two_pass::transform::<T, N, INVERSE>,
         Route::Staged => staged::transform::<T, N, INVERSE>,
-        Route::Rader | Route::PaddedRader | Route::Cyclic => {
-            |input, output| prime_transform::<T, N, INVERSE, _>(|i| &input[i.get()], output)
-        }
+        Route::Rader | Route::PaddedRader | Route::Cyclic => prime_transform::<T, N, INVERSE>,
     }
 }
 
-/// Read either a contiguous prime transform or a column of a staged transform.
 #[inline(always)]
-pub(crate) fn prime_transform<
-    'a,
-    T: FftScalar,
-    const N: usize,
-    const INVERSE: bool,
-    F: Fn(Below<N>) -> &'a Complex<T>,
->(
-    input: F,
+pub(crate) fn prime_transform<T: FftScalar, const N: usize, const INVERSE: bool>(
+    input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    let run: fn(F, &mut [Complex<T>; N]) = const {
+    prime_column::<T, N, INVERSE, N>(Column::new(input, 0), output)
+}
+
+#[inline(always)]
+pub(crate) fn prime_column<T: FftScalar, const N: usize, const INVERSE: bool, const LEN: usize>(
+    input: Column<'_, T, N, LEN>,
+    output: &mut [Complex<T>; N],
+) {
+    let run: fn(Column<'_, T, N, LEN>, &mut [Complex<T>; N]) = const {
         match route::<T>(N) {
-            Route::Rader => with_const!(const P = N; Rader::<N, INVERSE>::convolve::<T, { P - 1 }>),
+            Route::Rader => {
+                with_const!(const P = N; Rader::<N, INVERSE>::convolve::<T, LEN, { P - 1 }>)
+            }
             Route::PaddedRader => {
-                with_const!(const P = N; Rader::<N, INVERSE>::convolve::<T, { padded_len(P) }>)
+                with_const!(const P = N; Rader::<N, INVERSE>::convolve::<T, LEN, { padded_len(P) }>)
             }
-            Route::Cyclic => {
-                |read, out| cyclic::transform::<T, N, INVERSE>(read, out, T::cyclic_roots::<N>())
-            }
+            Route::Cyclic => cyclic::transform::<T, N, INVERSE, LEN>,
             // Short columns of a staged transform.
-            Route::Butterfly | Route::Broadcast => |read, out| {
-                let samples: [_; N] = core::array::from_fn(|r| *read(Below::new(r)));
+            Route::Butterfly | Route::Broadcast => |column, out| {
+                let samples: [_; N] = core::array::from_fn(|r| *column.get(Below::new(r)));
                 let run = const { kernel::<N, INVERSE, T>() };
                 run(&samples, out);
             },

@@ -1,6 +1,7 @@
 //! The first pass, which transposes.
 use super::lanes::StageVector;
 use super::radix::{Port, Work, radix_transform, written};
+use crate::primes::Column;
 use crate::{Complex, FftScalar};
 use core::mem::MaybeUninit;
 
@@ -61,7 +62,8 @@ pub(super) fn fixed_first_pass<
         let bins = unsafe { written(&port.bins) };
         let blocks: &[u32; W] = blocks[base..].first_chunk().unwrap();
         // `Tables::new` checks the blocks. The minimum shows LLVM that they fit.
-        write_rows(bins, output, |lane| (blocks[lane] as usize).min(N - R));
+        let starts = blocks.map(|block| (block as usize).min(N - R));
+        write_rows(bins, output, starts);
     }
 }
 
@@ -70,7 +72,7 @@ pub(super) fn fixed_first_pass<
 fn write_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize>(
     bins: &[V; R],
     output: &mut [Complex<T>],
-    start: impl Fn(usize) -> usize,
+    starts: [usize; W],
 ) {
     for tile in (0..R).step_by(W) {
         // Overlap the last tile. Pad only if R is shorter than a vector.
@@ -79,7 +81,7 @@ fn write_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize
             &bins[(row + V::ORDER[k]).min(R - 1)]
         }));
         for (lane, v) in rows.iter().enumerate() {
-            let base = start(V::ORDER[lane]);
+            let base = starts[V::ORDER[lane]];
             let block = &mut output[base..base + R];
             let dest = &mut block[row..];
             if R < W {
@@ -107,11 +109,7 @@ pub(super) fn solo<T: FftScalar, const R: usize, const INVERSE: bool, const N: u
     for (c, &block) in blocks[..columns].iter().enumerate() {
         let block = (block as usize).min(N - R);
         let out = output[block..].first_chunk_mut::<R>().unwrap();
-        crate::planner::prime_transform::<T, R, INVERSE, _>(
-            // SAFETY: r < R and c < N / R.
-            |r| unsafe { input.get_unchecked(r.get() * columns + c) },
-            out,
-        );
+        crate::planner::prime_column::<T, R, INVERSE, N>(Column::new(input, c), out);
     }
 }
 
@@ -122,7 +120,7 @@ pub(super) type FirstInPlace<T> = fn(&mut [Complex<T>]);
 pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>]) {
     for block in data.as_chunks_mut::<R>().0 {
         let input = *block;
-        crate::planner::prime_transform::<T, R, false, _>(|r| &input[r.get()], block);
+        crate::planner::prime_transform::<T, R, false>(&input, block);
     }
 }
 
@@ -144,14 +142,15 @@ pub(super) fn first_pass_in_place<
         radix_transform::<T, V, W, R, false, _>(&mut bins, &mut work);
         bins
     };
+    let starts = core::array::from_fn(|lane| lane * R);
     // Transform an overlapping last group before its blocks are overwritten.
     let whole = blocks / W * W;
     let last = (whole < blocks).then(|| run(&data[(blocks - W) * R..]));
     for group in data[..whole * R].chunks_exact_mut(W * R) {
-        write_rows(&run(group), group, |lane| lane * R);
+        write_rows(&run(group), group, starts);
     }
     if let Some(bins) = last {
-        write_rows(&bins, &mut data[(blocks - W) * R..], |lane| lane * R);
+        write_rows(&bins, &mut data[(blocks - W) * R..], starts);
     }
 }
 

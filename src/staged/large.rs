@@ -1,5 +1,5 @@
 //! The first pass for primes above `MAX_TUNED_LEN`, and the convolutions nested in it.
-use super::convolution::{Convolution, Schedule, schedule};
+use super::convolution::{Convolution, Schedule};
 use super::first_pass::{FirstInPlace, first_pass_in_place, solo_in_place};
 use super::lanes::StageVector;
 use super::later_passes::SharedPasses;
@@ -31,7 +31,7 @@ pub(super) fn large_first_pass<
     };
     let blocks = &blocks[..N / p];
     for (c, &block) in blocks.iter().enumerate() {
-        // `Tables::new` and `schedule` check these. The minimum shows LLVM that they fit.
+        // `Tables::new` and `Schedule::new` check these. The minimum shows LLVM that they fit.
         let column = &mut output[(block as usize).min(N - p)..][..p];
         for (y, &i) in column.iter_mut().zip(load) {
             *y = input[c + (i as usize).min(p - 1) * blocks.len()];
@@ -81,13 +81,15 @@ impl<
 {
     const P: usize = large_prime(N, LEVELS - Next::DEPTH);
     const M: usize = Self::P.saturating_sub(1);
-    const SCHEDULE: Schedule<N> = schedule(
+    const SCHEDULE: Schedule<N> = Schedule::new(
         Self::P,
         &Self::TABLES.order(Self::M, W, &Next::LOAD),
         INVERSE,
     );
 
     /// The transform of length P - 1.
+    // Not inlined, because `Convolution::run` calls it twice.
+    #[inline(never)]
     fn inner(data: &mut [Complex<T>]) {
         let first: FirstInPlace<T> = const {
             let plan = expect_plan::<T>(Self::M, W);
@@ -109,7 +111,8 @@ impl<
         let convolution = T::convolution::<Self, N>();
         let p = const { Self::P };
         for column in data.chunks_exact_mut(p) {
-            convolution.run(column);
+            // Both directions share the forward FFT.
+            convolution.run(column, Large::<T, V, Next, W, N, false>::inner);
         }
     }
 }
@@ -126,8 +129,7 @@ impl<
     const TABLES: Tables<T, N> = Tables::new::<V, W>(Self::M, &roots(Self::M));
     const CONVOLUTION: Convolution<T, N> = {
         let schedule = &Self::SCHEDULE;
-        let inner = Large::<T, V, Next, W, N, false>::inner;
-        Convolution::new(schedule, from_f64_all(&schedule.factors), inner)
+        Convolution::new(schedule, from_f64_all(&schedule.factors))
     };
 }
 
