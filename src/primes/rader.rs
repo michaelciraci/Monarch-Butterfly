@@ -2,7 +2,7 @@
 use crate::factors::{Below, generator, is_prime};
 use crate::primes::Column;
 use crate::roots::Roots;
-use crate::simd::{gather, parts, parts_mut};
+use crate::simd::{parts, parts_mut};
 use crate::{Complex, FftScalar, Vector};
 use core::mem::MaybeUninit;
 
@@ -75,13 +75,16 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         input: Column<'_, T, N, LEN>,
         output: &mut [Complex<T>; N],
     ) {
-        const { assert!(Self::ACTIVE && (M == Self::LEN || M >= 2 * Self::LEN - 1)) }
+        const {
+            assert!(Self::ACTIVE);
+            assert!(M == Self::LEN || M >= 2 * Self::LEN - 1);
+        }
         // So that multiply leaves no rest.
         const { assert!(M.is_multiple_of(2)) }
         let powers = &Self::POWERS[..Self::LEN];
         let mut buffer = Buffer([const { MaybeUninit::uninit() }; M]);
         let (samples, padding) = buffer.0.split_at_mut(Self::LEN);
-        gather(input, powers, samples);
+        input.gather(powers, samples);
         padding.fill(MaybeUninit::new(Complex::new(T::zero(), T::zero())));
         // SAFETY: Both parts are initialized now.
         let values: &mut [Complex<T>; M] = unsafe { &mut *(&raw mut buffer.0).cast() };

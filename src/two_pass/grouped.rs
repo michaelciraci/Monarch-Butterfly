@@ -125,8 +125,11 @@ fn transform<
     output: &mut [Complex<T>; N],
 ) {
     const {
-        assert!(HEIGHT * WIDTH == N && HEIGHT >= SAMPLES && WIDTH >= 2);
-        assert!(GROUPS == WIDTH.div_ceil(SAMPLES) && TILES == HEIGHT.div_ceil(SAMPLES));
+        assert!(HEIGHT * WIDTH == N);
+        assert!(HEIGHT >= SAMPLES);
+        assert!(WIDTH >= 2);
+        assert!(GROUPS == WIDTH.div_ceil(SAMPLES));
+        assert!(TILES == HEIGHT.div_ceil(SAMPLES));
     }
     // Put the partial group first. For WIDTH = 6 and SAMPLES = 4, group 0 holds
     // columns 0 and 1, and group 1 holds columns 2 through 5.

@@ -1,6 +1,6 @@
 //! The passes after the first, which run in place.
 use super::lanes::{StageVector, arrange};
-use super::plan::{FirstPass, MAX_PASSES, Plan, expect_plan};
+use super::plan::{MAX_PASSES, Plan};
 use super::radix::{Port, radix_transform};
 use super::tables::{Tables, root_counts};
 use crate::with_const::with_const;
@@ -90,8 +90,8 @@ impl Step {
 /// Turns the choices for pass s into const arguments.
 macro_rules! with_pass {
     (const $R:ident, $SPLIT_IN:ident, $SPLIT_OUT:ident, $OVERLAP:ident = $plan:expr, $s:expr; $body:expr) => {{
-        let split_in = split_after::<T, V, W>($plan, $s - 1);
-        let split_out = split_after::<T, V, W>($plan, $s);
+        let split_in = V::SPLIT && $plan.can_split_after($s - 1, W);
+        let split_out = V::SPLIT && $plan.can_split_after($s, W);
         let overlap = !$plan.length_before($s).is_multiple_of(W);
         with_const!(const $R = $plan.radices[$s]; match (split_in, split_out, overlap) {
             (true, true, false) => with_pass!(@const $SPLIT_IN = true, $SPLIT_OUT = true, $OVERLAP = false; $body),
@@ -110,7 +110,7 @@ macro_rules! with_pass {
 
 impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
     pub(super) const fn new<V: StageVector<T, W>, const W: usize, const INVERSE: bool>() -> Self {
-        let plan = &expect_plan::<T>(N, W);
+        let plan = &Plan::new::<T>(N, W);
         // Not on microcontrollers, to save flash.
         let fixed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
             && N * size_of::<Complex<T>>() <= FIXED_BYTES
@@ -157,7 +157,7 @@ impl<T: FftScalar> SharedPasses<T> {
     pub(super) const fn new<V: StageVector<T, W>, const W: usize, const INVERSE: bool>(
         n: usize,
     ) -> Self {
-        let plan = &expect_plan::<T>(n, W);
+        let plan = &Plan::new::<T>(n, W);
         let unused: SharedPass<T> = |_, _, _, _| unreachable!();
         let mut steps = [(unused, Step::new::<T, V, W>(plan, 0)); MAX_PASSES];
         let limit = CACHE_BYTES / size_of::<Complex<T>>();
@@ -206,22 +206,6 @@ impl<T: FftScalar> SharedPasses<T> {
     }
 }
 
-/// Whether pass s leaves real and imaginary parts apart in memory. The last pass
-/// never does, since it writes the result.
-const fn split_after<T: FftScalar, V: StageVector<T, W>, const W: usize>(
-    plan: &Plan,
-    s: usize,
-) -> bool {
-    if !V::SPLIT || s + 1 == plan.passes {
-        false
-    } else if s == 0 {
-        // Standalone kernels always finish interleaved.
-        matches!(plan.first, FirstPass::Lanes) && plan.radices[0].is_multiple_of(W)
-    } else {
-        plan.length_before(s).is_multiple_of(W)
-    }
-}
-
 /// `pass` compiled for step S of length N, which short transforms need.
 #[inline(never)]
 fn fixed_pass<
@@ -239,10 +223,10 @@ fn fixed_pass<
     data: &mut [Complex<T>; N],
     tables: &Tables<T, N>,
 ) {
-    let step = const { Step::new::<T, V, W>(&expect_plan::<T>(N, W), S) };
+    let step = const { Step::new::<T, V, W>(&Plan::new::<T>(N, W), S) };
     let (twiddles, edges) = step.roots(tables);
     let run: SharedPass<T> = const {
-        let len = expect_plan::<T>(N, W).length_before(S);
+        let len = Plan::new::<T>(N, W).length_before(S);
         if len < W {
             select_short::<T, V, W, R, INVERSE>(len)
         } else {
@@ -316,7 +300,8 @@ impl<
         if r == 0 {
             x
         } else {
-            let at = (r - 1) * V::ROWS;
+            // The minimum helps LLVM elide the bounds check.
+            let at = (r - 1).min(R - 2) * V::ROWS;
             x.rotate::<INVERSE>(&self.roots[at..])
         }
     }
@@ -356,7 +341,8 @@ fn pass<
 ) {
     let mut work = [MaybeUninit::uninit(); R];
     let roots_per_group = (R - 1) * V::ROWS * W;
-    assert!(len >= W && twiddles.len() == len / W * roots_per_group);
+    assert!(len >= W);
+    assert!(twiddles.len() == len / W * roots_per_group);
     debug_assert!(OVERLAP != len.is_multiple_of(W));
     assert!(!OVERLAP || edges.len() == roots_per_group);
 

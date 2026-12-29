@@ -3,7 +3,7 @@ use super::convolution::{Convolution, Schedule};
 use super::first_pass::{FirstInPlace, first_pass_in_place, solo_in_place};
 use super::lanes::StageVector;
 use super::later_passes::SharedPasses;
-use super::plan::{FirstPass, LEVELS, expect_plan};
+use super::plan::{FirstPass, LEVELS, Plan};
 use super::{StagedTables, Tables, roots};
 use crate::factors::largest_factor;
 use crate::roots::from_f64_all;
@@ -26,7 +26,8 @@ pub(super) fn large_first_pass<
     let load = const { &Outer::<T, V, W, N, INVERSE>::SCHEDULE.load };
     let p = const {
         let p = Outer::<T, V, W, N, INVERSE>::P;
-        assert!(p == expect_plan::<T>(N, W).radices[0] && N.is_multiple_of(p));
+        assert!(p == Plan::new::<T>(N, W).radices[0]);
+        assert!(N.is_multiple_of(p));
         p
     };
     let blocks = &blocks[..N / p];
@@ -92,7 +93,7 @@ impl<
     #[inline(never)]
     fn inner(data: &mut [Complex<T>]) {
         let first: FirstInPlace<T> = const {
-            let plan = expect_plan::<T>(Self::M, W);
+            let plan = Plan::new::<T>(Self::M, W);
             match plan.first {
                 FirstPass::Lanes => {
                     with_const!(const R = plan.radices[0]; first_pass_in_place::<T, V, W, R>)

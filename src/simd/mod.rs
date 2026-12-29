@@ -156,47 +156,45 @@ pub(crate) fn store_samples<T: FftScalar, B: Vector<T>, const W: usize>(
     B::store(&mut x[W..], b);
 }
 
-/// Copies `*input.get(order[i])` to `out[i]` and initializes all of `out`.
-///
-/// Not a plain loop on AVX2, where LLVM would use slow gather instructions.
-#[inline(always)]
-pub(crate) fn gather<T: FftScalar, const N: usize, const LEN: usize>(
-    input: Column<'_, T, N, LEN>,
-    order: &[Below<N>],
-    out: &mut [MaybeUninit<Complex<T>>],
-) {
-    assert_eq!(order.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    {
-        use core::arch::x86_64::*;
-        assert!(order.len().is_multiple_of(2));
-        for (at, out) in order
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .zip(out.as_chunks_mut::<2>().0)
+impl<T: FftScalar, const N: usize, const LEN: usize> Column<'_, T, N, LEN> {
+    /// Copies `*self.get(order[i])` to `out[i]` and initializes all of `out`.
+    ///
+    /// Not a plain loop on AVX2, where LLVM would use slow gather instructions.
+    #[inline(always)]
+    pub(crate) fn gather(self, order: &[Below<N>], out: &mut [MaybeUninit<Complex<T>>]) {
+        assert_eq!(order.len(), out.len());
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
         {
-            let [a, b] = at.map(|i| core::ptr::from_ref(input.get(i)));
-            // SAFETY: The size selects the scalar type. Each pointer reads or
-            // writes whole samples inside checked references.
-            unsafe {
-                if size_of::<Complex<T>>() == 8 {
-                    // Complex<f32> is only 4-byte aligned.
-                    let [a, b] = [a, b].map(|x| x.cast::<f64>().read_unaligned());
-                    let pair = _mm_setr_pd(a, b);
-                    _mm_storeu_pd(out.as_mut_ptr().cast(), pair);
-                } else {
-                    let [x, y]: [*mut __m128d; 2] =
-                        [out.as_mut_ptr().cast(), (&raw mut out[1]).cast()];
-                    _mm_storeu_pd(x.cast(), _mm_loadu_pd(a.cast()));
-                    _mm_storeu_pd(y.cast(), _mm_loadu_pd(b.cast()));
+            use core::arch::x86_64::*;
+            assert!(order.len().is_multiple_of(2));
+            for (at, out) in order
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(out.as_chunks_mut::<2>().0)
+            {
+                let [a, b] = at.map(|i| core::ptr::from_ref(self.get(i)));
+                // SAFETY: The size selects the scalar type. Each pointer reads or
+                // writes whole samples inside checked references.
+                unsafe {
+                    if size_of::<Complex<T>>() == 8 {
+                        // Complex<f32> is only 4-byte aligned.
+                        let [a, b] = [a, b].map(|x| x.cast::<f64>().read_unaligned());
+                        let pair = _mm_setr_pd(a, b);
+                        _mm_storeu_pd(out.as_mut_ptr().cast(), pair);
+                    } else {
+                        let [x, y]: [*mut __m128d; 2] =
+                            [out.as_mut_ptr().cast(), (&raw mut out[1]).cast()];
+                        _mm_storeu_pd(x.cast(), _mm_loadu_pd(a.cast()));
+                        _mm_storeu_pd(y.cast(), _mm_loadu_pd(b.cast()));
+                    }
                 }
             }
         }
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    for (&at, out) in order.iter().zip(out) {
-        out.write(*input.get(at));
+        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+        for (&at, out) in order.iter().zip(out) {
+            out.write(*self.get(at));
+        }
     }
 }
 

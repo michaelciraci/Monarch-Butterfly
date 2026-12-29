@@ -55,7 +55,9 @@ mod tests {
                     assert!(!RADICES.iter().any(paired), "{n}");
                     continue;
                 };
-                assert!(n.is_multiple_of(h) && has_butterfly(h) && has_butterfly(n / h));
+                assert!(n.is_multiple_of(h));
+                assert!(has_butterfly(h));
+                assert!(has_butterfly(n / h));
                 // The kernel stores whole registers.
                 assert!(h >= samples || n < 10 || use_compact(n, samples));
             }
