@@ -12,7 +12,6 @@ use first_pass::{First, fixed_first_pass, solo};
 use lanes::{StageVector, keeps_interleaved};
 use large::large_first_pass;
 use later_passes::LaterPasses;
-use plan::expect_plan;
 
 mod convolution;
 mod cost;
@@ -26,7 +25,7 @@ mod spectrum;
 mod tables;
 
 pub use convolution::Convolution;
-pub use plan::{FirstPass, try_plan};
+pub use plan::{FirstPass, Plan};
 pub(crate) use radix::{Powers, stage_roots};
 pub use tables::Tables;
 
@@ -85,7 +84,7 @@ fn run_passes<
     y: &mut [Complex<T>; N],
 ) {
     let first: First<T, N> = const {
-        let plan = expect_plan::<T>(N, W);
+        let plan = Plan::new::<T>(N, W);
         match plan.first {
             FirstPass::Lanes => {
                 with_const!(const R = plan.radices[0]; fixed_first_pass::<T, V, W, R, INVERSE, N>)

@@ -1,6 +1,6 @@
 //! Twiddles and input order.
 use super::lanes::{StageVector, arrange};
-use super::plan::{FirstPass, Plan, expect_plan};
+use super::plan::{FirstPass, Plan};
 use crate::{Complex, FftScalar};
 
 /// Room for 2N roots.
@@ -23,7 +23,7 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
         n: usize,
         roots: &[Complex<T>; N],
     ) -> Self {
-        let plan = expect_plan::<T>(n, W);
+        let plan = Plan::new::<T>(n, W);
         let mut out = Self {
             twiddles: [[roots[0]; N]; 2],
             edges: [[roots[0]; N]; 2],
@@ -66,7 +66,7 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
         }
         let mut column = 0;
         while column < plan.columns(n) {
-            let block = output_block(&plan, n, column);
+            let block = plan.output_block(n, column);
             assert!(block + plan.radices[0] <= n);
             out.blocks[column] = block as u32;
             column += 1;
@@ -76,7 +76,7 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
 
     /// The sample each position starts with when the first pass is in place.
     pub(super) const fn order(&self, n: usize, lanes: usize, load: &[u32; N]) -> [u32; N] {
-        let plan = expect_plan::<T>(n, lanes);
+        let plan = Plan::new::<T>(n, lanes);
         let mut order = [0; N];
         let columns = plan.columns(n);
         let mut i = 0;
@@ -138,18 +138,4 @@ const fn write_group<T: FftScalar, V: StageVector<T, W>, const W: usize>(
         at += V::ROWS * W;
         r += 1;
     }
-}
-
-/// Where the first pass writes the bins of a column: its digits in reverse order.
-const fn output_block(plan: &Plan, n: usize, column: usize) -> usize {
-    let (mut rest, mut span, mut block) = (column, n, 0);
-    let mut s = plan.passes;
-    while s > 1 {
-        s -= 1;
-        let radix = plan.radices[s];
-        span /= radix;
-        block += rest % radix * span;
-        rest /= radix;
-    }
-    block
 }

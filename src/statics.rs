@@ -5,7 +5,7 @@
 //! stack on every call.
 use crate::Complex;
 use crate::primes::Rader;
-use crate::primes::cyclic::{self, CyclicRoots};
+use crate::primes::cyclic::CyclicRoots;
 use crate::roots::{from_f64_all, spread_all};
 use crate::staged::{Convolution, Powers, StagedTables, Tables, stage_roots};
 
@@ -47,7 +47,7 @@ macro_rules! implement {
 
             #[inline(always)]
             fn cyclic_roots<const N: usize>() -> &'static CyclicRoots<Self> {
-                const { &cyclic::roots::<$t, N>() }
+                const { &CyclicRoots::<$t>::new::<N>() }
             }
 
             #[inline(always)]

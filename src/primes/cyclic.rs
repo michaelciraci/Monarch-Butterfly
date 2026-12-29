@@ -18,16 +18,18 @@ use core::mem::MaybeUninit;
 )]
 pub struct CyclicRoots<T>([[T; MAX_TUNED_LEN + MAX_LANES]; 2]);
 
-pub(crate) const fn roots<T: FftScalar, const N: usize>() -> CyclicRoots<T> {
-    let mut table = [[<T as FftRoots<N>>::VALUES[0].re; MAX_TUNED_LEN + MAX_LANES]; 2];
-    let mut i = 0;
-    while i < N - 1 + MAX_LANES {
-        let k = Rader::<N, false>::POWERS[i % (N - 1)].get();
-        let root = <T as FftRoots<N>>::VALUES[k];
-        [table[0][i], table[1][i]] = [root.re, root.im];
-        i += 1;
+impl<T: FftScalar> CyclicRoots<T> {
+    pub(crate) const fn new<const N: usize>() -> Self {
+        let mut table = [[<T as FftRoots<N>>::VALUES[0].re; MAX_TUNED_LEN + MAX_LANES]; 2];
+        let mut i = 0;
+        while i < N - 1 + MAX_LANES {
+            let k = Rader::<N, false>::POWERS[i % (N - 1)].get();
+            let root = <T as FftRoots<N>>::VALUES[k];
+            [table[0][i], table[1][i]] = [root.re, root.im];
+            i += 1;
+        }
+        Self(table)
     }
-    CyclicRoots(table)
 }
 
 /// Bins g^k and -g^k, with real and imaginary parts apart.
