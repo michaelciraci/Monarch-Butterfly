@@ -66,7 +66,9 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
         }
         let mut column = 0;
         while column < plan.columns(n) {
-            out.blocks[column] = output_block(&plan, n, column) as u32;
+            let block = output_block(&plan, n, column);
+            assert!(block + plan.radices[0] <= n);
+            out.blocks[column] = block as u32;
             column += 1;
         }
         out

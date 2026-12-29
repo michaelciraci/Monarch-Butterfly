@@ -1,6 +1,7 @@
 //! Length 8, with both four-point transforms side by side. The general kernel took up
 //! to 13% longer in f32.
 use crate::roots::scalar_twiddle;
+use crate::simd::{parts, parts_mut};
 use crate::{Complex, FftScalar, Vector};
 use core::array::from_fn;
 use core::ops::{Add, Sub};
@@ -22,12 +23,8 @@ impl<T: FftScalar> Row<T> {
         assert!(lanes > 0 && 8 % lanes == 0);
         let mut i = 0;
         while i < 8 {
-            // SAFETY: Complex<T> is a repr(C) pair. Each of these arrays
-            // contains eight scalars and the width divides eight exactly.
-            unsafe {
-                let inputs = from_fn(|j| T::Compact::load(rows[j].0.as_ptr().cast::<T>().add(i)));
-                T::Compact::store(out.0.as_mut_ptr().cast::<T>().add(i), op(inputs));
-            }
+            let inputs = from_fn(|j| T::Compact::load(&parts(&rows[j].0)[i..]));
+            T::Compact::store(&mut parts_mut(&mut out.0)[i..], op(inputs));
             i += lanes;
         }
         out

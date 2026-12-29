@@ -35,14 +35,10 @@ pub trait Vector<T: Arithmetic>:
     /// A 128-bit vector, for partial groups.
     type Narrow: Vector<T>;
 
-    /// # Safety
-    /// `ptr` must point to at least `LANES` initialized, readable values
-    /// aligned for `T`. No additional vector alignment is required.
-    unsafe fn load(ptr: *const T) -> Self;
-    /// # Safety
-    /// `ptr` must be valid for writing `LANES` consecutive values aligned
-    /// for `T`. The destination may be uninitialized.
-    unsafe fn store(ptr: *mut T, value: Self);
+    /// Read or write the first LANES scalars.
+    fn load(input: &[T]) -> Self;
+    fn store(output: &mut [T], value: Self);
+    fn store_uninit(output: &mut [MaybeUninit<T>], value: Self);
     fn splat(value: T) -> Self;
     #[inline(always)]
     fn splat_sample(_value: &Complex<T>) -> Self {
@@ -125,15 +121,27 @@ macro_rules! fused_mul_add {
 }
 pub(crate) use fused_mul_add;
 
+/// Interleaved real and imaginary parts in memory order.
+#[inline(always)]
+pub(crate) fn parts<T: FftScalar>(x: &[Complex<T>]) -> &[T] {
+    // SAFETY: Complex<T> is a repr(C) pair of T with no padding.
+    unsafe { core::slice::from_raw_parts(x.as_ptr().cast(), 2 * x.len()) }
+}
+
+#[inline(always)]
+pub(crate) fn parts_mut<T: FftScalar>(x: &mut [Complex<T>]) -> &mut [T] {
+    // SAFETY: Same layout as in parts, with exclusive access to the slice.
+    unsafe { core::slice::from_raw_parts_mut(x.as_mut_ptr().cast(), 2 * x.len()) }
+}
+
 /// The two registers that W samples fill.
 #[inline(always)]
 pub(crate) fn load_samples<T: FftScalar, B: Vector<T>, const W: usize>(
     x: &[Complex<T>; W],
 ) -> [B; 2] {
     const { assert!(B::LANES == W) }
-    let ptr = x.as_ptr().cast::<T>();
-    // SAFETY: Complex<T> is a repr(C) pair, so the array holds 2W scalars.
-    unsafe { [B::load(ptr), B::load(ptr.add(W))] }
+    let x = parts(x);
+    [B::load(x), B::load(&x[W..])]
 }
 
 #[inline(always)]
@@ -142,12 +150,9 @@ pub(crate) fn store_samples<T: FftScalar, B: Vector<T>, const W: usize>(
     x: &mut [Complex<T>; W],
 ) {
     const { assert!(B::LANES == W) }
-    let ptr = x.as_mut_ptr().cast::<T>();
-    // SAFETY: Complex<T> is a repr(C) pair, so the array holds 2W scalars.
-    unsafe {
-        B::store(ptr, a);
-        B::store(ptr.add(W), b);
-    }
+    let x = parts_mut(x);
+    B::store(x, a);
+    B::store(&mut x[W..], b);
 }
 
 /// Copies `*input(order[i])` to `out[i]` and initializes all of `out`.
@@ -226,14 +231,16 @@ impl<T: FftScalar> Vector<T> for ScalarBackend<T> {
     type Narrow = Self;
 
     #[inline(always)]
-    unsafe fn load(ptr: *const T) -> Self {
-        // SAFETY: The caller guarantees one initialized scalar is available.
-        Self(unsafe { ptr.read() })
+    fn load(input: &[T]) -> Self {
+        Self(input[0])
     }
     #[inline(always)]
-    unsafe fn store(ptr: *mut T, value: Self) {
-        // SAFETY: The caller guarantees one writable scalar is available.
-        unsafe { ptr.write(value.0) };
+    fn store(output: &mut [T], value: Self) {
+        output[0] = value.0;
+    }
+    #[inline(always)]
+    fn store_uninit(output: &mut [MaybeUninit<T>], value: Self) {
+        output[0].write(value.0);
     }
     #[inline(always)]
     fn splat(value: T) -> Self {
@@ -300,8 +307,7 @@ mod tests {
     fn lanes<T: FftScalar, V: Vector<T>, const N: usize>(value: V) -> [T; N] {
         assert_eq!(V::LANES, N);
         let mut out = [T::zero(); N];
-        // SAFETY: The array holds every lane.
-        unsafe { V::store(out.as_mut_ptr(), value) };
+        V::store(&mut out, value);
         out
     }
 
@@ -323,13 +329,11 @@ mod tests {
     #[test]
     fn reverses_all_lanes() {
         let mut input: [f32; F32::LANES] = from_fn(|i| i as f32);
-        // SAFETY: The array fills one register.
-        let output = lanes(reverse(unsafe { F32::load(input.as_ptr()) }));
+        let output = lanes(reverse(F32::load(&input)));
         input.reverse();
         assert_eq!(input, output);
         let mut input: [f64; F64::LANES] = from_fn(|i| i as f64);
-        // SAFETY: As above.
-        let output = lanes(reverse(unsafe { F64::load(input.as_ptr()) }));
+        let output = lanes(reverse(F64::load(&input)));
         input.reverse();
         assert_eq!(input, output);
     }
@@ -361,8 +365,7 @@ mod tests {
             let rows: [T::Simd; N] = from_fn(|i| {
                 let row: [T; N] = from_fn(|j| T::from(i * N + j).unwrap());
                 assert_eq!(N, T::Simd::LANES);
-                // SAFETY: The row holds one register.
-                unsafe { T::Simd::load(row.as_ptr()) }
+                T::Simd::load(&row)
             });
             for (i, row) in T::Simd::transpose(rows).into_iter().enumerate() {
                 let expected: [T; N] = from_fn(|j| T::from(j * N + i).unwrap());

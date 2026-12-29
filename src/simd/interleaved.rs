@@ -14,9 +14,7 @@ pub(crate) struct Interleaved<T: FftScalar, V: Vector<T> = <T as crate::scalar::
 #[inline(always)]
 pub(crate) fn load<T: FftScalar, V: Vector<T>, const L: usize>(x: &[Complex<T>]) -> V {
     const { assert!(V::LANES == 2 * L) }
-    let x: &[_; L] = x.first_chunk().unwrap();
-    // SAFETY: The array of repr(C) pairs fills one register.
-    unsafe { V::load(x.as_ptr().cast()) }
+    V::load(super::parts(x))
 }
 
 #[inline(always)]
@@ -25,9 +23,7 @@ pub(crate) fn store<T: FftScalar, V: Vector<T>, const L: usize>(
     out: &mut [Complex<T>],
 ) {
     const { assert!(V::LANES == 2 * L) }
-    let out: &mut [_; L] = out.first_chunk_mut().unwrap();
-    // SAFETY: A register fills exactly L repr(C) pairs.
-    unsafe { V::store(out.as_mut_ptr().cast(), value.0) }
+    V::store(super::parts_mut(out), value.0)
 }
 
 impl<T: FftScalar, V: Vector<T>> Interleaved<T, V> {

@@ -2,7 +2,7 @@
 use super::convolution::{Convolution, Schedule, schedule};
 use super::first_pass::{FirstInPlace, first_pass_in_place, solo_in_place};
 use super::lanes::StageVector;
-use super::later_passes::{later_passes, run_later};
+use super::later_passes::SharedPasses;
 use super::plan::{FirstPass, LEVELS, expect_plan};
 use super::{StagedTables, Tables, roots};
 use crate::factors::largest_factor;
@@ -19,17 +19,22 @@ pub(super) fn large_first_pass<
     const N: usize,
     const INVERSE: bool,
 >(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
-    blocks: &[u32],
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
+    blocks: &[u32; N],
 ) {
     let load = const { &Outer::<T, V, W, N, INVERSE>::SCHEDULE.load };
-    let p = const { Outer::<T, V, W, N, INVERSE>::P };
-    assert!(input.len() == blocks.len() * p);
+    let p = const {
+        let p = Outer::<T, V, W, N, INVERSE>::P;
+        assert!(p == expect_plan::<T>(N, W).radices[0] && N.is_multiple_of(p));
+        p
+    };
+    let blocks = &blocks[..N / p];
     for (c, &block) in blocks.iter().enumerate() {
-        let column = &mut output[block as usize..][..p];
+        // `Tables::new` and `schedule` check these. The minimum shows LLVM that they fit.
+        let column = &mut output[(block as usize).min(N - p)..][..p];
         for (y, &i) in column.iter_mut().zip(load) {
-            *y = input[c + i as usize * blocks.len()];
+            *y = input[c + (i as usize).min(p - 1) * blocks.len()];
         }
         Outer::<T, V, W, N, INVERSE>::columns(column);
     }
@@ -95,11 +100,8 @@ impl<
             }
         };
         first(data);
-        run_later(
-            const { &later_passes::<T, V, W, false, N>(Self::M) },
-            T::tables::<Self, N>(),
-            data,
-        );
+        let later = const { &SharedPasses::<T>::new::<V, W, false>(Self::M) };
+        later.run(T::tables::<Self, N>(), data);
     }
 
     #[inline(never)]
