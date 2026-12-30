@@ -1,6 +1,6 @@
 name: AVX-512 benchmarks
 
-# Times two commits on the CPUs that hosted runners have. Start it by hand:
+# Benchmarks a branch and a baseline against RustFFT. Start it by hand:
 # gh workflow run avx512.yml --ref <branch>
 on:
   workflow_dispatch:
@@ -11,94 +11,31 @@ on:
       baseline:
         description: Commit to compare with
         default: 'HEAD^'
-      trials:
-        description: Paired trials
-        default: '9'
-
-permissions:
-  contents: read
 
 jobs:
-  measure:
-    name: Runner ${{ matrix.replica }}
+  bench:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        # Runners get different CPUs, and some lack AVX-512. More replicas sample more.
+        # Only some hosted runners have AVX-512, so try several.
         replica: [1, 2, 3, 4, 5, 6]
     env:
-      CARGO_BUILD_JOBS: '1'
-      RUSTFLAGS: '-C target-cpu=native'
       FFT_SIZES: ${{ inputs.sizes }}
       BASELINE: ${{ inputs.baseline }}
-      TRIALS: ${{ inputs.trials }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Check for AVX-512
-        id: cpu
+      - name: Benchmark both commits
         run: |
-          mkdir "$RUNNER_TEMP/results"
-          LC_ALL=C lscpu > "$RUNNER_TEMP/results/cpu.txt"
-          rustc -vV > "$RUNNER_TEMP/results/compiler.txt"
-          rustc --print cfg -C target-cpu=native >> "$RUNNER_TEMP/results/compiler.txt"
-          model=$(sed -n 's/^Model name: *//p' "$RUNNER_TEMP/results/cpu.txt")
-          echo "### $model" >> "$GITHUB_STEP_SUMMARY"
-          if grep -qFx 'target_feature="avx512f"' "$RUNNER_TEMP/results/compiler.txt"; then
-            echo 'avx512=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'No AVX-512. Nothing was measured.' >> "$GITHUB_STEP_SUMMARY"
+          exec >> "$GITHUB_STEP_SUMMARY"
+          grep -m1 'model name' /proc/cpuinfo
+          if ! grep -q avx512f /proc/cpuinfo; then
+            echo 'No AVX-512. Nothing was measured.'
+            exit
           fi
-      - name: Build both commits
-        if: steps.cpu.outputs.avx512
-        run: |
-          baseline=$(git rev-parse --verify --end-of-options "$BASELINE^{commit}")
-          { git rev-parse HEAD; echo "$baseline"; } > "$RUNNER_TEMP/results/commits.txt"
-          git worktree add --detach "$RUNNER_TEMP/old" "$baseline"
-          # Both sides use this commit's benchmark and dependencies.
-          rm -rf "$RUNNER_TEMP/old/benches"
-          cp -R benches "$RUNNER_TEMP/old/benches"
-          cargo generate-lockfile
-          cp Cargo.lock "$RUNNER_TEMP/old/"
-          build() {
-            (cd "$1" && cargo bench --bench fft --no-run --message-format=json) |
-              jq -r 'select(.reason == "compiler-artifact" and .target.name == "fft") | .executable'
-          }
-          cp "$(build .)" "$RUNNER_TEMP/new-fft"
-          cp "$(build "$RUNNER_TEMP/old")" "$RUNNER_TEMP/old-fft"
-      - name: Time them in alternating order
-        if: steps.cpu.outputs.avx512
-        run: |
-          cd "$RUNNER_TEMP/results"
-          for ((trial = 0; trial < TRIALS; trial++)); do
-            order='new old'
-            if ((trial % 2)); then order='old new'; fi
-            for side in $order; do
-              FFT_TRIAL=$trial "$RUNNER_TEMP/$side-fft" | sed "s/^/$side,$trial,/"
-            done
-          done > times.csv
-          python3 - times.csv >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          import csv, sys
-          from collections import defaultdict
-          from statistics import median
-
-          runs = defaultdict(dict)
-          for side, trial, size, precision, direction, monarch, rustfft in csv.reader(open(sys.argv[1])):
-              runs[int(size), precision, direction][side, trial] = float(monarch), float(rustfft)
-          print('Median times. Below 1 favors this commit, or Monarch.\n')
-          print('| Length | Type | Direction | New / old | Range | New / RustFFT | Old / RustFFT |')
-          print('|---:|---|---|---:|---|---:|---:|')
-          for case, times in sorted(runs.items()):
-              pairs = [times['new', t][0] / times['old', t][0] for side, t in times if side == 'new']
-              new, old = (median(m / r for (s, _), (m, r) in times.items() if s == side) for side in ('new', 'old'))
-              row = *case, f'{median(pairs):.3f}', f'{min(pairs):.2f}-{max(pairs):.2f}', f'{new:.3f}', f'{old:.3f}'
-              print('|', ' | '.join(map(str, row)), '|')
-          EOF
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: avx512-${{ matrix.replica }}
-          path: ${{ runner.temp }}/results/
+          bench() { printf '\n### %s\n```\n' "$1"; cargo bench; echo '```'; }
+          bench "$GITHUB_REF_NAME"
+          git checkout "$BASELINE" -- src
+          bench "$BASELINE"
