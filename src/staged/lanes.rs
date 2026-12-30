@@ -10,9 +10,8 @@ pub(super) const fn keeps_interleaved(n: usize, bytes: usize) -> bool {
     cfg!(all(target_arch = "x86_64", target_feature = "avx")) && (bytes == 8 || n < 1024)
 }
 
-pub(super) trait StageVector<T: FftScalar, const W: usize>:
-    ComplexVector<Scalar = T> + 'static
-{
+/// Public only because `Statics` names it.
+pub trait StageVector<T: FftScalar, const W: usize>: ComplexVector<Scalar = T> + 'static {
     /// Rows of a `Rotation` in the tables.
     const ROWS: usize = if Self::SPLIT { 1 } else { 2 };
     /// The sample in each lane after `load`.
@@ -29,10 +28,8 @@ pub(super) trait StageVector<T: FftScalar, const W: usize>:
     fn store_split(self, out: &mut [Complex<T>; W]) {
         self.store(out);
     }
-    /// Lane j of row i becomes lane i of row j.
     fn transpose(rows: [&Self; W]) -> [Self; W];
-    /// Multiply by W roots from `arrange`, or by their conjugates unless INVERSE is set.
-    /// The first `ROWS` rows hold one rotation.
+    /// Multiply by the first `ROWS` rows, from `arrange`. Conjugates them unless INVERSE.
     fn rotate<const INVERSE: bool>(self, roots: &[[Complex<T>; W]]) -> Self;
 }
 
@@ -119,7 +116,6 @@ impl<T: FftScalar, S: Vector<T> + 'static, const W: usize> StageVector<T, W> for
     }
 }
 
-/// One pass column per sample of a register.
 impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T> {
     const ORDER: [usize; W] = {
         let mut order = [0; W];

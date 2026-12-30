@@ -11,30 +11,18 @@ use crate::factors::generator;
 use crate::roots::fill_roots;
 use crate::{Complex, FftScalar};
 
-// Marks the last position of each cycle.
-const END: u32 = 1 << 31;
-
 /// Everything but the inner FFT, in double precision.
 pub(super) struct Schedule<const N: usize> {
     /// The input sample that each position starts with.
     pub(super) load: [u32; N],
-    product: [u32; N],
+    product: Cycles<N>,
     pub(super) factors: [Complex<f64>; N],
-    finish: [u32; N],
+    finish: Cycles<N>,
 }
 
 impl<const N: usize> Schedule<N> {
     /// `order` gives the sample that the inner FFT expects at each position.
     pub(super) const fn new(p: usize, order: &[u32; N], inverse: bool) -> Self {
-        if p < 3 {
-            // Unused levels of nesting.
-            return Self {
-                load: [0; N],
-                product: [0; N],
-                factors: [Complex::ZERO; N],
-                finish: [0; N],
-            };
-        }
         let m = p - 1;
         let g = generator(p);
         let mut powers = [0; N];
@@ -67,17 +55,17 @@ impl<const N: usize> Schedule<N> {
         }
         Self {
             load,
-            product: cycles(order, m),
+            product: Cycles::new(order, m),
             factors: spectrum(kernel, m),
-            finish: cycles(&finish, m),
+            finish: Cycles::new(&finish, m),
         }
     }
 }
 
 pub struct Convolution<T: 'static, const N: usize> {
-    product: [u32; N],
+    product: Cycles<N>,
     factors: [Complex<T>; N],
-    finish: [u32; N],
+    finish: Cycles<N>,
 }
 
 impl<T: FftScalar, const N: usize> Convolution<T, N> {
@@ -100,11 +88,11 @@ impl<T: FftScalar, const N: usize> Convolution<T, N> {
         for (x, &w) in rest.iter_mut().zip(&self.factors) {
             *x = multiply(*x, w);
         }
-        permute(&self.product[..rest.len()], rest);
+        self.product.permute(rest);
         // This reaches every output.
         rest[0] = rest[0] + first;
         inner(rest);
-        permute(&self.finish[..rest.len()], rest);
+        self.finish.permute(rest);
     }
 }
 
@@ -118,49 +106,56 @@ fn multiply<T: FftScalar>(x: Complex<T>, w: Complex<T>) -> Complex<T> {
     )
 }
 
-/// Save the first sample of each cycle, then fill each hole from the next
-/// position. The last hole gets the saved sample.
-#[inline(always)]
-fn permute<T: FftScalar>(cycles: &[u32], data: &mut [Complex<T>]) {
-    // The `cycles` function checks the positions. The minimum shows LLVM that they fit.
-    let last = data.len() - 1;
-    let position = |entry: u32| ((entry & !END) as usize).min(last);
-    let mut entries = cycles.iter();
-    while let Some(&entry) = entries.next() {
-        let mut hole = position(entry);
-        let first = data[hole];
-        if entry & END == 0 {
-            for &entry in entries.by_ref() {
-                let next = position(entry);
-                data[hole] = data[next];
-                hole = next;
-                if entry & END != 0 {
-                    break;
+/// A permutation, as the positions of each cycle in turn.
+#[derive(Copy, Clone)]
+struct Cycles<const N: usize>([u32; N]);
+
+impl<const N: usize> Cycles<N> {
+    /// Marks the last position of each cycle.
+    const END: u32 = 1 << 31;
+
+    /// The permutation `to[i] = from[source[i]]` of `len` samples.
+    const fn new(source: &[u32; N], len: usize) -> Self {
+        let mut out = [0; N];
+        let mut seen = [false; N];
+        let (mut count, mut start) = (0, 0);
+        while start < len {
+            if !seen[start] {
+                let mut i = start;
+                while !seen[i] {
+                    assert!(i < len);
+                    seen[i] = true;
+                    out[count] = i as u32;
+                    count += 1;
+                    i = source[i] as usize;
+                }
+                out[count - 1] |= Self::END;
+            }
+            start += 1;
+        }
+        Self(out)
+    }
+
+    #[inline(always)]
+    fn permute<T: FftScalar>(&self, data: &mut [Complex<T>]) {
+        // `new` checks the positions. The minimum shows LLVM that they fit.
+        let last = data.len() - 1;
+        let position = |entry: u32| ((entry & !Self::END) as usize).min(last);
+        let mut entries = self.0[..data.len()].iter();
+        while let Some(&entry) = entries.next() {
+            let mut hole = position(entry);
+            let first = data[hole];
+            if entry & Self::END == 0 {
+                for &entry in entries.by_ref() {
+                    let next = position(entry);
+                    data[hole] = data[next];
+                    hole = next;
+                    if entry & Self::END != 0 {
+                        break;
+                    }
                 }
             }
+            data[hole] = first;
         }
-        data[hole] = first;
     }
-}
-
-/// Positions in the order `permute` visits them, for `to[i] = from[source[i]]`.
-const fn cycles<const N: usize>(source: &[u32; N], len: usize) -> [u32; N] {
-    let mut out = [0; N];
-    let mut seen = [false; N];
-    let (mut count, mut start) = (0, 0);
-    while start < len {
-        if !seen[start] {
-            let mut i = start;
-            while !seen[i] {
-                assert!(i < len);
-                seen[i] = true;
-                out[count] = i as u32;
-                count += 1;
-                i = source[i] as usize;
-            }
-            out[count - 1] |= END;
-        }
-        start += 1;
-    }
-    out
 }

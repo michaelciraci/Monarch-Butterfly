@@ -3,14 +3,12 @@
 //! The first pass reads the input in digit-reversed order and transposes. Later
 //! passes run in place on W adjacent columns. Short transforms specialize the
 //! first few passes for their length. Longer ones share kernels by radix.
-use crate::roots::{fill_roots, from_f64_all};
 use crate::simd::{Interleaved, Split};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, Vector};
 use core::marker::PhantomData;
-use first_pass::{First, LanesPass, solo};
-use lanes::{StageVector, keeps_interleaved};
-use large::large_first_pass;
+use first_pass::{First, LanesPass, SoloPass};
+use lanes::keeps_interleaved;
 use later_passes::LaterPasses;
 
 mod convolution;
@@ -25,15 +23,12 @@ mod spectrum;
 mod tables;
 
 pub use convolution::Convolution;
+pub use lanes::StageVector;
+pub(crate) use large::LargePass;
 pub use plan::{FirstPass, Plan};
 pub(crate) use radix::{Powers, stage_roots};
+pub(crate) use tables::StagedTables;
 pub use tables::Tables;
-
-pub trait StagedTables<T: 'static, const N: usize> {
-    const TABLES: Tables<T, N>;
-    /// Only for large primes.
-    const CONVOLUTION: Convolution<T, N>;
-}
 
 #[inline(always)]
 pub fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
@@ -42,13 +37,13 @@ pub fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
 ) {
     let run: fn(&[Complex<T>; N], &mut [Complex<T>; N]) = const {
         match (keeps_interleaved(N, size_of::<Complex<T>>()), lanes::<T>(N)) {
-            (true, 2) => run_passes::<T, Interleaved<T>, 2, N, INVERSE>,
-            (true, 4) => run_passes::<T, Interleaved<T>, 4, N, INVERSE>,
-            (true, 8) => run_passes::<T, Interleaved<T>, 8, N, INVERSE>,
-            (false, 8) => run_passes::<T, Split<T, T::Simd>, 8, N, INVERSE>,
-            (false, 1) => run_passes::<T, Split<T, T::Simd>, 1, N, INVERSE>,
-            (false, 2) => run_passes::<T, Split<T, T::Simd>, 2, N, INVERSE>,
-            (false, 4) => run_passes::<T, Split<T, T::Simd>, 4, N, INVERSE>,
+            (true, 2) => Whole::<T, Interleaved<T>, 2, N>::run::<INVERSE>,
+            (true, 4) => Whole::<T, Interleaved<T>, 4, N>::run::<INVERSE>,
+            (true, 8) => Whole::<T, Interleaved<T>, 8, N>::run::<INVERSE>,
+            (false, 8) => Whole::<T, Split<T, T::Simd>, 8, N>::run::<INVERSE>,
+            (false, 1) => Whole::<T, Split<T, T::Simd>, 1, N>::run::<INVERSE>,
+            (false, 2) => Whole::<T, Split<T, T::Simd>, 2, N>::run::<INVERSE>,
+            (false, 4) => Whole::<T, Split<T, T::Simd>, 4, N>::run::<INVERSE>,
             _ => panic!("unexpected vector width"),
         }
     };
@@ -64,45 +59,28 @@ pub const fn lanes<T: FftScalar>(n: usize) -> usize {
     }
 }
 
-struct Whole<V, const W: usize>(PhantomData<V>);
-impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> StagedTables<T, N>
-    for Whole<V, W>
-{
-    const TABLES: Tables<T, N> = Tables::new::<V, W>(N, &roots(N));
-    const CONVOLUTION: Convolution<T, N> = panic!("only large primes have one");
-}
+/// The whole transform, with W samples per value V.
+struct Whole<T, V, const W: usize, const N: usize>(PhantomData<(T, V)>);
 
-/// The transform with W samples per value V.
-fn run_passes<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const N: usize,
-    const INVERSE: bool,
->(
-    x: &[Complex<T>; N],
-    y: &mut [Complex<T>; N],
-) {
-    let first: First<T, N> = const {
-        let plan = Plan::new::<T>(N, W);
-        match plan.first {
-            FirstPass::Lanes => {
-                with_const!(const R = plan.radices[0]; LanesPass::<T, V, W, R>::run::<INVERSE, N>)
+impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> Whole<T, V, W, N> {
+    fn run<const INVERSE: bool>(x: &[Complex<T>; N], y: &mut [Complex<T>; N]) {
+        let first: First<T, N> = const {
+            let plan = Plan::new::<T>(N, W);
+            match plan.first {
+                FirstPass::Lanes => {
+                    with_const!(const R = plan.radices[0]; LanesPass::<T, V, W, R>::run::<INVERSE, N>)
+                }
+                FirstPass::Solo => {
+                    with_const!(const R = plan.radices[0]; SoloPass::<T, R>::run::<INVERSE, N>)
+                }
+                FirstPass::Large => LargePass::<T, V, W, N, INVERSE, 1>::run,
             }
-            FirstPass::Solo => with_const!(const R = plan.radices[0]; solo::<T, R, INVERSE, N>),
-            FirstPass::Large => large_first_pass::<T, V, W, N, INVERSE>,
-        }
-    };
-    let tables = T::tables::<Whole<V, W>, N>();
-    let later = const { &LaterPasses::<T, N>::new::<V, W, INVERSE>() };
-    first(x, y, &tables.blocks);
-    later.run(tables, y);
-}
-
-const fn roots<T: FftScalar, const N: usize>(n: usize) -> [Complex<T>; N] {
-    let mut roots = [Complex::new(0.0, 0.0); N];
-    fill_roots(&mut roots, n);
-    from_f64_all(&roots)
+        };
+        let tables = T::tables::<V, W, N, 0>();
+        let later = const { &LaterPasses::<T, N>::new::<V, W, INVERSE>() };
+        first(x, y, &tables.blocks);
+        later.run(tables, y);
+    }
 }
 
 #[cfg(test)]
@@ -123,7 +101,7 @@ mod tests {
             let mut one_lane = y;
             transform::<f64, N, INVERSE>(&x, &mut y);
             transform::<f32, N, INVERSE>(&single, &mut y32);
-            run_passes::<f64, Split<f64, ScalarBackend<f64>>, 1, N, INVERSE>(&x, &mut one_lane);
+            Whole::<f64, Split<f64, ScalarBackend<f64>>, 1, N>::run::<INVERSE>(&x, &mut one_lane);
             for k in 0..N {
                 let mut sum = Complex::new(0.0, 0.0);
                 for (i, &z) in x.iter().enumerate() {

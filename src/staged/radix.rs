@@ -69,7 +69,6 @@ impl<V: Copy, const R: usize> Port<V> for [V; R] {
     }
 }
 
-/// One R-point transform per SIMD lane.
 pub(super) struct Radix<V, const R: usize, const INVERSE: bool>(PhantomData<V>);
 
 impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE> {
@@ -256,7 +255,6 @@ pub(crate) const fn stage_roots<
     table
 }
 
-// The two factors of Rader's inner length.
 const fn rader_factor_pair(p: usize) -> (usize, usize) {
     match factor_pair(p - 1) {
         Some(factors) => factors,

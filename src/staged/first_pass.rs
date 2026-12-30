@@ -31,34 +31,39 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> Port<V>
     }
 }
 
-/// Inline so the prime kernel can read a column with a constant stride.
-#[inline(always)]
-pub(super) fn solo<T: FftScalar, const R: usize, const INVERSE: bool, const N: usize>(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-    blocks: &[u32; N],
-) {
-    const { assert!(N.is_multiple_of(R)) }
-    let columns = N / R;
-    for (c, &block) in blocks[..columns].iter().enumerate() {
-        let block = (block as usize).min(N - R);
-        let out = output[block..].first_chunk_mut::<R>().unwrap();
-        crate::planner::prime_column::<T, R, INVERSE, N>(Column::new(input, c), out);
-    }
-}
-
 pub(super) type FirstInPlace<T> = fn(&mut [Complex<T>]);
 
-/// `solo` for samples that are already in block order.
-#[inline(never)]
-pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>]) {
-    for block in data.as_chunks_mut::<R>().0 {
-        let input = *block;
-        crate::planner::prime_transform::<T, R, false>(&input, block);
+/// One column at a time, with the kernel of a prime length.
+pub(super) struct SoloPass<T, const R: usize>(PhantomData<T>);
+
+impl<T: FftScalar, const R: usize> SoloPass<T, R> {
+    /// Inline so the prime kernel can read a column with a constant stride.
+    #[inline(always)]
+    pub(super) fn run<const INVERSE: bool, const N: usize>(
+        input: &[Complex<T>; N],
+        output: &mut [Complex<T>; N],
+        blocks: &[u32; N],
+    ) {
+        const { assert!(N.is_multiple_of(R)) }
+        let columns = N / R;
+        for (c, &block) in blocks[..columns].iter().enumerate() {
+            let block = (block as usize).min(N - R);
+            let out = output[block..].first_chunk_mut::<R>().unwrap();
+            crate::planner::prime_column::<T, R, INVERSE, N>(Column::new(input, c), out);
+        }
+    }
+
+    /// The same for samples that are already in block order, always forward.
+    #[inline(never)]
+    pub(super) fn run_in_place(data: &mut [Complex<T>]) {
+        for block in data.as_chunks_mut::<R>().0 {
+            let input = *block;
+            crate::planner::prime_transform::<T, R, false>(&input, block);
+        }
     }
 }
 
-/// A pass that transforms W columns at a time and transposes them into their blocks.
+/// W columns at a time.
 pub(super) struct LanesPass<T, V, const W: usize, const R: usize>(PhantomData<(T, V)>);
 
 impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPass<T, V, W, R> {
@@ -94,7 +99,7 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
         }
     }
 
-    /// The first pass for samples that are already in block order, always forward.
+    /// The same for samples that are already in block order, always forward.
     #[inline(never)]
     pub(super) fn run_in_place(data: &mut [Complex<T>]) {
         let blocks = data.len() / R;
@@ -118,7 +123,6 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
         }
     }
 
-    // Transpose the bins of W transforms into rows of R samples.
     #[inline(always)]
     fn write_rows(bins: &[V; R], output: &mut [Complex<T>], starts: [usize; W]) {
         for tile in (0..R).step_by(W) {
@@ -143,7 +147,6 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
         }
     }
 
-    // Reads rows of R samples, with row i in lane i.
     #[inline(always)]
     fn read_rows(data: &[Complex<T>]) -> [V; R] {
         let mut out = [V::zero(); R];

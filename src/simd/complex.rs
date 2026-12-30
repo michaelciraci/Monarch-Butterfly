@@ -6,7 +6,8 @@ use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
 use num_traits::One;
 
-pub(crate) trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
+/// Public only because `StageVector` names it.
+pub trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     type Scalar: FftScalar;
     /// Real and imaginary parts are in separate registers.
     const SPLIT: bool;

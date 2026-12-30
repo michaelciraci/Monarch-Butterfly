@@ -3,11 +3,13 @@
 //! Stable Rust cannot borrow a generic constant as `&'static`, so these borrows are
 //! written once per scalar. A borrow of a temporary would copy the table to the
 //! stack on every call.
-use crate::Complex;
 use crate::primes::Rader;
 use crate::primes::cyclic::CyclicRoots;
 use crate::roots::{from_f64_all, spread_all};
-use crate::staged::{Convolution, Powers, StagedTables, Tables, stage_roots};
+use crate::staged::{
+    Convolution, LargePass, Powers, StageVector, StagedTables, Tables, stage_roots,
+};
+use crate::{Complex, FftScalar};
 
 /// Other crates cannot name this trait, which seals `FftScalar`.
 pub trait Statics: Sized + 'static {
@@ -26,9 +28,20 @@ pub trait Statics: Sized + 'static {
     fn rader_spectrum<const N: usize, const M: usize, const INVERSE: bool>()
     -> &'static [Complex<Self>; M];
 
-    fn tables<K: StagedTables<Self, N>, const N: usize>() -> &'static Tables<Self, N>;
+    fn tables<V: StageVector<Self, W>, const W: usize, const N: usize, const LEVEL: usize>()
+    -> &'static Tables<Self, N>
+    where
+        Self: FftScalar;
 
-    fn convolution<K: StagedTables<Self, N>, const N: usize>() -> &'static Convolution<Self, N>;
+    fn convolution<
+        V: StageVector<Self, W>,
+        const W: usize,
+        const N: usize,
+        const INVERSE: bool,
+        const LEVEL: usize,
+    >() -> &'static Convolution<Self, N>
+    where
+        Self: FftScalar;
 }
 
 macro_rules! implement {
@@ -63,14 +76,24 @@ macro_rules! implement {
             }
 
             #[inline(always)]
-            fn tables<K: StagedTables<Self, N>, const N: usize>() -> &'static Tables<Self, N> {
-                const { &K::TABLES }
+            fn tables<
+                V: StageVector<Self, W>,
+                const W: usize,
+                const N: usize,
+                const LEVEL: usize,
+            >() -> &'static Tables<Self, N> {
+                const { &StagedTables::<$t, V, W, N, LEVEL>::TABLES }
             }
 
             #[inline(always)]
-            fn convolution<K: StagedTables<Self, N>, const N: usize>()
-            -> &'static Convolution<Self, N> {
-                const { &K::CONVOLUTION }
+            fn convolution<
+                V: StageVector<Self, W>,
+                const W: usize,
+                const N: usize,
+                const INVERSE: bool,
+                const LEVEL: usize,
+            >() -> &'static Convolution<Self, N> {
+                const { &LargePass::<$t, V, W, N, INVERSE, LEVEL>::CONVOLUTION }
             }
         }
     };
