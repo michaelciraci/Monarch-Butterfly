@@ -11,17 +11,19 @@ use core::mem::MaybeUninit;
 // Early passes finish one block of this size before the next.
 const CACHE_BYTES: usize = 16 * 1024;
 
-// Up to here, constant lengths gain more than blocking for the cache.
+// Up to this buffer size, fixed pass lengths save more time than cache blocking.
 const FIXED_BYTES: usize = 64 * 1024;
 
-// Only used as a constant.
+/// Both strategies plan the passes at compile time.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum LaterPasses<T: FftScalar, const N: usize> {
-    /// Compiled for each step of length N.
+    /// Compile each pass for a specific input block length.
     Fixed {
         count: usize,
         passes: [FixedPass<T, N>; MAX_FIXED],
     },
+    /// Pass the input block length at runtime so different FFTs can share code.
+    /// For example, one radix-4 kernel can join four blocks of 256 or 512 samples.
     Shared(SharedPasses<T>),
 }
 
@@ -40,8 +42,9 @@ type SharedPass<T> = fn(&mut [Complex<T>], usize, &[Complex<T>], &[Complex<T>]);
 
 #[derive(Copy, Clone)]
 struct Step {
-    /// Lengths before and after the pass.
+    /// Samples in each input block.
     len: usize,
+    /// Samples in the output block (`len * radix`).
     joined: usize,
     /// Ranges of the tables.
     twiddles: (usize, usize),
@@ -56,13 +59,13 @@ impl Step {
     ) -> Self {
         let mut step = Self {
             len: 1,
-            joined: plan.radices[0],
+            joined: plan.first_radix(),
             twiddles: (0, 0),
             edges: (0, 0),
         };
         let mut i = 1;
         while i <= s {
-            let radix = plan.radices[i];
+            let radix = plan.radix(i);
             let len = step.joined;
             let (twiddles, edges) = root_counts(len, radix, W, V::ROWS);
             step = Self {
@@ -94,7 +97,7 @@ macro_rules! with_pass {
         let split_in = V::SPLIT && $plan.can_split_after($s - 1, W);
         let split_out = V::SPLIT && $plan.can_split_after($s, W);
         let overlap = !$plan.length_before($s).is_multiple_of(W);
-        with_const!(const $R = $plan.radices[$s]; match (split_in, split_out, overlap) {
+        with_const!(const $R = $plan.radix($s); match (split_in, split_out, overlap) {
             (true, true, false) => with_pass!(@const $SPLIT_IN = true, $SPLIT_OUT = true, $OVERLAP = false; $body),
             (true, false, false) => with_pass!(@const $SPLIT_IN = true, $SPLIT_OUT = false, $OVERLAP = false; $body),
             (false, true, false) => with_pass!(@const $SPLIT_IN = false, $SPLIT_OUT = true, $OVERLAP = false; $body),
@@ -115,14 +118,14 @@ impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
         // Not on microcontrollers, to save flash.
         let fixed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
             && N * size_of::<Complex<T>>() <= FIXED_BYTES
-            && plan.passes <= MAX_FIXED + 1;
+            && plan.pass_count() <= MAX_FIXED + 1;
         if !fixed {
             return Self::Shared(SharedPasses::new::<V, W, INVERSE>(N));
         }
         let unused: FixedPass<T, N> = |_, _| unreachable!();
         let mut passes = [unused; MAX_FIXED];
         let mut s = 1;
-        while s < plan.passes {
+        while s < plan.pass_count() {
             passes[s - 1] = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
                 Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::fixed::<N>(s));
             s += 1;
@@ -157,7 +160,7 @@ impl<T: FftScalar> SharedPasses<T> {
         let limit = CACHE_BYTES / size_of::<Complex<T>>();
         let mut early = 0;
         let mut s = 1;
-        while s < plan.passes {
+        while s < plan.pass_count() {
             let step = Step::new::<T, V, W>(plan, s);
             let pass: SharedPass<T> = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
                 Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::shared(step.len));
@@ -303,6 +306,7 @@ impl<
     }
 
     const fn shared(len: usize) -> SharedPass<T> {
+        // Blocks shorter than one vector still need a fixed length for padding.
         if len < W {
             Self::short(len)
         } else {

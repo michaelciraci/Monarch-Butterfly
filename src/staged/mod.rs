@@ -1,8 +1,7 @@
-//! One pass per radix, for any length.
+//! Each pass builds larger FFTs until one covers the whole input.
 //!
-//! The first pass reads the input in digit-reversed order and transposes. Later
-//! passes run in place on W adjacent columns. Short transforms specialize the
-//! first few passes for their length. Longer ones share kernels by radix.
+//! With radices [3, 5], the first pass transforms five columns of three samples.
+//! The next pass joins those five blocks into one 15-point FFT.
 use crate::simd::{Interleaved, Split};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, Vector};
@@ -68,10 +67,10 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> Whole<T
             let plan = Plan::new::<T>(N, W);
             match plan.first {
                 FirstPass::Lanes => {
-                    with_const!(const R = plan.radices[0]; LanesPass::<T, V, W, R>::run::<INVERSE, N>)
+                    with_const!(const R = plan.first_radix(); LanesPass::<T, V, W, R>::run::<INVERSE, N>)
                 }
                 FirstPass::Solo => {
-                    with_const!(const R = plan.radices[0]; SoloPass::<T, R>::run::<INVERSE, N>)
+                    with_const!(const R = plan.first_radix(); SoloPass::<T, R>::run::<INVERSE, N>)
                 }
                 FirstPass::Large => LargePass::<T, V, W, N, INVERSE, 1>::run,
             }

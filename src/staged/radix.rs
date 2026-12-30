@@ -9,7 +9,8 @@ use crate::{Complex, FftRoots, FftScalar};
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 
-pub(super) const fn has_radix(r: usize) -> bool {
+/// Whether `Radix::run` can handle this radix in one pass.
+pub(super) const fn supports_single_pass(r: usize) -> bool {
     has_butterfly(r) || (r <= crate::MAX_TUNED_LEN && is_prime(r))
 }
 
@@ -76,7 +77,7 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
     #[inline(always)]
     pub(super) fn run<IO: Port<V>>(io: &mut IO, work: &mut Work<V, R>) {
         let run: fn(&mut IO, &mut Work<V, R>) = const {
-            assert!(has_radix(R));
+            assert!(supports_single_pass(R));
             if R == 16 && V::SPLIT {
                 // Split values take two registers each.
                 Self::two_stage::<2, 8>
