@@ -1,7 +1,10 @@
 //! Twiddles and input order.
 use super::lanes::{StageVector, arrange};
 use super::plan::{FirstPass, Plan};
+use crate::factors::largest_factor;
+use crate::roots::{fill_roots, from_f64_all};
 use crate::{Complex, FftScalar};
+use core::marker::PhantomData;
 
 /// Room for 2N roots.
 type Flat<T, const N: usize> = [[Complex<T>; N]; 2];
@@ -18,7 +21,6 @@ pub struct Tables<T, const N: usize> {
 }
 
 impl<T: FftScalar, const N: usize> Tables<T, N> {
-    /// Tables for length n, given its roots.
     pub(super) const fn new<V: StageVector<T, W>, const W: usize>(
         n: usize,
         roots: &[Complex<T>; N],
@@ -50,7 +52,7 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
                 base += W;
             }
             if len < W {
-                // Store unarranged roots for `pad`.
+                // `run_short` arranges these.
                 let mut i = 0;
                 while i < partial {
                     let (r, column) = (1 + i / len, i % len);
@@ -94,8 +96,35 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
     }
 }
 
+/// The tables of the whole transform at LEVEL 0, and of the convolutions in `LargePass`
+/// at the levels above.
+pub(crate) struct StagedTables<T, V, const W: usize, const N: usize, const LEVEL: usize>(
+    PhantomData<(T, V)>,
+);
+
+impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize, const LEVEL: usize>
+    StagedTables<T, V, W, N, LEVEL>
+{
+    pub(super) const LEN: usize = {
+        let mut len = N;
+        let mut level = 0;
+        while level < LEVEL {
+            let p = largest_factor(len);
+            assert!(p > crate::MAX_TUNED_LEN);
+            len = p - 1;
+            level += 1;
+        }
+        len
+    };
+    pub(crate) const TABLES: Tables<T, N> = {
+        let mut roots = [Complex::ZERO; N];
+        fill_roots(&mut roots, Self::LEN);
+        Tables::new::<V, W>(Self::LEN, &from_f64_all(&roots))
+    };
+}
+
 /// Table entries for full groups and the final partial group of a pass.
-/// Input zero needs no rotation. A short row is padded by `pad` at run time.
+/// Input zero needs no rotation. `run_short` pads short rows.
 pub(super) const fn root_counts(
     len: usize,
     radix: usize,

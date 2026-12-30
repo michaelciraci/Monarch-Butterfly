@@ -19,7 +19,6 @@ pub(super) const fn has_solo(radix: usize) -> bool {
     matches!(radix, MIN_SOLO_LEN..=crate::MAX_TUNED_LEN) && is_prime(radix)
 }
 
-/// The costs for one vector shape.
 #[derive(Copy, Clone)]
 pub(super) struct CostModel {
     pub(super) lanes: usize,
@@ -61,9 +60,6 @@ impl CostModel {
     const INTERLEAVED_TIE: usize = 10;
     const SPLIT_TIE: usize = 5;
 
-    // Whole passes.
-
-    /// `FirstPass::Lanes` of a transform of length n.
     pub(super) const fn first_pass(self, n: usize, radix: usize) -> usize {
         // Partial groups repeat columns.
         let columns = n / radix;
@@ -73,12 +69,10 @@ impl CostModel {
             + self.tie_break(radix)
     }
 
-    /// `FirstPass::Solo`.
     pub(super) const fn solo_pass(self, radix: usize) -> usize {
         Self::SOLO + Self::SOLO_PER_ROW * radix + self.tie_break(radix)
     }
 
-    /// `FirstPass::Large`, with two inner transforms.
     pub(super) const fn large_pass(self, inner: usize) -> usize {
         2 * inner + Self::LARGE
     }
@@ -104,8 +98,6 @@ impl CostModel {
         }
     }
 
-    // Parts of a pass.
-
     const fn butterfly(self, radix: usize) -> usize {
         let short = if self.lanes > 1 && radix == 2 {
             Self::RADIX_2
@@ -115,7 +107,6 @@ impl CostModel {
         Self::ARITHMETIC * radix_sum(radix) + Self::MEMORY + self.register_spills(radix) + short
     }
 
-    /// Values that do not fit in registers.
     const fn register_spills(self, radix: usize) -> usize {
         // Split values take two registers each. Both kinds need two spare.
         let interleaved = self.is_interleaved();
@@ -138,7 +129,6 @@ impl CostModel {
         }
     }
 
-    /// Starting the loop over the columns.
     const fn loop_start(self, columns: usize) -> usize {
         if self.is_interleaved() {
             Self::LOOP_START / columns
@@ -147,12 +137,10 @@ impl CostModel {
         }
     }
 
-    /// Rows that do not fill a vector.
     const fn partial_rows(self, rows: usize) -> usize {
         Self::MISSING_ROW * (rows.next_multiple_of(self.lanes) - rows) / rows
     }
 
-    /// Decides between orders of the same radices.
     const fn tie_break(self, first_radix: usize) -> usize {
         if self.is_interleaved() {
             if first_radix == 16 {

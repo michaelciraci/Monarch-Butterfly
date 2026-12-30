@@ -7,7 +7,7 @@ use crate::factors::is_prime;
 pub(super) const MAX_PASSES: usize = 16;
 
 // Nested large primes. Five levels cover every length up to 20,000.
-pub(super) const LEVELS: usize = 5;
+const LEVELS: usize = 5;
 
 #[derive(Copy, Clone)]
 pub struct Plan {
@@ -28,26 +28,13 @@ pub enum FirstPass {
 }
 
 impl Plan {
-    const NO_PASSES: Self = Self {
-        radices: [1; MAX_PASSES],
-        passes: 0,
-        first: FirstPass::Lanes,
-        cost: 0,
-    };
-
     /// The cheapest radices for n, or None if a factor has no kernel. Samples have `bytes`.
     pub const fn try_new(n: usize, lanes: usize, bytes: usize) -> Option<Self> {
         Self::nested(n, CostModel { lanes, bytes }, LEVELS)
     }
 
     pub(super) const fn new<T>(n: usize, lanes: usize) -> Self {
-        if n < 2 {
-            // Unused levels of nesting.
-            Self::NO_PASSES
-        } else {
-            Self::try_new(n, lanes, size_of::<Complex<T>>())
-                .expect("no radix kernels for this length")
-        }
+        Self::try_new(n, lanes, size_of::<Complex<T>>()).expect("no radix kernels for this length")
     }
 
     /// A shortest path over the divisors of n: each is either a first pass, or a smaller
@@ -95,8 +82,10 @@ impl Plan {
         }
         // Walk back from n, then reverse.
         let mut plan = Self {
+            radices: [1; MAX_PASSES],
+            passes: 0,
+            first: FirstPass::Lanes,
             cost: found[count - 1].cost,
-            ..Self::NO_PASSES
         };
         let mut i = count;
         let mut len = n;

@@ -14,7 +14,7 @@ const CACHE_BYTES: usize = 16 * 1024;
 // Up to here, constant lengths gain more than blocking for the cache.
 const FIXED_BYTES: usize = 64 * 1024;
 
-/// Every pass after the first. Only used as a constant.
+// Only used as a constant.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum LaterPasses<T: FftScalar, const N: usize> {
     /// Compiled for each step of length N.
@@ -148,7 +148,6 @@ impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
 }
 
 impl<T: FftScalar> SharedPasses<T> {
-    /// Every pass after the first, for length n.
     pub(super) const fn new<V: StageVector<T, W>, const W: usize, const INVERSE: bool>(
         n: usize,
     ) -> Self {
@@ -292,7 +291,6 @@ impl<
     const OVERLAP: bool,
 > Pass<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>
 {
-    /// The kernel for step s of length N.
     const fn fixed<const N: usize>(s: usize) -> FixedPass<T, N> {
         match s {
             1 => Self::run_fixed::<N, 1>,
@@ -304,7 +302,6 @@ impl<
         }
     }
 
-    /// The kernel for transforms of length `len`, whatever the whole length.
     const fn shared(len: usize) -> SharedPass<T> {
         if len < W {
             Self::short(len)
@@ -313,12 +310,10 @@ impl<
         }
     }
 
-    /// `run_short` for a length below W.
     const fn short(len: usize) -> SharedPass<T> {
         with_const!(const LEN = len; Self::run_short::<LEN>)
     }
 
-    /// `run` compiled for step S of length N, which short transforms need.
     #[inline(never)]
     fn run_fixed<const N: usize, const S: usize>(
         data: &mut [Complex<T>; N],
@@ -337,7 +332,6 @@ impl<
         run(data, step.len, twiddles, edges);
     }
 
-    /// `run` for any length.
     #[inline(never)]
     fn run_shared(
         data: &mut [Complex<T>],

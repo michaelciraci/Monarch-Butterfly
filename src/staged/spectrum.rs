@@ -152,7 +152,6 @@ const fn backward(x: &mut [Complex<f64>], roots: &[Complex<f64>], size: usize) {
     }
 }
 
-/// Transforms of two adjacent samples.
 const fn pairs(x: &mut [Complex<f64>], size: usize) {
     let mut i = 0;
     while i < size {
