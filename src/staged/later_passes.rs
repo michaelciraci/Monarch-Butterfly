@@ -1,10 +1,11 @@
 //! The passes after the first, which run in place.
 use super::lanes::{StageVector, arrange};
 use super::plan::{MAX_PASSES, Plan};
-use super::radix::{Port, radix_transform};
+use super::radix::{Port, Radix};
 use super::tables::{Tables, root_counts};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 
 // Early passes finish one block of this size before the next.
@@ -122,14 +123,8 @@ impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
         let mut passes = [unused; MAX_FIXED];
         let mut s = 1;
         while s < plan.passes {
-            passes[s - 1] = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s; match s {
-                1 => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP, N, 1>,
-                2 => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP, N, 2>,
-                3 => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP, N, 3>,
-                4 => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP, N, 4>,
-                5 => fixed_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP, N, 5>,
-                _ => panic!("too many passes for a short transform"),
-            });
+            passes[s - 1] = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
+                Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::fixed::<N>(s));
             s += 1;
         }
         Self::Fixed {
@@ -166,11 +161,7 @@ impl<T: FftScalar> SharedPasses<T> {
         while s < plan.passes {
             let step = Step::new::<T, V, W>(plan, s);
             let pass: SharedPass<T> = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
-            if step.len < W {
-                select_short::<T, V, W, R, INVERSE>(step.len)
-            } else {
-                shared_pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>
-            });
+                Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::shared(step.len));
             steps[s - 1] = (pass, step);
             if n > limit && step.joined <= limit {
                 early = s;
@@ -204,56 +195,6 @@ impl<T: FftScalar> SharedPasses<T> {
             run(step, y);
         }
     }
-}
-
-/// `pass` compiled for step S of length N, which short transforms need.
-#[inline(never)]
-fn fixed_pass<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INVERSE: bool,
-    const SPLIT_IN: bool,
-    const SPLIT_OUT: bool,
-    const OVERLAP: bool,
-    const N: usize,
-    const S: usize,
->(
-    data: &mut [Complex<T>; N],
-    tables: &Tables<T, N>,
-) {
-    let step = const { Step::new::<T, V, W>(&Plan::new::<T>(N, W), S) };
-    let (twiddles, edges) = step.roots(tables);
-    let run: SharedPass<T> = const {
-        let len = Plan::new::<T>(N, W).length_before(S);
-        if len < W {
-            select_short::<T, V, W, R, INVERSE>(len)
-        } else {
-            pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>
-        }
-    };
-    run(data, step.len, twiddles, edges);
-}
-
-/// `pass` for any length.
-#[inline(never)]
-fn shared_pass<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INVERSE: bool,
-    const SPLIT_IN: bool,
-    const SPLIT_OUT: bool,
-    const OVERLAP: bool,
->(
-    data: &mut [Complex<T>],
-    len: usize,
-    twiddles: &[Complex<T>],
-    edges: &[Complex<T>],
-) {
-    pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>(data, len, twiddles, edges);
 }
 
 /// One butterfly on W adjacent columns, whose R inputs are `stride` apart.
@@ -292,7 +233,7 @@ impl<
     fn read(&self, r: usize) -> V {
         debug_assert!(r < R);
         let start = r * self.stride + self.column;
-        // SAFETY: pass ensures column + W <= stride and block.len() == R * stride.
+        // SAFETY: `Pass::run` ensures column + W <= stride and block.len() == R * stride.
         let x = unsafe { self.block.get_unchecked(start..start + W) };
         let x = x.as_array::<W>().unwrap();
         let x = if SPLIT_IN {
@@ -327,9 +268,20 @@ impl<
     }
 }
 
-/// Join R transforms of length `len >= W` in every block of `len * R` samples.
-#[inline(always)]
-fn pass<
+/// One pass of radix R on W columns at a time. SPLIT_IN, SPLIT_OUT and OVERLAP come
+/// from `with_pass`.
+struct Pass<
+    T,
+    V,
+    const W: usize,
+    const R: usize,
+    const INVERSE: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+    const OVERLAP: bool,
+>(PhantomData<(T, V)>);
+
+impl<
     T: FftScalar,
     V: StageVector<T, W>,
     const W: usize,
@@ -338,120 +290,153 @@ fn pass<
     const SPLIT_IN: bool,
     const SPLIT_OUT: bool,
     const OVERLAP: bool,
->(
-    data: &mut [Complex<T>],
-    len: usize,
-    twiddles: &[Complex<T>],
-    edges: &[Complex<T>],
-) {
-    let mut work = [MaybeUninit::uninit(); R];
-    let roots_per_group = (R - 1) * V::ROWS * W;
-    assert!(len >= W);
-    assert!(twiddles.len() == len / W * roots_per_group);
-    debug_assert!(OVERLAP != len.is_multiple_of(W));
-    assert!(!OVERLAP || edges.len() == roots_per_group);
-
-    // `chunks_exact` divides, which is slow for short transforms.
-    let mut rest = data;
-    while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
-        rest = after;
-        let mut bins = [V::zero(); R];
-
-        // For len = 6 and W = 4, read columns 2..6 before overwriting 0..4.
-        if OVERLAP {
-            let mut edge = Group::<T, V, W, R, INVERSE, false, false, R> {
-                block,
-                column: len - W,
-                stride: len,
-                roots: edges.as_chunks::<W>().0,
-                bins: &mut bins,
-            };
-            radix_transform::<T, V, W, R, INVERSE, _>(&mut edge, &mut work);
+> Pass<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>
+{
+    /// The kernel for step s of length N.
+    const fn fixed<const N: usize>(s: usize) -> FixedPass<T, N> {
+        match s {
+            1 => Self::run_fixed::<N, 1>,
+            2 => Self::run_fixed::<N, 2>,
+            3 => Self::run_fixed::<N, 3>,
+            4 => Self::run_fixed::<N, 4>,
+            5 => Self::run_fixed::<N, 5>,
+            _ => panic!("too many passes for a short transform"),
         }
+    }
 
-        // Keep one loop for all full groups. Splitting by edge type can
-        // duplicate large radix kernels in the generated code.
-        for g in 0..len / W {
-            // SAFETY: The length check above covers every full group.
-            let roots =
-                unsafe { twiddles.get_unchecked(g * roots_per_group..(g + 1) * roots_per_group) };
-            let mut port = Group::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, 0> {
-                block,
-                column: g * W,
-                stride: len,
-                roots: roots.as_chunks::<W>().0,
-                bins: &mut [],
-            };
-            radix_transform::<T, V, W, R, INVERSE, _>(&mut port, &mut work);
+    /// The kernel for transforms of length `len`, whatever the whole length.
+    const fn shared(len: usize) -> SharedPass<T> {
+        if len < W {
+            Self::short(len)
+        } else {
+            Self::run_shared
         }
+    }
 
-        if OVERLAP {
-            let mut edge = Group::<T, V, W, R, INVERSE, false, false, 0> {
-                block,
-                column: len - W,
-                stride: len,
-                roots: &[],
-                bins: &mut [],
+    /// `run_short` for a length below W.
+    const fn short(len: usize) -> SharedPass<T> {
+        with_const!(const LEN = len; Self::run_short::<LEN>)
+    }
+
+    /// `run` compiled for step S of length N, which short transforms need.
+    #[inline(never)]
+    fn run_fixed<const N: usize, const S: usize>(
+        data: &mut [Complex<T>; N],
+        tables: &Tables<T, N>,
+    ) {
+        let (step, run) = const {
+            let step = Step::new::<T, V, W>(&Plan::new::<T>(N, W), S);
+            let run: SharedPass<T> = if step.len < W {
+                Self::short(step.len)
+            } else {
+                Self::run
             };
-            for (r, &v) in bins.iter().enumerate() {
-                edge.write(r, v);
+            (step, run)
+        };
+        let (twiddles, edges) = step.roots(tables);
+        run(data, step.len, twiddles, edges);
+    }
+
+    /// `run` for any length.
+    #[inline(never)]
+    fn run_shared(
+        data: &mut [Complex<T>],
+        len: usize,
+        twiddles: &[Complex<T>],
+        edges: &[Complex<T>],
+    ) {
+        Self::run(data, len, twiddles, edges);
+    }
+
+    /// Join R transforms of length `len >= W` in every block of `len * R` samples.
+    #[inline(always)]
+    fn run(data: &mut [Complex<T>], len: usize, twiddles: &[Complex<T>], edges: &[Complex<T>]) {
+        let mut work = [MaybeUninit::uninit(); R];
+        let roots_per_group = (R - 1) * V::ROWS * W;
+        assert!(len >= W);
+        assert!(twiddles.len() == len / W * roots_per_group);
+        debug_assert!(OVERLAP != len.is_multiple_of(W));
+        assert!(!OVERLAP || edges.len() == roots_per_group);
+
+        // `chunks_exact` divides, which is slow for short transforms.
+        let mut rest = data;
+        while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
+            rest = after;
+            let mut bins = [V::zero(); R];
+
+            // For len = 6 and W = 4, read columns 2..6 before overwriting 0..4.
+            if OVERLAP {
+                let mut edge = Group::<T, V, W, R, INVERSE, false, false, R> {
+                    block,
+                    column: len - W,
+                    stride: len,
+                    roots: edges.as_chunks::<W>().0,
+                    bins: &mut bins,
+                };
+                Radix::<V, R, INVERSE>::run(&mut edge, &mut work);
+            }
+
+            // Keep one loop for all full groups. Splitting by edge type can
+            // duplicate large radix kernels in the generated code.
+            for (g, roots) in twiddles.chunks_exact(roots_per_group).enumerate() {
+                let mut port = Group::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, 0> {
+                    block,
+                    column: g * W,
+                    stride: len,
+                    roots: roots.as_chunks::<W>().0,
+                    bins: &mut [],
+                };
+                Radix::<V, R, INVERSE>::run(&mut port, &mut work);
+            }
+
+            if OVERLAP {
+                let mut edge = Group::<T, V, W, R, INVERSE, false, false, 0> {
+                    block,
+                    column: len - W,
+                    stride: len,
+                    roots: &[],
+                    bins: &mut [],
+                };
+                for (r, &v) in bins.iter().enumerate() {
+                    edge.write(r, v);
+                }
             }
         }
     }
-}
 
-/// `short_pass` for a length below W.
-const fn select_short<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INVERSE: bool,
->(
-    len: usize,
-) -> SharedPass<T> {
-    with_const!(const LEN = len; short_pass::<T, V, W, R, INVERSE, LEN>)
-}
-
-/// `pass` for fewer than W columns, which are padded. Unused arguments match `SharedPass`.
-#[inline(never)]
-fn short_pass<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INVERSE: bool,
-    const LEN: usize,
->(
-    data: &mut [Complex<T>],
-    _len: usize,
-    _twiddles: &[Complex<T>],
-    edges: &[Complex<T>],
-) {
-    let zero = Complex::new(T::zero(), T::zero());
-    let edges = edges.as_chunks::<LEN>().0;
-    assert!(edges.len() == R - 1);
-    let mut work = [MaybeUninit::uninit(); R];
-    let mut rest = data;
-    while let Some((block, after)) = rest.split_at_mut_checked(LEN * R) {
-        rest = after;
-        let block = block.as_chunks_mut::<LEN>().0;
-        let mut bins = [V::zero(); R];
-        let mut row = [zero; W];
-        for (r, v) in bins.iter_mut().enumerate() {
-            row[..LEN].copy_from_slice(&block[r]);
-            *v = V::load(&row);
-            if r > 0 {
-                let edge = &edges[r - 1];
-                let roots: [_; W] =
-                    core::array::from_fn(|i| *edge.get(V::ORDER[i]).unwrap_or(&zero));
-                *v = v.rotate::<INVERSE>(&arrange(&roots, V::SPLIT));
+    /// `run` for fewer than W columns, which are padded. Unused arguments match `SharedPass`.
+    #[inline(never)]
+    fn run_short<const LEN: usize>(
+        data: &mut [Complex<T>],
+        _len: usize,
+        _twiddles: &[Complex<T>],
+        edges: &[Complex<T>],
+    ) {
+        let zero = Complex::new(T::zero(), T::zero());
+        let edges = edges.as_chunks::<LEN>().0;
+        assert!(edges.len() == R - 1);
+        let mut work = [MaybeUninit::uninit(); R];
+        let mut rest = data;
+        while let Some((block, after)) = rest.split_at_mut_checked(LEN * R) {
+            rest = after;
+            let block = block.as_chunks_mut::<LEN>().0;
+            let mut bins = [V::zero(); R];
+            let mut row = [zero; W];
+            for (r, v) in bins.iter_mut().enumerate() {
+                row[..LEN].copy_from_slice(&block[r]);
+                *v = V::load(&row);
+                if r > 0 {
+                    let edge = &edges[r - 1];
+                    let roots: [_; W] =
+                        core::array::from_fn(|i| *edge.get(V::ORDER[i]).unwrap_or(&zero));
+                    *v = v.rotate::<INVERSE>(&arrange(&roots, V::SPLIT));
+                }
             }
-        }
-        radix_transform::<T, V, W, R, INVERSE, _>(&mut bins, &mut work);
-        for (r, v) in bins.iter().enumerate() {
-            v.store(&mut row);
-            block[r].copy_from_slice(&row[..LEN]);
+            Radix::<V, R, INVERSE>::run(&mut bins, &mut work);
+            for (r, v) in bins.iter().enumerate() {
+                v.store(&mut row);
+                block[r].copy_from_slice(&row[..LEN]);
+            }
         }
     }
 }

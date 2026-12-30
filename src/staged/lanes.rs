@@ -13,9 +13,6 @@ pub(super) const fn keeps_interleaved(n: usize, bytes: usize) -> bool {
 pub(super) trait StageVector<T: FftScalar, const W: usize>:
     ComplexVector<Scalar = T> + 'static
 {
-    /// Real and imaginary parts are in separate registers, and stay apart in memory
-    /// between passes that divide into full vectors.
-    const SPLIT: bool;
     /// Rows of a `Rotation` in the tables.
     const ROWS: usize = if Self::SPLIT { 1 } else { 2 };
     /// The sample in each lane after `load`.
@@ -71,7 +68,6 @@ pub(super) const fn arrange<T: FftScalar, const W: usize>(
 }
 
 impl<T: FftScalar, S: Vector<T> + 'static, const W: usize> StageVector<T, W> for Split<T, S> {
-    const SPLIT: bool = true;
     const ORDER: [usize; W] = {
         let mut order = [0; W];
         let mut i = 0;
@@ -125,7 +121,6 @@ impl<T: FftScalar, S: Vector<T> + 'static, const W: usize> StageVector<T, W> for
 
 /// One pass column per sample of a register.
 impl<T: FftScalar, const W: usize> StageVector<T, W> for Interleaved<T> {
-    const SPLIT: bool = false;
     const ORDER: [usize; W] = {
         let mut order = [0; W];
         let mut i = 0;

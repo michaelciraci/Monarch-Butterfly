@@ -1,6 +1,6 @@
 //! The first pass for primes above `MAX_TUNED_LEN`, and the convolutions nested in it.
 use super::convolution::{Convolution, Schedule};
-use super::first_pass::{FirstInPlace, first_pass_in_place, solo_in_place};
+use super::first_pass::{FirstInPlace, LanesPass, solo_in_place};
 use super::lanes::StageVector;
 use super::later_passes::SharedPasses;
 use super::plan::{FirstPass, LEVELS, Plan};
@@ -96,7 +96,7 @@ impl<
             let plan = Plan::new::<T>(Self::M, W);
             match plan.first {
                 FirstPass::Lanes => {
-                    with_const!(const R = plan.radices[0]; first_pass_in_place::<T, V, W, R>)
+                    with_const!(const R = plan.radices[0]; LanesPass::<T, V, W, R>::run_in_place)
                 }
                 FirstPass::Solo => with_const!(const R = plan.radices[0]; solo_in_place::<T, R>),
                 FirstPass::Large => Next::RUN,

@@ -8,6 +8,8 @@ use num_traits::One;
 
 pub(crate) trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     type Scalar: FftScalar;
+    /// Real and imaginary parts are in separate registers.
+    const SPLIT: bool;
     /// Whether to fold signs and scales into FMAs, which needs more registers.
     const FUSED: bool = false;
     /// Whether a constant factor can absorb the sign of a turn.
@@ -93,6 +95,7 @@ impl<T: FftScalar, B: Vector<T>> Mul for Split<T, B> {
 
 impl<T: FftScalar, B: Vector<T>> ComplexVector for Split<T, B> {
     type Scalar = T;
+    const SPLIT: bool = true;
     // No gain on x86, which has half as many registers.
     const FUSED: bool = cfg!(target_arch = "aarch64");
 
