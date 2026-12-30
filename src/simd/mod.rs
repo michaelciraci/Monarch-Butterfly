@@ -130,7 +130,7 @@ pub(crate) fn parts<T: FftScalar>(x: &[Complex<T>]) -> &[T] {
 }
 
 #[inline(always)]
-pub(crate) fn parts_mut<T: FftScalar>(x: &mut [Complex<T>]) -> &mut [T] {
+pub(crate) const fn parts_mut<T: FftScalar>(x: &mut [Complex<T>]) -> &mut [T] {
     // SAFETY: Same layout as in parts, with exclusive access to the slice.
     unsafe { core::slice::from_raw_parts_mut(x.as_mut_ptr().cast(), 2 * x.len()) }
 }

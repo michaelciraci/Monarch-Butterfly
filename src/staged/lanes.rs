@@ -1,7 +1,7 @@
 //! W samples in registers and in memory.
 use crate::roots::spread;
 use crate::simd::interleaved::{self, Interleaved};
-use crate::simd::{ComplexVector, Split, lane_order, load_samples, store_samples};
+use crate::simd::{ComplexVector, Split, lane_order, load_samples, parts_mut, store_samples};
 use crate::{Complex, FftScalar, Vector};
 
 /// Whether both parts of a sample share a register, for samples of `bytes`. Faster
@@ -46,16 +46,9 @@ pub(super) const fn arrange<T: FftScalar, const W: usize>(
     while i < W {
         let w = roots[i];
         if split {
-            if i % 2 == 0 {
-                out[0][i / 2].re = w.re;
-            } else {
-                out[0][i / 2].im = w.re;
-            }
-            if (W + i).is_multiple_of(2) {
-                out[0][(W + i) / 2].re = w.im;
-            } else {
-                out[0][(W + i) / 2].im = w.im;
-            }
+            let row = parts_mut(&mut out[0]);
+            row[i] = w.re;
+            row[W + i] = w.im;
         } else {
             [out[0][i], out[1][i]] = spread(w);
         }
