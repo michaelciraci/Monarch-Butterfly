@@ -1,12 +1,12 @@
 //! One short transform in every SIMD lane.
-use super::lanes::StageVector;
 use crate::butterflies::{Butterfly, has_butterfly, unrolled};
-use crate::factors::{Below, is_prime};
+use crate::factors::is_prime;
 use crate::primes::Rader;
 use crate::simd::ComplexVector;
 use crate::statics::Statics;
 use crate::with_const::with_const;
 use crate::{Complex, FftRoots, FftScalar};
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 
 pub(super) const fn has_radix(r: usize) -> bool {
@@ -69,122 +69,166 @@ impl<V: Copy, const R: usize> Port<V> for [V; R] {
     }
 }
 
-/// One R-point transform per SIMD lane, which writes every bin. `work` holds values
-/// between stages.
-#[inline(always)]
-pub(super) fn radix_transform<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INVERSE: bool,
-    IO: Port<V>,
->(
-    io: &mut IO,
-    work: &mut Work<V, R>,
-) {
-    let run: fn(&mut IO, &mut Work<V, R>) = const {
-        assert!(has_radix(R));
-        if R == 16 && V::SPLIT {
-            // Split values take two registers each.
-            two_stage::<_, R, INVERSE, 2, 8>
-        } else if R == 16 {
-            two_stage::<_, R, INVERSE, 4, 4>
-        } else if has_butterfly(R) {
-            whole_butterfly::<_, R, INVERSE, IO>
-        } else if !has_rader(R) {
-            |io, work| {
-                cyclic::<_, R, INVERSE>(io, work, &Rader::<R, false>::POWERS, T::powers::<R>())
+/// One R-point transform per SIMD lane.
+pub(super) struct Radix<V, const R: usize, const INVERSE: bool>(PhantomData<V>);
+
+impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE> {
+    /// Writes every bin. `work` holds values between stages.
+    #[inline(always)]
+    pub(super) fn run<IO: Port<V>>(io: &mut IO, work: &mut Work<V, R>) {
+        let run: fn(&mut IO, &mut Work<V, R>) = const {
+            assert!(has_radix(R));
+            if R == 16 && V::SPLIT {
+                // Split values take two registers each.
+                Self::two_stage::<2, 8>
+            } else if R == 16 {
+                Self::two_stage::<4, 4>
+            } else if has_butterfly(R) {
+                Self::butterfly
+            } else if !has_rader(R) {
+                Self::cyclic
+            } else {
+                with_const!(const P = R; Self::rader::<
+                    { P - 1 },
+                    { rader_factor_pair(P).0 },
+                    { rader_factor_pair(P).1 },
+                >)
             }
+        };
+        run(io, work)
+    }
+
+    // Iterates by reference, because LLVM copies long arrays taken by value.
+    #[inline(always)]
+    fn butterfly(io: &mut impl Port<V>, _: &mut Work<V, R>) {
+        let bins = Butterfly::<_, R, INVERSE>::run::<R>(unrolled(|i| io.read(i)));
+        for (k, &v) in bins.iter().enumerate() {
+            io.write(k, v);
+        }
+    }
+
+    /// Two stages, with R = P * Q.
+    #[inline(always)]
+    fn two_stage<const P: usize, const Q: usize>(io: &mut impl Port<V>, work: &mut Work<V, R>) {
+        let values = Self::columns::<P, Q>(work, |i| io.read(i));
+        Self::join_all::<P, Q>(values, |k, x| io.write(k, x));
+    }
+
+    /// The first stage: Q transforms of length P.
+    #[inline(always)]
+    fn columns<const P: usize, const Q: usize>(
+        work: &mut Work<V, R>,
+        read: impl Fn(usize) -> V,
+    ) -> &[V; R] {
+        const { assert!(P * Q == R) }
+        for (j, row) in work.as_chunks_mut::<P>().0.iter_mut().enumerate() {
+            row.write_copy_of_slice(&Butterfly::<_, R, INVERSE>::run::<P>(unrolled(|i| {
+                read(i * Q + j)
+            })));
+        }
+        // SAFETY: Each of the Q columns wrote P values, and P * Q == R.
+        unsafe { written(work) }
+    }
+
+    /// The second stage, which writes every bin.
+    #[inline(always)]
+    fn join_all<const P: usize, const Q: usize>(values: &[V; R], mut write: impl FnMut(usize, V)) {
+        for u in 0..P {
+            let bins = Self::join::<P, Q>(values, u);
+            for (v, &x) in bins.iter().enumerate() {
+                write(v * P + u, x);
+            }
+        }
+    }
+
+    // Join Q transforms of length P at bin u. Result v is bin v * P + u.
+    #[inline(always)]
+    fn join<const P: usize, const Q: usize>(values: &[V; R], u: usize) -> [V; Q] {
+        if u == 0 {
+            Butterfly::<_, R, INVERSE>::run::<Q>(unrolled(|j| values[j * P]))
         } else {
-            with_const!(const P = R; rader::<
-                _,
-                R,
-                INVERSE,
-                { P - 1 },
-                { rader_factor_pair(P).0 },
-                { rader_factor_pair(P).1 },
-            >)
-        }
-    };
-    run(io, work)
-}
-
-// A named function, because LLVM would not inline a closure.
-#[inline(always)]
-fn whole_butterfly<V: ComplexVector, const R: usize, const INVERSE: bool, IO: Port<V>>(
-    io: &mut IO,
-    _: &mut Work<V, R>,
-) {
-    single_stage::<_, R, INVERSE>(io);
-}
-
-// Iterates by reference, because LLVM copies long arrays taken by value.
-#[inline(always)]
-fn single_stage<V: ComplexVector, const R: usize, const INVERSE: bool>(io: &mut impl Port<V>) {
-    let bins = Butterfly::<_, R, INVERSE>::run::<R>(unrolled(|i| io.read(i)));
-    for (k, &v) in bins.iter().enumerate() {
-        io.write(k, v);
-    }
-}
-
-/// Two stages, with R = P * Q.
-#[inline(always)]
-fn two_stage<
-    V: ComplexVector,
-    const R: usize,
-    const INVERSE: bool,
-    const P: usize,
-    const Q: usize,
->(
-    io: &mut impl Port<V>,
-    work: &mut Work<V, R>,
-) {
-    let values = columns::<_, R, INVERSE, P, Q>(work, |i| io.read(i));
-    for u in 0..P {
-        let bins = join::<_, R, INVERSE, P, Q>(values, u);
-        for (v, &x) in bins.iter().enumerate() {
-            io.write(v * P + u, x);
+            let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
+            let roots = &table[u];
+            Butterfly::<_, R, INVERSE>::run::<Q>(unrolled(|j| {
+                let x = values[j * P + u];
+                if j == 0 { x } else { x.mul_root(roots[j]) }
+            }))
         }
     }
-}
 
-#[inline(always)]
-fn columns<
-    V: ComplexVector,
-    const R: usize,
-    const INVERSE: bool,
-    const P: usize,
-    const Q: usize,
->(
-    work: &mut Work<V, R>,
-    read: impl Fn(usize) -> V,
-) -> &[V; R] {
-    const { assert!(P * Q == R) }
-    for (j, row) in work.as_chunks_mut::<P>().0.iter_mut().enumerate() {
-        row.write_copy_of_slice(&Butterfly::<_, R, INVERSE>::run::<P>(unrolled(|i| {
-            read(i * Q + j)
-        })));
+    /// Rader's algorithm, with M = R - 1 = P * Q.
+    #[inline(always)]
+    fn rader<const M: usize, const P: usize, const Q: usize>(
+        io: &mut impl Port<V>,
+        work: &mut Work<V, R>,
+    ) {
+        const {
+            assert!(R == M + 1);
+            assert!(Rader::<R, INVERSE>::POWERS[1].get() != 0);
+        }
+        let work = work.first_chunk_mut::<M>().unwrap();
+        let powers = Rader::<R, INVERSE>::POWERS.first_chunk::<M>().unwrap();
+        let dc = io.read(0);
+
+        // Read the first FFT in generator order.
+        let values = Radix::<V, M, false>::columns::<P, Q>(work, |i| io.read(powers[i].get()));
+        let mut inner = [MaybeUninit::uninit(); M];
+        Radix::<V, M, false>::join_all::<P, Q>(values, |k, x| {
+            inner[k].write(x);
+        });
+        // SAFETY: Each of the P joins wrote Q bins, and P * Q == M.
+        let inner = unsafe { written(&inner) };
+
+        // Multiply by the spectrum as the second FFT reads each bin.
+        let spectrum = V::Scalar::rader_spectrum::<R, M, INVERSE>();
+        // Adding the first sample at frequency zero reaches every output.
+        let values = Radix::<V, M, false>::columns::<P, Q>(work, |i| {
+            let x = inner[i].mul_root(spectrum[i]);
+            if i == 0 { x + dc } else { x }
+        });
+        io.write(0, dc + inner[0]);
+        // A second forward FFT gives the reversed order required by Rader.
+        Radix::<V, M, false>::join_all::<P, Q>(values, |k, x| io.write(powers[k].get(), x));
     }
-    // SAFETY: Each of the Q columns wrote P values, and P * Q == R.
-    unsafe { written(work) }
-}
 
-// Join Q transforms of length P at bin u. Result v is bin v * P + u.
-#[inline(always)]
-fn join<V: ComplexVector, const R: usize, const INVERSE: bool, const P: usize, const Q: usize>(
-    values: &[V; R],
-    u: usize,
-) -> [V; Q] {
-    if u == 0 {
-        Butterfly::<_, R, INVERSE>::run::<Q>(unrolled(|j| values[j * P]))
-    } else {
-        let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
-        let roots = &table[u];
-        Butterfly::<_, R, INVERSE>::run::<Q>(unrolled(|j| {
-            let x = values[j * P + u];
-            if j == 0 { x } else { x.mul_root(roots[j]) }
-        }))
+    /// `primes::cyclic` with one transform per lane.
+    #[inline(always)]
+    fn cyclic(io: &mut impl Port<V>, work: &mut Work<V, R>) {
+        // Bins per pass over the samples. Each needs four registers.
+        use crate::tuning::PRIME_GROUPS as BINS;
+        let powers = &Rader::<R, false>::POWERS;
+        let roots = V::Scalar::powers::<R>();
+        let half = R / 2;
+        let first = io.read(0);
+        let mut dc = first;
+        let (sums, diffs) = work[..2 * half].split_at_mut(half);
+        for (i, (sum, diff)) in sums.iter_mut().zip(&mut *diffs).enumerate() {
+            let (a, b) = (io.read(powers[i].get()), io.read(powers[i + half].get()));
+            dc = dc + *sum.write(a + b);
+            diff.write(a - b);
+        }
+        // SAFETY: The loop above wrote both halves.
+        let (sums, diffs) = unsafe { (sums.assume_init_ref(), diffs.assume_init_ref()) };
+        io.write(0, dc);
+        for k in (0..half).step_by(BINS) {
+            // The last group can repeat bins.
+            let base = k.min(half - BINS);
+            let mut even = [first; BINS];
+            let mut odd = [first.scaled(num_traits::Zero::zero()); BINS];
+            for (i, (&sum, &diff)) in sums.iter().zip(diffs).enumerate() {
+                for b in 0..BINS {
+                    let at = i + base + b;
+                    let [cos, sin] = roots[at];
+                    even[b] = sum.mul_add(cos, even[b]);
+                    odd[b] = diff.mul_add(sin, odd[b]);
+                }
+            }
+            for b in 0..BINS {
+                let odd = odd[b].turn::<INVERSE>();
+                io.write(powers[base + b].get(), even[b] + odd);
+                io.write(powers[base + b + half].get(), even[b] - odd);
+            }
+        }
     }
 }
 
@@ -196,68 +240,20 @@ pub(crate) const fn stage_roots<
     const P: usize,
     const Q: usize,
 >() -> [[Complex<T>; Q]; P] {
+    const { assert!(P * Q == R) }
     let values = &<T as FftRoots<R>>::VALUES;
     let mut table = [[values[0]; Q]; P];
     let mut u = 0;
     while u < P {
         let mut j = 0;
         while j < Q {
-            let k = u * j * (R / (P * Q));
+            let k = u * j;
             table[u][j] = values[if INVERSE { k } else { (R - k) % R }];
             j += 1;
         }
         u += 1;
     }
     table
-}
-
-#[inline(always)]
-fn rader<
-    V: ComplexVector,
-    const R: usize,
-    const INVERSE: bool,
-    const M: usize,
-    const P: usize,
-    const Q: usize,
->(
-    io: &mut impl Port<V>,
-    work: &mut Work<V, R>,
-) {
-    const {
-        assert!(R == M + 1);
-        assert!(Rader::<R, INVERSE>::POWERS[1].get() != 0);
-    }
-    let work = work.first_chunk_mut::<M>().unwrap();
-    let powers = Rader::<R, INVERSE>::POWERS.first_chunk::<M>().unwrap();
-    let dc = io.read(0);
-
-    // Read the first FFT in generator order.
-    let values = columns::<_, M, false, P, Q>(work, |i| io.read(powers[i].get()));
-    let mut inner = [MaybeUninit::uninit(); M];
-    for u in 0..P {
-        let bins = join::<_, M, false, P, Q>(values, u);
-        for (v, &x) in bins.iter().enumerate() {
-            inner[v * P + u].write(x);
-        }
-    }
-    // SAFETY: Each of the P joins wrote Q bins, and P * Q == M.
-    let inner = unsafe { written(&inner) };
-
-    // Multiply by the spectrum as the second FFT reads each bin.
-    let spectrum = V::Scalar::rader_spectrum::<R, M, INVERSE>();
-    // Adding the first sample at frequency zero reaches every output.
-    let values = columns::<_, M, false, P, Q>(work, |i| {
-        let x = inner[i].mul_root(spectrum[i]);
-        if i == 0 { x + dc } else { x }
-    });
-    io.write(0, dc + inner[0]);
-    // A second forward FFT gives the reversed order required by Rader.
-    for u in 0..P {
-        let bins = join::<_, M, false, P, Q>(values, u);
-        for (v, &x) in bins.iter().enumerate() {
-            io.write(powers[v * P + u].get(), x);
-        }
-    }
 }
 
 // The two factors of Rader's inner length.
@@ -269,7 +265,7 @@ const fn rader_factor_pair(p: usize) -> (usize, usize) {
 }
 
 // Cosines and sines at g^i for i in 0..R - 1.
-pub(crate) struct Powers<T, const R: usize>(core::marker::PhantomData<T>);
+pub(crate) struct Powers<T, const R: usize>(PhantomData<T>);
 impl<T: FftScalar, const R: usize> Powers<T, R> {
     pub(crate) const TABLE: [[T; 2]; R] = {
         let mut table = [[<T as FftRoots<R>>::VALUES[0].im; 2]; R];
@@ -282,49 +278,4 @@ impl<T: FftScalar, const R: usize> Powers<T, R> {
         }
         table
     };
-}
-
-/// `primes::cyclic` with one transform per lane.
-#[inline(always)]
-fn cyclic<V: ComplexVector, const R: usize, const INVERSE: bool>(
-    io: &mut impl Port<V>,
-    work: &mut Work<V, R>,
-    powers: &[Below<R>; R],
-    roots: &[[V::Scalar; 2]; R],
-) {
-    // Bins per pass over the samples. Each needs four registers.
-    use crate::tuning::PRIME_GROUPS as BINS;
-    let half = R / 2;
-    let first = io.read(0);
-    let mut dc = first;
-    let (sums, diffs) = work[..2 * half].split_at_mut(half);
-    for (i, (sum, diff)) in sums.iter_mut().zip(&mut *diffs).enumerate() {
-        let (a, b) = (io.read(powers[i].get()), io.read(powers[i + half].get()));
-        dc = dc + *sum.write(a + b);
-        diff.write(a - b);
-    }
-    // SAFETY: The loop above wrote both halves.
-    let (sums, diffs) = unsafe { (sums.assume_init_ref(), diffs.assume_init_ref()) };
-    io.write(0, dc);
-    let mut k = 0;
-    while k < half {
-        // The last group can repeat bins.
-        let base = k.min(half - BINS);
-        let mut even = [first; BINS];
-        let mut odd = [first.scaled(num_traits::Zero::zero()); BINS];
-        for (i, (&sum, &diff)) in sums.iter().zip(diffs).enumerate() {
-            for b in 0..BINS {
-                let at = i + base + b;
-                let [cos, sin] = roots[at];
-                even[b] = sum.mul_add(cos, even[b]);
-                odd[b] = diff.mul_add(sin, odd[b]);
-            }
-        }
-        for b in 0..BINS {
-            let odd = odd[b].turn::<INVERSE>();
-            io.write(powers[base + b].get(), even[b] + odd);
-            io.write(powers[base + b + half].get(), even[b] - odd);
-        }
-        k += BINS;
-    }
 }

@@ -8,7 +8,7 @@ use crate::simd::{Interleaved, Split};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, Vector};
 use core::marker::PhantomData;
-use first_pass::{First, fixed_first_pass, solo};
+use first_pass::{First, LanesPass, solo};
 use lanes::{StageVector, keeps_interleaved};
 use large::large_first_pass;
 use later_passes::LaterPasses;
@@ -87,7 +87,7 @@ fn run_passes<
         let plan = Plan::new::<T>(N, W);
         match plan.first {
             FirstPass::Lanes => {
-                with_const!(const R = plan.radices[0]; fixed_first_pass::<T, V, W, R, INVERSE, N>)
+                with_const!(const R = plan.radices[0]; LanesPass::<T, V, W, R>::run::<INVERSE, N>)
             }
             FirstPass::Solo => with_const!(const R = plan.radices[0]; solo::<T, R, INVERSE, N>),
             FirstPass::Large => large_first_pass::<T, V, W, N, INVERSE>,

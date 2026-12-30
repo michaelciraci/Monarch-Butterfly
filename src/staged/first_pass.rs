@@ -1,8 +1,9 @@
 //! The first pass, which transposes.
 use super::lanes::StageVector;
-use super::radix::{Port, Work, radix_transform, written};
+use super::radix::{Port, Radix, Work, written};
 use crate::primes::Column;
 use crate::{Complex, FftScalar};
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 
 pub(super) type First<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N], &[u32; N]);
@@ -27,76 +28,6 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> Port<V>
     #[inline(always)]
     fn write(&mut self, k: usize, v: V) {
         self.bins[k].write(v);
-    }
-}
-
-/// Transform W columns at a time and transpose them into their output blocks.
-#[inline(never)]
-pub(super) fn fixed_first_pass<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
-    const INVERSE: bool,
-    const N: usize,
->(
-    input: &[Complex<T>; N],
-    output: &mut [Complex<T>; N],
-    blocks: &[u32; N],
-) {
-    const {
-        assert!(N.is_multiple_of(R));
-        assert!(N / R >= W);
-    }
-    let columns = N / R;
-    let mut work = [MaybeUninit::uninit(); R];
-    let mut port = Input::<T, V, W, R> {
-        input,
-        base: 0,
-        stride: columns,
-        bins: [MaybeUninit::uninit(); R],
-    };
-    for base in (0..columns).step_by(W) {
-        // The last group can repeat columns.
-        let base = base.min(columns - W);
-        port.base = base;
-        radix_transform::<T, V, W, R, INVERSE, _>(&mut port, &mut work);
-        // SAFETY: Kernels write every bin.
-        let bins = unsafe { written(&port.bins) };
-        let blocks: &[u32; W] = blocks[base..].first_chunk().unwrap();
-        // `Tables::new` checks the blocks. The minimum shows LLVM that they fit.
-        let starts = blocks.map(|block| (block as usize).min(N - R));
-        write_rows(bins, output, starts);
-    }
-}
-
-// Transpose the bins of W transforms into rows of R samples.
-#[inline(always)]
-fn write_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize>(
-    bins: &[V; R],
-    output: &mut [Complex<T>],
-    starts: [usize; W],
-) {
-    for tile in (0..R).step_by(W) {
-        // Overlap the last tile. Pad only if R is shorter than a vector.
-        let row = if R < W { 0 } else { tile.min(R - W) };
-        let rows = V::transpose(core::array::from_fn(|k| {
-            &bins[(row + V::ORDER[k]).min(R - 1)]
-        }));
-        for (lane, v) in rows.iter().enumerate() {
-            let base = starts[V::ORDER[lane]];
-            let block = &mut output[base..base + R];
-            let dest = &mut block[row..];
-            if R < W {
-                let mut out = [Complex::new(T::zero(), T::zero()); W];
-                v.store(&mut out);
-                dest[..R].copy_from_slice(&out[..R]);
-            } else if R.is_multiple_of(W) {
-                v.store_split(dest.first_chunk_mut().unwrap());
-            } else {
-                v.store(dest.first_chunk_mut().unwrap());
-            }
-        }
     }
 }
 
@@ -127,62 +58,121 @@ pub(super) fn solo_in_place<T: FftScalar, const R: usize>(data: &mut [Complex<T>
     }
 }
 
-/// The first pass for samples that are already in block order, always forward.
-#[inline(never)]
-pub(super) fn first_pass_in_place<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const R: usize,
->(
-    data: &mut [Complex<T>],
-) {
-    let blocks = data.len() / R;
-    assert!(blocks >= W);
-    assert!(data.len() == blocks * R);
-    let mut work = [MaybeUninit::uninit(); R];
-    let mut run = |data: &[Complex<T>]| {
-        let mut bins = read_rows::<T, V, W, R>(data);
-        radix_transform::<T, V, W, R, false, _>(&mut bins, &mut work);
-        bins
-    };
-    let starts = core::array::from_fn(|lane| lane * R);
-    // Transform an overlapping last group before its blocks are overwritten.
-    let whole = blocks / W * W;
-    let last = (whole < blocks).then(|| run(&data[(blocks - W) * R..]));
-    for group in data[..whole * R].chunks_exact_mut(W * R) {
-        write_rows(&run(group), group, starts);
-    }
-    if let Some(bins) = last {
-        write_rows(&bins, &mut data[(blocks - W) * R..], starts);
-    }
-}
+/// A pass that transforms W columns at a time and transposes them into their blocks.
+pub(super) struct LanesPass<T, V, const W: usize, const R: usize>(PhantomData<(T, V)>);
 
-// Reads rows of R samples, with row i in lane i.
-#[inline(always)]
-fn read_rows<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize>(
-    data: &[Complex<T>],
-) -> [V; R] {
-    let mut out = [V::zero(); R];
-    for tile in (0..R).step_by(W) {
-        let row = if R < W { 0 } else { tile.min(R - W) };
-        // Loads and transposes permute lanes. This order undoes both.
-        let rows: [V; W] = core::array::from_fn(|i| {
-            let block = &data[V::ORDER[i] * R + row..];
-            if R < W {
-                let mut padded = [Complex::new(T::zero(), T::zero()); W];
-                padded[..R].copy_from_slice(&block[..R]);
-                V::load(&padded)
-            } else {
-                V::load(block.first_chunk().unwrap())
-            }
-        });
-        let columns = V::transpose(rows.each_ref());
-        for (lane, &v) in columns.iter().enumerate() {
-            if let Some(out) = out.get_mut(row + V::ORDER[lane]) {
-                *out = v;
+impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPass<T, V, W, R> {
+    #[inline(never)]
+    pub(super) fn run<const INVERSE: bool, const N: usize>(
+        input: &[Complex<T>; N],
+        output: &mut [Complex<T>; N],
+        blocks: &[u32; N],
+    ) {
+        const {
+            assert!(N.is_multiple_of(R));
+            assert!(N / R >= W);
+        }
+        let columns = N / R;
+        let mut work = [MaybeUninit::uninit(); R];
+        let mut port = Input::<T, V, W, R> {
+            input,
+            base: 0,
+            stride: columns,
+            bins: [MaybeUninit::uninit(); R],
+        };
+        for base in (0..columns).step_by(W) {
+            // The last group can repeat columns.
+            let base = base.min(columns - W);
+            port.base = base;
+            Radix::<V, R, INVERSE>::run(&mut port, &mut work);
+            // SAFETY: Kernels write every bin.
+            let bins = unsafe { written(&port.bins) };
+            let blocks: &[u32; W] = blocks[base..].first_chunk().unwrap();
+            // `Tables::new` checks the blocks. The minimum shows LLVM that they fit.
+            let starts = blocks.map(|block| (block as usize).min(N - R));
+            Self::write_rows(bins, output, starts);
+        }
+    }
+
+    /// The first pass for samples that are already in block order, always forward.
+    #[inline(never)]
+    pub(super) fn run_in_place(data: &mut [Complex<T>]) {
+        let blocks = data.len() / R;
+        assert!(blocks >= W);
+        assert!(data.len() == blocks * R);
+        let mut work = [MaybeUninit::uninit(); R];
+        let mut run = |data: &[Complex<T>]| {
+            let mut bins = Self::read_rows(data);
+            Radix::<V, R, false>::run(&mut bins, &mut work);
+            bins
+        };
+        let starts = core::array::from_fn(|lane| lane * R);
+        // Transform an overlapping last group before its blocks are overwritten.
+        let whole = blocks / W * W;
+        let last = (whole < blocks).then(|| run(&data[(blocks - W) * R..]));
+        for group in data[..whole * R].chunks_exact_mut(W * R) {
+            Self::write_rows(&run(group), group, starts);
+        }
+        if let Some(bins) = last {
+            Self::write_rows(&bins, &mut data[(blocks - W) * R..], starts);
+        }
+    }
+
+    // Transpose the bins of W transforms into rows of R samples.
+    #[inline(always)]
+    fn write_rows(bins: &[V; R], output: &mut [Complex<T>], starts: [usize; W]) {
+        for tile in (0..R).step_by(W) {
+            let row = Self::first_row(tile);
+            let rows = V::transpose(core::array::from_fn(|k| {
+                &bins[(row + V::ORDER[k]).min(R - 1)]
+            }));
+            for (lane, v) in rows.iter().enumerate() {
+                let base = starts[V::ORDER[lane]];
+                let block = &mut output[base..base + R];
+                let dest = &mut block[row..];
+                if R < W {
+                    let mut out = [Complex::new(T::zero(), T::zero()); W];
+                    v.store(&mut out);
+                    dest[..R].copy_from_slice(&out[..R]);
+                } else if R.is_multiple_of(W) {
+                    v.store_split(dest.first_chunk_mut().unwrap());
+                } else {
+                    v.store(dest.first_chunk_mut().unwrap());
+                }
             }
         }
     }
-    out
+
+    // Reads rows of R samples, with row i in lane i.
+    #[inline(always)]
+    fn read_rows(data: &[Complex<T>]) -> [V; R] {
+        let mut out = [V::zero(); R];
+        for tile in (0..R).step_by(W) {
+            let row = Self::first_row(tile);
+            // Loads and transposes permute lanes. This order undoes both.
+            let rows: [V; W] = core::array::from_fn(|i| {
+                let block = &data[V::ORDER[i] * R + row..];
+                if R < W {
+                    let mut padded = [Complex::new(T::zero(), T::zero()); W];
+                    padded[..R].copy_from_slice(&block[..R]);
+                    V::load(&padded)
+                } else {
+                    V::load(block.first_chunk().unwrap())
+                }
+            });
+            let columns = V::transpose(rows.each_ref());
+            for (lane, &v) in columns.iter().enumerate() {
+                if let Some(out) = out.get_mut(row + V::ORDER[lane]) {
+                    *out = v;
+                }
+            }
+        }
+        out
+    }
+
+    /// Where a tile of W bins starts. The last one overlaps, or is padded if R < W.
+    #[inline(always)]
+    fn first_row(tile: usize) -> usize {
+        if R < W { 0 } else { tile.min(R - W) }
+    }
 }
