@@ -50,7 +50,7 @@ impl<
         let load = const { &Self::SCHEDULE.load };
         let p = const {
             assert!(LEVEL == 1);
-            assert!(Self::P == Plan::new::<T>(N, W).radices[0]);
+            assert!(Self::P == Plan::new::<T>(N, W).first_radix());
             assert!(N.is_multiple_of(Self::P));
             Self::P
         };
@@ -84,10 +84,10 @@ impl<
             let plan = Plan::new::<T>(Self::M, W);
             match plan.first {
                 FirstPass::Lanes => {
-                    with_const!(const R = plan.radices[0]; LanesPass::<T, V, W, R>::run_in_place)
+                    with_const!(const R = plan.first_radix(); LanesPass::<T, V, W, R>::run_in_place)
                 }
                 FirstPass::Solo => {
-                    with_const!(const R = plan.radices[0]; SoloPass::<T, R>::run_in_place)
+                    with_const!(const R = plan.first_radix(); SoloPass::<T, R>::run_in_place)
                 }
                 FirstPass::Large => Self::next_level().1,
             }

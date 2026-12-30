@@ -9,7 +9,8 @@ pub(super) const fn use_compact(n: usize, samples: usize) -> bool {
 
 /// Rows of the matrix, for registers of `samples`.
 pub(super) const fn height(n: usize, samples: usize) -> Option<usize> {
-    // The second pass then runs only once.
+    // Fit all rows in one vector for the second pass. With four lanes and
+    // 12 samples, we run three 4-point FFTs, then four 3-point FFTs.
     if samples > 1
         && n <= 80
         && n.is_multiple_of(4)

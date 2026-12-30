@@ -61,7 +61,7 @@ impl CostModel {
     const SPLIT_TIE: usize = 5;
 
     pub(super) const fn first_pass(self, n: usize, radix: usize) -> usize {
-        // Partial groups repeat columns.
+        // Round up because the last vector may repeat some columns.
         let columns = n / radix;
         self.butterfly(radix) * columns.next_multiple_of(self.lanes) / columns
             + self.partial_rows(radix)
@@ -74,11 +74,13 @@ impl CostModel {
     }
 
     pub(super) const fn large_pass(self, inner: usize) -> usize {
+        // Rader's convolution runs the inner FFT twice.
         2 * inner + Self::LARGE
     }
 
-    /// A pass that joins transforms of length `len`.
+    /// Join `radix` blocks. Each lane handles one position within the blocks.
     pub(super) const fn later_pass(self, radix: usize, len: usize) -> usize {
+        // With radices [3, 5], each block has three bins, so a fourth lane sits idle.
         if len < self.lanes {
             return Self::PADDED_STALL * self.butterfly(radix);
         }

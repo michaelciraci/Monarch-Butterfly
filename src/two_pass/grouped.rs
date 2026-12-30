@@ -159,7 +159,7 @@ fn transform<
                     }
                 },
             );
-            // Transpose.
+            // Transpose so each lane follows a row instead of a column.
             unrolled(
                 #[inline(always)]
                 |tile| {

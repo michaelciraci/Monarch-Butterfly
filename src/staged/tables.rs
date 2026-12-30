@@ -31,12 +31,12 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
             edges: [[roots[0]; N]; 2],
             blocks: [0; N],
         };
-        let mut len = plan.radices[0];
+        let mut len = plan.first_radix();
         let mut twiddles = out.twiddles.as_flattened_mut();
         let mut edges = out.edges.as_flattened_mut();
         let mut s = 1;
-        while s < plan.passes {
-            let radix = plan.radices[s];
+        while s < plan.pass_count() {
+            let radix = plan.radix(s);
             let step = n / (len * radix);
             let (full, partial) = root_counts(len, radix, W, V::ROWS);
             let (mut groups, rest) = twiddles.split_at_mut(full);
@@ -69,7 +69,7 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
         let mut column = 0;
         while column < plan.columns(n) {
             let block = plan.output_block(n, column);
-            assert!(block + plan.radices[0] <= n);
+            assert!(block + plan.first_radix() <= n);
             out.blocks[column] = block as u32;
             column += 1;
         }
