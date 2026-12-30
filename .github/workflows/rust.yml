@@ -17,70 +17,48 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - { runner: ubuntu-24.04-arm, cpu: native }
+          - { runner: ubuntu-24.04, cpu: native }
+          - { runner: ubuntu-24.04, cpu: x86-64 } # SSE2
+          - { runner: ubuntu-24.04, cpu: sandybridge } # AVX without FMA
+          - { runner: ubuntu-24.04, cpu: x86-64-v3 } # AVX2 and FMA
     runs-on: ${{ matrix.runner }}
     env:
-      CARGO_BUILD_JOBS: "1"
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: -C target-cpu=${{ matrix.cpu }}
     steps:
       - uses: actions/checkout@v6
-      - name: Check formatting
-        run: cargo fmt --check
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Run tests
-        run: cargo test
-      - name: Check all 200 lengths in small builds
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo test --release --lib
+      - name: Lengths 1 to 200
         run: ./scripts/all-sizes.sh test
-      - name: Run library tests in release mode
-        run: cargo test --release --lib
-      # These use the staged engine.
-      - name: Check lengths above 200
+      - name: Longer lengths
         run: |
           FFT_SIZES=201,202,210,222,240,243,256,343,398,512,611,769 cargo test --release --test accuracy
           FFT_SIZES=1000,1024,1155,2048,2310,2879,4096,4099,5555,8192,9839,16384,45000 cargo test --release --test accuracy
 
-  x86:
+  msrv:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Check AVX and FMA operations
-        run: |
-          FFT_SIZES=9,11,24,30,36,42,48,54 RUSTFLAGS="-C target-cpu=x86-64" cargo test --lib --test accuracy
-          RUSTFLAGS="-C target-cpu=x86-64 -C target-feature=+avx" cargo test --lib
-          RUSTFLAGS="-C target-cpu=x86-64-v3" cargo test --lib --test miri_safety
-
-  msrv:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - name: Test with the rust-version of Cargo.toml
-        run: |
-          rustup toolchain install 1.98.0 --profile minimal
-          cargo +1.98.0 test --lib --test api
+      - run: rustup toolchain install 1.98 --profile minimal
+      - run: cargo +1.98 test --lib --test api
 
   no_std:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v6
-      - name: Build for a target without std
-        run: |
-          rustup target add thumbv7em-none-eabihf
-          cargo build --target thumbv7em-none-eabihf
+      - run: rustup target add thumbv7em-none-eabihf
+      - run: cargo build --target thumbv7em-none-eabihf
 
   miri:
-    runs-on: ubuntu-latest
-    env:
-      RUSTFLAGS: -C target-cpu=x86-64
+    runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v6
-    - name: Install nightly Miri
-      run: rustup toolchain install nightly --profile minimal --component miri,rust-src
-    - name: Check FFT memory safety
-      run: |
-        cargo +nightly miri test --test miri_safety
-        RUSTFLAGS="-C target-cpu=x86-64-v3" cargo +nightly miri test \
-          --lib staged
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
+      - run: RUSTFLAGS="-C target-cpu=x86-64" cargo +nightly miri test --test miri_safety
+      - run: RUSTFLAGS="-C target-cpu=x86-64-v3" cargo +nightly miri test --lib staged
