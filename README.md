@@ -23,6 +23,18 @@ You can run several FFTs in one call. For example, passing two slices of length 
 
 The crate is `no_std`.
 
+## Performance
+
+[RustFFT](https://github.com/ejmahler/RustFFT) can choose the FFT length at run time, so comparing it with a library that needs the length at compile time is comparing apples and oranges. With that in mind, knowing the length at compile time can give significant gains.
+
+These charts show the time per FFT for every length from 1 to 200, on a log scale. Lower is better.
+
+![FFT times on an Apple M5: Monarch is 3.3x as fast as RustFFT on average](assets/m5.png)
+
+![FFT times on an Intel i7-9750H: Monarch is 2.8x as fast as RustFFT on average](assets/avx2.png)
+
+The Intel times use AVX2, which has to be [enabled when you compile](#enabling-avx-and-fma).
+
 ## Long Lengths
 
 FFT lengths are limited by their prime factorization and the compiler’s constant evaluation limits.

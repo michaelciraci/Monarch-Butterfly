@@ -9,7 +9,7 @@ repository = "https://github.com/michaelciraci/Monarch-Butterfly"
 rust-version = "1.98"
 keywords = ["fft", "dft", "discrete", "fourier", "no_std"]
 categories = ["algorithms", "science", "no-std::no-alloc"]
-exclude = [".*"]
+exclude = [".*", "/assets"]
 
 [dependencies]
 num-complex = { version = "0.4.6", default-features = false, features = ["libm"] }
