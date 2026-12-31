@@ -27,15 +27,13 @@ The crate is `no_std`.
 
 [RustFFT](https://github.com/ejmahler/RustFFT) and [FFTW](https://www.fftw.org) can choose the FFT length at run time, so comparing them with a library that needs the length at compile time is comparing apples and oranges. With that in mind, knowing the length at compile time can give significant gains.
 
-These charts show the time per FFT for every length from 1 to 200, first on a log scale and then on a linear scale. Lower is better.
+These charts show the forward `f32` time for every length from 1 to 200, relative to Monarch. At 2x, a library takes twice as long as Monarch. Each dot is one length, and the lines average the 25 nearest lengths.
 
-![FFT times on an Apple M5: Monarch is 3.3x as fast as RustFFT and 2.4x as fast as FFTW on average](assets/m5.png)
+![FFT times on an Apple M5, relative to Monarch](assets/m5.svg)
 
-![The same Apple M5 times on a linear scale](assets/m5-linear.png)
+![FFT times on an Intel i7-9750H, relative to Monarch](assets/avx2.svg)
 
-![FFT times on an Intel i7-9750H: Monarch is 2.8x as fast as RustFFT and 3.4x as fast as FFTW on average](assets/avx2.png)
-
-![The same Intel i7-9750H times on a linear scale](assets/avx2-linear.png)
+On average, Monarch is 3.3x as fast as RustFFT and 2.4x as fast as FFTW on the M5, and 2.8x and 3.4x on the Intel.
 
 The Intel times use AVX2, which has to be [enabled when you compile](#enabling-avx-and-fma). FFTW is version 3.3.11, built with NEON or AVX2 and planned with `FFTW_PATIENT`. Planning time is not included.
 
