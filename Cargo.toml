@@ -19,9 +19,5 @@ trig-const = { version = "0.4", default-features = false }
 [dev-dependencies]
 rustfft = "6.4"
 
-[lib]
-bench = false
-
-[[bench]]
-name = "fft"
-harness = false
+[workspace]
+members = ["benchmarks"]

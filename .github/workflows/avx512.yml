@@ -35,7 +35,7 @@ jobs:
             echo 'No AVX-512. Nothing was measured.'
             exit
           fi
-          bench() { printf '\n### %s\n```\n' "$1"; cargo bench; echo '```'; }
+          bench() { printf '\n### %s\n```\n' "$1"; cargo run --release -p benchmarks; echo '```'; }
           bench "$GITHUB_REF_NAME"
           git checkout "$BASELINE" -- src
           bench "$BASELINE"
