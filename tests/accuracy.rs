@@ -3,7 +3,6 @@
 use monarch_butterfly::{Complex, FftScalar, fft, ifft};
 use rustfft::{FftDirection, FftNum, FftPlanner};
 
-#[path = "../benches/support/mod.rs"]
 mod support;
 
 fn compare<const N: usize, T: FftScalar + FftNum>(tolerance: f64) {

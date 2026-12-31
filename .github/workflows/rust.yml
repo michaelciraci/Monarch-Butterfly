@@ -28,8 +28,8 @@ jobs:
       RUSTFLAGS: -C target-cpu=${{ matrix.cpu }}
     steps:
       - uses: actions/checkout@v6
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test
       - run: cargo test --release --lib
       - name: Lengths 1 to 200
