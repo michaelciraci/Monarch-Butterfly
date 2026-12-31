@@ -121,7 +121,8 @@ trait Pass {
 /// Columns in the next loop.
 const fn loop_width(remaining: usize, radix: usize, split: bool) -> usize {
     match remaining {
-        // Avoids an AVX2 miscompile since LLVM 21.
+        // TODO: Remove this line and the `split` parameter once our minimum Rust version fixes
+        // this AVX2 miscompile: https://github.com/rust-lang/rust/issues/168414
         _ if radix == 2 && !split => 1,
         CHUNK.. => CHUNK,
         HALF.. if radix > 3 => HALF,
