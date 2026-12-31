@@ -1,4 +1,5 @@
 //! The first pass, which transposes.
+use super::columns;
 use super::lanes::StageVector;
 use super::radix::{Port, Radix, Work, written};
 use crate::primes::Column;
@@ -77,6 +78,9 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
             assert!(N.is_multiple_of(R));
             assert!(N / R >= W);
         }
+        if W == 1 {
+            return columns::first_pass::<T, R, INVERSE>(input, output, blocks);
+        }
         let columns = N / R;
         let mut work = [MaybeUninit::uninit(); R];
         let mut port = Input::<T, V, W, R> {
@@ -102,6 +106,9 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
     /// The same for samples that are already in block order, always forward.
     #[inline(never)]
     pub(super) fn run_in_place(data: &mut [Complex<T>]) {
+        if W == 1 {
+            return columns::first_pass_in_place::<T, R>(data);
+        }
         let blocks = data.len() / R;
         assert!(blocks >= W);
         assert!(data.len() == blocks * R);

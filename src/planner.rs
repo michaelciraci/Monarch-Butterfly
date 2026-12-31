@@ -2,6 +2,7 @@
 use crate::butterflies::{self, has_butterfly};
 use crate::factors::{Below, is_prime, largest_factor};
 use crate::primes::{Column, Rader, broadcast, cyclic, padded_len};
+use crate::simd::{ARM, X86};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, MAX_TUNED_LEN, Vector, staged, two_pass};
 
@@ -21,9 +22,6 @@ pub(crate) enum Route {
     Cyclic,
 }
 
-const ARM: bool = cfg!(target_arch = "aarch64");
-const X86: bool = cfg!(target_arch = "x86_64");
-
 /// The shortest prime where Rader beats the direct sum, from timings.
 const RADER_MIN: usize = match (X86, crate::simd::X86_FMA) {
     (true, false) => 37,
@@ -31,7 +29,7 @@ const RADER_MIN: usize = match (X86, crate::simd::X86_FMA) {
     _ => 61,
 };
 /// The same for padded Rader.
-const PADDED_RADER_MIN: usize = if X86 || ARM { 167 } else { usize::MAX };
+const PADDED_RADER_MIN: usize = 167;
 
 impl Route {
     /// The first arm that applies wins.
@@ -62,7 +60,7 @@ impl Route {
 
             // Primes. Plain Rader is slow if (n - 1) / 2 is prime too.
             _ if prime && n >= RADER_MIN && !is_prime(n / 2) => Self::Rader,
-            _ if prime && n >= PADDED_RADER_MIN => Self::PaddedRader,
+            _ if prime && (X86 || ARM) && n >= PADDED_RADER_MIN => Self::PaddedRader,
             _ if prime => Self::Cyclic,
 
             // Composites.
@@ -161,8 +159,7 @@ mod tests {
         for n in 1..=MAX_TUNED_LEN {
             assert!(!sse2_single(n, 4));
             assert!(!sse2_single(n, 8));
-            let x86 = cfg!(target_arch = "x86_64");
-            assert_eq!(sse2_single(n, 2), x86 && n > 64 && n != 128);
+            assert_eq!(sse2_single(n, 2), X86 && n > 64 && n != 128);
         }
     }
 }

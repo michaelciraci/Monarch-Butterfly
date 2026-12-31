@@ -7,7 +7,7 @@ use crate::{Complex, FftScalar, Vector};
 /// Whether both parts of a sample share a register, for samples of `bytes`. Faster
 /// on AVX, in f64 only while the transform fits in the L1 cache.
 pub(super) const fn keeps_interleaved(n: usize, bytes: usize) -> bool {
-    cfg!(all(target_arch = "x86_64", target_feature = "avx")) && (bytes == 8 || n < 1024)
+    crate::simd::X86 && cfg!(target_feature = "avx") && (bytes == 8 || n < 1024)
 }
 
 /// Public only because `Statics` names it.
@@ -100,12 +100,7 @@ impl<T: FftScalar, S: Vector<T> + 'static, const W: usize> StageVector<T, W> for
     #[inline(always)]
     fn rotate<const INVERSE: bool>(self, roots: &[[Complex<T>; W]]) -> Self {
         let Split { re: c, im: s, .. } = Self::load_split(&roots[0]);
-        let (re, im) = (self.re * c, self.im * c);
-        if INVERSE {
-            Split::new(self.im.neg_mul_add(s, re), self.re.mul_add(s, im))
-        } else {
-            Split::new(self.im.mul_add(s, re), self.re.neg_mul_add(s, im))
-        }
+        self.rotated::<INVERSE>(c, s)
     }
 }
 

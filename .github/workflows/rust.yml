@@ -39,6 +39,31 @@ jobs:
           FFT_SIZES=201,202,210,222,240,243,256,343,398,512,611,769 cargo test --release --test accuracy
           FFT_SIZES=1000,1024,1155,2048,2310,2879,4096,4099,5555,8192,9839,16384,45000 cargo test --release --test accuracy
 
+  # Targets without kernels
+  fallback:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: wasm32-wasip1, flags: -C target-cpu=generic } # No vectors
+          - { target: wasm32-wasip1, flags: -C target-feature=+simd128 }
+          - { target: i686-unknown-linux-gnu, flags: -C target-cpu=x86-64 } # SSE2
+          - { target: i686-unknown-linux-gnu, flags: -C target-cpu=x86-64-v3 } # AVX2 and FMA
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+      RUSTFLAGS: ${{ matrix.flags }}
+      FFT_SIZES: 8,16,31,60,64,82,100,101,128,211,243,256,360,467,500,512,1000,1024,2048,4096
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup target add ${{ matrix.target }}
+      - if: startsWith(matrix.target, 'wasm')
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+      - if: startsWith(matrix.target, 'i686')
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      - run: cargo test --release --lib --test accuracy
+
   msrv:
     runs-on: ubuntu-24.04
     steps:

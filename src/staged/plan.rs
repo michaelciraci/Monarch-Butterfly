@@ -1,4 +1,5 @@
 //! Choose the cheapest sequence of FFT passes at compile time.
+use super::columns::CHUNK;
 use super::cost::{CostModel, has_solo};
 use super::radix::supports_single_pass;
 use crate::Complex;
@@ -125,6 +126,8 @@ impl Plan {
 
     /// Only intermediate passes may leave real and imaginary parts separate.
     pub(super) const fn can_split_after(&self, pass: usize, width: usize) -> bool {
+        // One lane works in chunks.
+        let width = if width == 1 { CHUNK } else { width };
         if pass + 1 == self.pass_count() {
             false
         } else if pass == 0 {

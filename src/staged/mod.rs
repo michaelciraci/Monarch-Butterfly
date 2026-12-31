@@ -10,6 +10,7 @@ use first_pass::{First, LanesPass, SoloPass};
 use lanes::keeps_interleaved;
 use later_passes::LaterPasses;
 
+mod columns;
 mod convolution;
 mod cost;
 mod first_pass;
@@ -117,6 +118,8 @@ mod tests {
         check::<64, false>();
         check::<98, true>();
         check::<135, false>();
+        // Split chunks between passes of one lane.
+        check::<256, true>();
         check::<343, true>();
         check::<74, false>();
         // Large primes, nested for 467.

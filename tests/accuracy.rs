@@ -59,6 +59,10 @@ fn check_all() {
 
 #[test]
 fn matches_rustfft_on_a_small_stack() {
+    // WebAssembly has no threads.
+    if cfg!(target_family = "wasm") {
+        return check_all();
+    }
     let thread = std::thread::Builder::new().stack_size(256 * 1024);
     thread.spawn(check_all).unwrap().join().unwrap();
 }

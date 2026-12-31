@@ -14,6 +14,12 @@ use core::mem::MaybeUninit;
 use core::ops::{Add, Mul, Sub};
 use num_complex::Complex;
 
+// Whether there are kernels for this target. Soft-float targets lack the features.
+pub(crate) const ARM: bool = cfg!(all(target_arch = "aarch64", target_feature = "neon"));
+pub(crate) const X86: bool = cfg!(all(target_arch = "x86_64", target_feature = "sse2"));
+/// x86 vector FMA. AArch64 uses fused instructions independently.
+pub(crate) const X86_FMA: bool = cfg!(all(target_feature = "avx", target_feature = "fma"));
+
 /// Lanes of the widest vector, f32 on AVX.
 pub(crate) const MAX_LANES: usize = if cfg!(target_feature = "avx512f") {
     16
@@ -103,6 +109,20 @@ pub(crate) const fn lane_order(i: usize, lanes: usize, half: usize) -> usize {
 /// `Float::mul_add` runs in software without num-traits/std.
 macro_rules! fused_mul_add {
     ($x86:ident, $set:ident, $get:ident, $neon:ident, $dup:ident) => {
+        #[cfg(not(any(
+            all(target_arch = "x86_64", target_feature = "fma"),
+            all(target_arch = "aarch64", target_feature = "neon")
+        )))]
+        #[inline(always)]
+        fn fused_mul_add(self, b: Self, c: Self) -> Self {
+            if Self::Simd::LANES == 1 {
+                // LLVM can fuse these in f64.
+                self.algebraic_mul(b).algebraic_add(c)
+            } else {
+                self * b + c
+            }
+        }
+
         #[cfg(all(target_arch = "x86_64", target_feature = "fma"))]
         #[inline(always)]
         fn fused_mul_add(self, b: Self, c: Self) -> Self {
@@ -292,9 +312,6 @@ mod native {
     pub(crate) type F64 = super::ScalarBackend<f64>;
 }
 pub(crate) use native::{F32, F64};
-
-/// x86 vector FMA. AArch64 uses fused instructions independently.
-pub(crate) const X86_FMA: bool = cfg!(all(target_feature = "avx", target_feature = "fma"));
 
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests {

@@ -3,10 +3,10 @@
 //! Costs are relative time per point of the transform.
 use super::radix::has_rader;
 use crate::factors::{is_prime, radix_sum};
+use crate::simd::ARM;
 
-const AVX512: bool = cfg!(all(target_arch = "x86_64", target_feature = "avx512f"));
+const AVX512: bool = crate::simd::X86 && cfg!(target_feature = "avx512f");
 const VECTOR_BYTES: usize = if AVX512 { 64 } else { 32 };
-const ARM: bool = cfg!(target_arch = "aarch64");
 const REGISTERS: usize = if ARM || AVX512 { 32 } else { 16 };
 
 // Of the L1 data cache.
@@ -35,9 +35,10 @@ impl CostModel {
     const MEMORY: usize = 60;
     const RADIX_2: usize = 10;
 
-    // Values that do not fit in registers. The first two are per excess register,
+    // Values that do not fit in registers. The first three are per excess register,
     // shared by the points of the butterfly.
     const SPLIT_SPILL: usize = 40;
+    const COLUMN_SPILL: usize = 60;
     const DIRECT_SUM_SPILL: usize = 280;
     const FACTORED_SPILL: usize = 32;
     const LONG_COMPOSITE: usize = 60;
@@ -80,6 +81,11 @@ impl CostModel {
 
     /// Join `radix` blocks. Each lane handles one position within the blocks.
     pub(super) const fn later_pass(self, radix: usize, len: usize) -> usize {
+        if self.lanes == 1 {
+            // The last chunk can be too short to vectorize.
+            let short = len % super::columns::CHUNK;
+            return self.butterfly(radix) * (len + short) / (2 * len);
+        }
         // With radices [3, 5], each block has three bins, so a fourth lane sits idle.
         if len < self.lanes {
             return Self::PADDED_STALL * self.butterfly(radix);
@@ -121,7 +127,12 @@ impl CostModel {
             } else {
                 0
             };
-            Self::SPLIT_SPILL * excess / radix + long
+            let spill = if self.lanes == 1 {
+                Self::COLUMN_SPILL
+            } else {
+                Self::SPLIT_SPILL
+            };
+            spill * excess / radix + long
         } else if excess == 0 {
             0
         } else if radix.is_multiple_of(2) || has_rader(radix) {
@@ -158,7 +169,7 @@ impl CostModel {
     }
 
     const fn is_interleaved(self) -> bool {
-        cfg!(all(target_arch = "x86_64", target_feature = "avx")) && self.fills_vector()
+        crate::simd::X86 && cfg!(target_feature = "avx") && self.fills_vector()
     }
 
     const fn fills_vector(self) -> bool {
