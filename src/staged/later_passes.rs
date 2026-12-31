@@ -1,4 +1,5 @@
 //! The passes after the first, which run in place.
+use super::columns;
 use super::lanes::{StageVector, arrange};
 use super::plan::{MAX_PASSES, Plan};
 use super::radix::{Port, Radix};
@@ -115,10 +116,8 @@ macro_rules! with_pass {
 impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
     pub(super) const fn new<V: StageVector<T, W>, const W: usize, const INVERSE: bool>() -> Self {
         let plan = &Plan::new::<T>(N, W);
-        // Not on microcontrollers, to save flash.
-        let fixed = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
-            && N * size_of::<Complex<T>>() <= FIXED_BYTES
-            && plan.pass_count() <= MAX_FIXED + 1;
+        let fixed =
+            N * size_of::<Complex<T>>() <= FIXED_BYTES && plan.pass_count() <= MAX_FIXED + 1;
         if !fixed {
             return Self::Shared(SharedPasses::new::<V, W, INVERSE>(N));
         }
@@ -328,7 +327,7 @@ impl<
             let run: SharedPass<T> = if step.len < W {
                 Self::short(step.len)
             } else {
-                Self::run
+                Self::run::<true>
             };
             (step, run)
         };
@@ -343,12 +342,17 @@ impl<
         twiddles: &[Complex<T>],
         edges: &[Complex<T>],
     ) {
-        Self::run(data, len, twiddles, edges);
+        Self::run::<false>(data, len, twiddles, edges);
     }
 
     /// Join R transforms of length `len >= W` in every block of `len * R` samples.
     #[inline(always)]
-    fn run(data: &mut [Complex<T>], len: usize, twiddles: &[Complex<T>], edges: &[Complex<T>]) {
+    fn run<const FIXED: bool>(
+        data: &mut [Complex<T>],
+        len: usize,
+        twiddles: &[Complex<T>],
+        edges: &[Complex<T>],
+    ) {
         let mut work = [MaybeUninit::uninit(); R];
         let roots_per_group = (R - 1) * V::ROWS * W;
         assert!(len >= W);
@@ -360,6 +364,18 @@ impl<
         let mut rest = data;
         while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
             rest = after;
+            if W == 1 {
+                let join = columns::Join::<T, R, INVERSE> {
+                    block,
+                    len,
+                    twiddles,
+                    split_in: SPLIT_IN,
+                    split_out: SPLIT_OUT,
+                    fixed: FIXED,
+                };
+                join.run();
+                continue;
+            }
             let mut bins = [V::zero(); R];
 
             // For len = 6 and W = 4, read columns 2..6 before overwriting 0..4.

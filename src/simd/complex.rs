@@ -11,6 +11,8 @@ pub trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     type Scalar: FftScalar;
     /// Real and imaginary parts are in separate registers.
     const SPLIT: bool;
+    /// Each part is a scalar.
+    const ONE_LANE: bool = false;
     /// Whether to fold signs and scales into FMAs, which needs more registers.
     const FUSED: bool = false;
     /// Whether a constant factor can absorb the sign of a turn.
@@ -67,6 +69,17 @@ impl<T: FftScalar, B: Vector<T>> Split<T, B> {
             scalar: PhantomData,
         }
     }
+
+    /// Multiply by the root if INVERSE, or by its conjugate.
+    #[inline(always)]
+    pub(crate) fn rotated<const INVERSE: bool>(self, cos: B, sin: B) -> Self {
+        let (re, im) = (self.re * cos, self.im * cos);
+        if INVERSE {
+            Self::new(self.im.neg_mul_add(sin, re), self.re.mul_add(sin, im))
+        } else {
+            Self::new(self.im.mul_add(sin, re), self.re.neg_mul_add(sin, im))
+        }
+    }
 }
 
 impl<T: FftScalar, B: Vector<T>> Add for Split<T, B> {
@@ -97,8 +110,9 @@ impl<T: FftScalar, B: Vector<T>> Mul for Split<T, B> {
 impl<T: FftScalar, B: Vector<T>> ComplexVector for Split<T, B> {
     type Scalar = T;
     const SPLIT: bool = true;
+    const ONE_LANE: bool = B::LANES == 1;
     // No gain on x86, which has half as many registers.
-    const FUSED: bool = cfg!(target_arch = "aarch64");
+    const FUSED: bool = crate::simd::ARM;
 
     #[inline(always)]
     fn add_turned<const INVERSE: bool>(self, other: Self) -> [Self; 2] {

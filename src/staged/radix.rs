@@ -30,7 +30,7 @@ const fn factor_pair(n: usize) -> Option<(usize, usize)> {
     let mut p = 2;
     while p * p <= n {
         if n.is_multiple_of(p) && has_butterfly(p) && has_butterfly(n / p) {
-            best = if cfg!(target_arch = "aarch64") {
+            best = if crate::simd::ARM {
                 Some((p, n / p))
             } else {
                 Some((n / p, p))
@@ -78,7 +78,9 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
     pub(super) fn run<IO: Port<V>>(io: &mut IO, work: &mut Work<V, R>) {
         let run: fn(&mut IO, &mut Work<V, R>) = const {
             assert!(supports_single_pass(R));
-            if R == 16 && V::SPLIT {
+            if R == 16 && V::ONE_LANE {
+                Self::butterfly
+            } else if R == 16 && V::SPLIT {
                 // Split values take two registers each.
                 Self::two_stage::<2, 8>
             } else if R == 16 {

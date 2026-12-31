@@ -63,7 +63,7 @@ impl<T: FftScalar, V: Vector<T>> Sub for Interleaved<T, V> {
 impl<T: FftScalar, V: Vector<T>> ComplexVector for Interleaved<T, V> {
     type Scalar = T;
     const SPLIT: bool = false;
-    const FUSED: bool = super::X86_FMA || cfg!(target_arch = "aarch64");
+    const FUSED: bool = super::X86_FMA || crate::simd::ARM;
     const SIGNED: bool = true;
     #[inline(always)]
     fn turn<const INVERSE: bool>(self) -> Self {

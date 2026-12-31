@@ -1,4 +1,5 @@
 //! Twiddles and input order.
+use super::columns;
 use super::lanes::{StageVector, arrange};
 use super::plan::{FirstPass, Plan};
 use crate::factors::largest_factor;
@@ -10,7 +11,7 @@ use core::marker::PhantomData;
 type Flat<T, const N: usize> = [[Complex<T>; N]; 2];
 
 /// Everything a transform reads. Twiddles are in groups of W per radix input, as
-/// `Rotation` stores them.
+/// `Rotation` stores them, or in the order of `columns` for one lane.
 #[repr(C, align(64))]
 pub struct Tables<T, const N: usize> {
     pub(super) twiddles: Flat<T, N>,
@@ -44,6 +45,11 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
             let (edge, rest) = edges.split_at_mut(partial);
             edges = rest;
 
+            if W == 1 {
+                let split = plan.can_split_after(s - 1, W) || plan.can_split_after(s, W);
+                columns::write_twiddles(groups, roots, len, radix, step, split);
+                groups = &mut [];
+            }
             let mut base = 0;
             while !groups.is_empty() {
                 let (group, rest) = groups.split_at_mut(W * V::ROWS * (radix - 1));
