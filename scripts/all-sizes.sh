@@ -8,7 +8,8 @@ case "${1:-}" in
         args=(test --test accuracy)
         ;;
     bench) args=(bench) ;;
-    *) echo "Usage: $0 test|bench" >&2; exit 2 ;;
+    fftw) args=(bench --bench fftw) ;;
+    *) echo "Usage: $0 test|bench|fftw" >&2; exit 2 ;;
 esac
 
 for ((first = 1; first <= 200; first += 20)); do

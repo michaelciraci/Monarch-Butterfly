@@ -25,3 +25,8 @@ bench = false
 [[bench]]
 name = "fft"
 harness = false
+
+[[bench]]
+name = "fftw"
+harness = false
+bench = false # Needs FFTW
