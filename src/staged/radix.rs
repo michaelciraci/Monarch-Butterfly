@@ -116,16 +116,7 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
     #[inline(always)]
     fn two_stage<const P: usize, const Q: usize>(io: &mut impl Port<V>, work: &mut Work<V, R>) {
         let values = Self::columns::<P, Q>(work, |i| io.read(i));
-        for u in 0..P {
-            let bins = if u == 0 {
-                Self::join::<P, Q, true>(values, u)
-            } else {
-                Self::join::<P, Q, false>(values, u)
-            };
-            for (v, &x) in bins.iter().enumerate() {
-                io.write(v * P + u, x);
-            }
-        }
+        Self::join_all::<P, Q>(values, |k, x| io.write(k, x));
     }
 
     /// The first stage: Q transforms of length P.
@@ -147,36 +138,33 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
     /// The second stage, which writes every bin.
     #[inline(always)]
     fn join_all<const P: usize, const Q: usize>(values: &[V; R], mut write: impl FnMut(usize, V)) {
-        // At u = 0 every twiddle factor is one.
-        let first = Self::join::<P, Q, true>(values, 0);
+        let first = Self::join_first::<P, Q>(values);
         for (v, &x) in first.iter().enumerate() {
             write(v * P, x);
         }
         for u in 1..P {
-            let bins = Self::join::<P, Q, false>(values, u);
+            let bins = Self::join::<P, Q>(values, u);
             for (v, &x) in bins.iter().enumerate() {
                 write(v * P + u, x);
             }
         }
     }
 
-    // Join Q transforms of length P at bin u. Result v is bin v * P + u.
+    /// `join` at u = 0, where every twiddle factor is one.
     #[inline(always)]
-    fn join<const P: usize, const Q: usize, const FIRST: bool>(
-        values: &[V; R],
-        u: usize,
-    ) -> [V; Q] {
-        debug_assert_eq!(FIRST, u == 0);
-        if FIRST {
-            Butterfly::<_, R, INVERSE>::run::<Q>(unrolled(|j| values[j * P]))
-        } else {
-            let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
-            let roots = &table[u];
-            Butterfly::<_, R, INVERSE>::run::<Q>(unrolled(|j| {
-                let x = values[j * P + u];
-                if j == 0 { x } else { x.mul_root(roots[j]) }
-            }))
-        }
+    fn join_first<const P: usize, const Q: usize>(values: &[V; R]) -> [V; Q] {
+        Butterfly::<_, R, INVERSE>::run::<Q>(unrolled(|j| values[j * P]))
+    }
+
+    /// Join Q transforms of length P at bin u. Result v is bin v * P + u.
+    #[inline(always)]
+    fn join<const P: usize, const Q: usize>(values: &[V; R], u: usize) -> [V; Q] {
+        let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
+        let roots = &table[u];
+        Butterfly::<_, R, INVERSE>::run::<Q>(unrolled(|j| {
+            let x = values[j * P + u];
+            if j == 0 { x } else { x.mul_root(roots[j]) }
+        }))
     }
 
     /// Rader's algorithm, with M = R - 1 = P * Q.
@@ -237,16 +225,16 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
         let (sums, diffs) = unsafe { (written(sums), written(diffs)) };
         io.write(0, dc);
 
-        for k in (0..HALF - TAIL).step_by(BINS) {
-            // Without a separate tail, the last group can repeat bins.
-            let base = if TAIL != 0 || HALF.is_multiple_of(BINS) {
-                k
-            } else {
-                k.min(HALF - BINS)
-            };
-            Self::cyclic_group::<HALF, BINS>(io, first, sums, diffs, base);
-        }
-        if TAIL != 0 {
+        if TAIL == 0 {
+            for k in (0..HALF).step_by(BINS) {
+                // The last group can repeat bins.
+                let base = k.min(HALF - BINS);
+                Self::cyclic_group::<HALF, BINS>(io, first, sums, diffs, base);
+            }
+        } else {
+            for base in (0..HALF - TAIL).step_by(BINS) {
+                Self::cyclic_group::<HALF, BINS>(io, first, sums, diffs, base);
+            }
             Self::cyclic_group::<HALF, TAIL>(io, first, sums, diffs, HALF - TAIL);
         }
     }

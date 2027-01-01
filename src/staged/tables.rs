@@ -40,36 +40,16 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
             let radix = plan.radix(s);
             let step = n / (len * radix);
             let (full, partial) = root_counts(len, radix, W, V::ROWS);
-            let (mut groups, rest) = twiddles.split_at_mut(full);
+            let (groups, rest) = twiddles.split_at_mut(full);
             twiddles = rest;
+            let (edge, rest) = edges.split_at_mut(partial);
+            edges = rest;
 
             if W == 1 {
                 let split = plan.can_split_after(s - 1, W) || plan.can_split_after(s, W);
                 columns::write_twiddles(groups, roots, len, radix, step, split);
             } else {
-                let group_size = W * V::ROWS * (radix - 1);
-                let mut base = 0;
-                while !groups.is_empty() {
-                    let (group, rest) = groups.split_at_mut(group_size);
-                    write_group::<T, V, W>(group, roots, base, step);
-                    groups = rest;
-                    base += W;
-                }
-
-                let (edge, rest) = edges.split_at_mut(partial);
-                edges = rest;
-                if len < W {
-                    // `run_short` arranges these.
-                    let mut i = 0;
-                    while i < partial {
-                        let (r, column) = (1 + i / len, i % len);
-                        edge[i] = roots[column * r * step];
-                        i += 1;
-                    }
-                } else if partial > 0 {
-                    // The last group repeats columns from the previous one.
-                    write_group::<T, V, W>(edge, roots, len - W, step);
-                }
+                write_groups::<T, V, W>(groups, edge, roots, len, radix, step);
             }
             len *= radix;
             s += 1;
@@ -148,6 +128,38 @@ pub(super) const fn root_counts(
         width * rows
     };
     (full * (radix - 1), edge * (radix - 1))
+}
+
+/// Write the twiddles of one pass, for the full groups and then the partial one.
+const fn write_groups<T: FftScalar, V: StageVector<T, W>, const W: usize>(
+    mut groups: &mut [Complex<T>],
+    edge: &mut [Complex<T>],
+    roots: &[Complex<T>],
+    len: usize,
+    radix: usize,
+    step: usize,
+) {
+    let group_size = W * V::ROWS * (radix - 1);
+    let mut base = 0;
+    while !groups.is_empty() {
+        let (group, rest) = groups.split_at_mut(group_size);
+        write_group::<T, V, W>(group, roots, base, step);
+        groups = rest;
+        base += W;
+    }
+
+    if len < W {
+        // `run_short` arranges these.
+        let mut i = 0;
+        while i < edge.len() {
+            let (r, column) = (1 + i / len, i % len);
+            edge[i] = roots[column * r * step];
+            i += 1;
+        }
+    } else if !edge.is_empty() {
+        // The last group repeats columns from the previous one.
+        write_group::<T, V, W>(edge, roots, len - W, step);
+    }
 }
 
 /// Write one rotation per nonzero radix input, in the lane order used by `load`.

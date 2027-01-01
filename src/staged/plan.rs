@@ -284,9 +284,10 @@ impl PartialPlan {
             && is_prime(radix)
             && let Some(inner) = Plan::nested(radix - 1, model, remaining_levels - 1)
         {
-            return Some(Self::first(radix, Large, model.large_pass(inner.cost)));
+            Some(Self::first(radix, Large, model.large_pass(inner.cost)))
+        } else {
+            best
         }
-        best
     }
 
     const fn join(self, input_index: usize, radix: usize, model: CostModel) -> Self {

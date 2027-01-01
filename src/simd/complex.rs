@@ -15,8 +15,6 @@ pub trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     const ONE_LANE: bool = false;
     /// Whether to fold signs and scales into FMAs, which needs more registers.
     const FUSED: bool = false;
-    /// Whether a constant factor can absorb the sign of a turn.
-    const SIGNED: bool = false;
 
     /// Multiply by -i, or by i for the inverse.
     fn turn<const INVERSE: bool>(self) -> Self;
@@ -24,15 +22,17 @@ pub trait ComplexVector: Copy + Add<Output = Self> + Sub<Output = Self> {
     /// `self * factor + acc`.
     fn mul_add(self, factor: Self::Scalar, acc: Self) -> Self;
     fn mul_root(self, root: Complex<Self::Scalar>) -> Self;
-    /// `self.turn() * factor`.
+    /// `turn` of the sum of `values[j] * roots[j].im`.
     #[inline(always)]
-    fn turned_scaled<const INVERSE: bool>(self, factor: Self::Scalar) -> Self {
-        self.turn::<INVERSE>().scaled(factor)
-    }
-    /// `self.turn() * factor + acc`.
-    #[inline(always)]
-    fn turned_add<const INVERSE: bool>(self, factor: Self::Scalar, acc: Self) -> Self {
-        self.turn::<INVERSE>().mul_add(factor, acc)
+    fn turned_sum<const INVERSE: bool, const K: usize>(
+        values: &[Self; K],
+        roots: &[Complex<Self::Scalar>; K],
+    ) -> Self {
+        let mut sum = values[0].scaled(roots[0].im);
+        for j in 1..K {
+            sum = values[j].mul_add(roots[j].im, sum);
+        }
+        sum.turn::<INVERSE>()
     }
     /// `self + x` and `self - x`, where x is `other.turn()`.
     #[inline(always)]

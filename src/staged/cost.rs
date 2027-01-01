@@ -84,25 +84,25 @@ impl CostModel {
         if self.lanes == 1 {
             // The last chunk can be too short to vectorize.
             let short = len % super::columns::CHUNK;
-            return self.butterfly(radix) * (len + short) / (2 * len);
-        }
-        // With radices [3, 5], each block has three bins, so a fourth lane sits idle.
-        if len < self.lanes {
-            return Self::PADDED_STALL * self.butterfly(radix);
-        }
-        let joined = if ARM && !len.is_multiple_of(self.lanes) {
-            Self::JOIN
+            self.butterfly(radix) * (len + short) / (2 * len)
+        } else if len < self.lanes {
+            // With radices [3, 5], each block has three bins, so a fourth lane sits idle.
+            Self::PADDED_STALL * self.butterfly(radix)
         } else {
-            0
-        };
-        let work = self.butterfly(radix) * len.next_multiple_of(self.lanes) / len
-            + self.loop_start(len)
-            + joined;
-        // Rows this far apart share cache sets.
-        if (len * self.bytes).is_multiple_of(CACHE_WAY_BYTES) && radix > CACHE_WAYS {
-            work * 3 / 2
-        } else {
-            work
+            let joined = if ARM && !len.is_multiple_of(self.lanes) {
+                Self::JOIN
+            } else {
+                0
+            };
+            let work = self.butterfly(radix) * len.next_multiple_of(self.lanes) / len
+                + self.loop_start(len)
+                + joined;
+            // Rows this far apart share cache sets.
+            if (len * self.bytes).is_multiple_of(CACHE_WAY_BYTES) && radix > CACHE_WAYS {
+                work * 3 / 2
+            } else {
+                work
+            }
         }
     }
 

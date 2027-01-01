@@ -130,17 +130,18 @@ fn multiply<T: FftScalar, V: Vector<T>, const M: usize>(
                 x.im.fused_mul_add(re.im, x.re * im.im),
             );
         }
-        return M;
+        M
+    } else {
+        let samples = V::LANES / 2;
+        while at + samples <= M {
+            let out = parts_mut(&mut x[at..]);
+            let v = V::load(out);
+            let turned = v.swap_parts() * V::load(parts(&im[at..]));
+            V::store(out, v.mul_add(V::load(parts(&re[at..])), turned));
+            at += samples;
+        }
+        at
     }
-    let samples = V::LANES / 2;
-    while at + samples <= M {
-        let out = parts_mut(&mut x[at..]);
-        let v = V::load(out);
-        let turned = v.swap_parts() * V::load(parts(&im[at..]));
-        V::store(out, v.mul_add(V::load(parts(&re[at..])), turned));
-        at += samples;
-    }
-    at
 }
 
 // Not inlined. Two inlined copies are up to twice as slow.
