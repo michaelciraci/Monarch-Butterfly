@@ -19,16 +19,18 @@ pub(crate) const fn padded_len(n: usize) -> usize {
 struct Buffer<S, const M: usize>([S; M]);
 
 impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
-    const ACTIVE: bool = N > 2 && is_prime(N);
-    const LEN: usize = if N > 1 { N - 1 } else { 1 };
+    const LEN: usize = N - 1;
 
-    const GENERATOR: usize = if Self::ACTIVE { generator(N) } else { 0 };
+    const GENERATOR: usize = {
+        assert!(N > 2 && is_prime(N));
+        generator(N)
+    };
 
     pub(crate) const POWERS: [Below<N>; N] = {
         let mut values = [Below::new(0); N];
         let mut value = 1;
         let mut i = 0;
-        while Self::ACTIVE && i < Self::LEN {
+        while i < Self::LEN {
             values[i] = Below::new(value);
             value = value * Self::GENERATOR % N;
             i += 1;
@@ -76,7 +78,6 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         output: &mut [Complex<T>; N],
     ) {
         const {
-            assert!(Self::ACTIVE);
             assert!(COUNT == Self::LEN);
             assert!(M == COUNT || M >= 2 * COUNT - 1);
         }
