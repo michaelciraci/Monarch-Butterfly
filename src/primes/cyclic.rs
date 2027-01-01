@@ -39,20 +39,27 @@ struct Bins<T, const N: usize> {
 }
 
 #[inline(always)]
-pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool, const LEN: usize>(
+pub(crate) fn transform<
+    T: FftScalar,
+    const N: usize,
+    const INVERSE: bool,
+    const LEN: usize,
+    const HALF: usize,
+>(
     input: Column<'_, T, N, LEN>,
     output: &mut [Complex<T>; N],
 ) {
+    const { assert!(N == 2 * HALF + 1) }
     let roots = T::cyclic_roots::<N>();
-    let half = N / 2;
     // Powers half a cycle apart are negatives modulo N. Combine each
     // pair as we load it, using the output as temporary storage.
     let powers = &Rader::<N, false>::POWERS;
-    let (low, high) = powers[..N - 1].split_at(half);
-    let (sums, diffs) = output[..N - 1].split_at_mut(half);
+    let (low, high) = powers[..N - 1].split_at(HALF);
+    let (sums, rest) = output.split_first_chunk_mut::<HALF>().unwrap();
+    let diffs = rest.first_chunk_mut::<HALF>().unwrap();
     let first = *input.get(const { Below::new(0) });
     let mut dc = first;
-    for i in 0..half {
+    for i in 0..HALF {
         let a = *input.get(low[i]);
         let b = *input.get(high[i]);
         sums[i] = a + b;
@@ -65,16 +72,16 @@ pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool, const
         high: [[MaybeUninit::uninit(); N]; 2],
     };
     // Spread the vectors evenly, since a block of one is slow.
-    let vectors = half.div_ceil(T::Simd::LANES);
+    let vectors = HALF.div_ceil(T::Simd::LANES);
     let blocks = vectors.div_ceil(BLOCK);
     let mut k = 0;
     for b in 0..blocks {
         let width = vectors / blocks + usize::from(b < vectors % blocks);
         let run = match width {
-            1 => block::<T, N, 1>,
-            2 => block::<T, N, 2>,
-            3 => block::<T, N, 3>,
-            _ => block::<T, N, BLOCK>,
+            1 => block::<T, N, HALF, 1>,
+            2 => block::<T, N, HALF, 2>,
+            3 => block::<T, N, HALF, 3>,
+            _ => block::<T, N, HALF, BLOCK>,
         };
         run(k, first, sums, diffs, roots, &mut bins);
         k += width * T::Simd::LANES;
@@ -96,23 +103,22 @@ pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool, const
 
 // B vectors of bins, starting at bin k.
 #[inline(always)]
-fn block<T: FftScalar, const N: usize, const B: usize>(
+fn block<T: FftScalar, const N: usize, const HALF: usize, const B: usize>(
     k: usize,
     first: Complex<T>,
-    sums: &[Complex<T>],
-    diffs: &[Complex<T>],
+    sums: &[Complex<T>; HALF],
+    diffs: &[Complex<T>; HALF],
     roots: &CyclicRoots<T>,
     bins: &mut Bins<T, N>,
 ) {
-    const { assert!(T::Simd::LANES <= MAX_LANES) }
+    const {
+        assert!(T::Simd::LANES <= MAX_LANES);
+        assert!(T::Simd::LANES <= HALF);
+    }
     let lanes = T::Simd::LANES;
-    let half = N / 2;
-    assert!(lanes <= half);
-    assert!(k + (B - 1) * lanes < half);
-    assert!(sums.len() == half);
-    assert!(diffs.len() == half);
+    assert!(k + (B - 1) * lanes < HALF);
     // Slice once so LLVM can elide bounds checks in the loop.
-    let span = half - 1 + B * lanes;
+    let span = HALF - 1 + B * lanes;
     let [cosines, sines] = roots.0.each_ref().map(|row| &row[k..k + span]);
     let zero = T::Simd::splat(T::zero());
     let mut even_re = [T::Simd::splat(first.re); B];

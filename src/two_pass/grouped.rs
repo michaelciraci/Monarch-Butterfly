@@ -43,12 +43,19 @@ const fn with_width<
 /// Loads the samples from `start` on. If they reach past the end, the lanes there are
 /// unused, and the others come from the last full register.
 #[inline(always)]
-fn load_from<T: FftScalar, V: Vector<T>, const SAMPLES: usize>(
-    input: &[Complex<T>],
+fn load_from<
+    T: FftScalar,
+    V: Vector<T>,
+    const SAMPLES: usize,
+    const N: usize,
+    const WIDTH: usize,
+>(
+    input: &[Complex<T>; N],
     start: usize,
 ) -> Interleaved<T, V> {
-    let last = input.len() - SAMPLES;
-    if start <= last {
+    let last = N - SAMPLES;
+    // The partial group comes first, so only rows narrower than a register can overrun.
+    if WIDTH >= SAMPLES || start <= last {
         Interleaved::new(load::<T, V, SAMPLES>(&input[start..]))
     } else {
         let end = load::<T, V, SAMPLES>(&input[last..]);
@@ -146,7 +153,7 @@ fn transform<
             };
             let bins = Butterfly::<_, N, INVERSE>::run::<HEIGHT>(unrolled(
                 #[inline(always)]
-                |row| load_from::<T, V, SAMPLES>(input, row * WIDTH + first_column),
+                |row| load_from::<T, V, SAMPLES, N, WIDTH>(input, row * WIDTH + first_column),
             ));
             let rows: [_; HEIGHT] = unrolled(
                 #[inline(always)]

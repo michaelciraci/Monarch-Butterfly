@@ -112,7 +112,9 @@ pub(crate) fn prime_column<T: FftScalar, const N: usize, const INVERSE: bool, co
                 with_const!(const P = N;
                     Rader::<N, INVERSE>::convolve::<T, LEN, { P - 1 }, { padded_len(P) }>)
             }
-            Route::Cyclic => cyclic::transform::<T, N, INVERSE, LEN>,
+            Route::Cyclic => {
+                with_const!(const P = N; cyclic::transform::<T, N, INVERSE, LEN, { P / 2 }>)
+            }
             // Short columns of a staged transform.
             Route::Butterfly | Route::Broadcast => |column, out| {
                 let samples: [_; N] = core::array::from_fn(|r| *column.get(Below::new(r)));
