@@ -2,7 +2,7 @@
 use super::columns;
 use super::lanes::{StageVector, arrange_for};
 use super::plan::{MAX_PASSES, Plan};
-use super::radix::{Port, Radix};
+use super::radix::{Port, Radix, Work};
 use super::tables::{StagedTables, Tables, root_counts};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
@@ -206,8 +206,6 @@ impl<T: FftScalar> SharedPasses<T> {
 
 /// One butterfly on W adjacent columns, whose R inputs are `stride` apart.
 /// SPLIT_IN and SPLIT_OUT describe the memory layout.
-/// Only the overlapping group buffers its R bins. Full groups write directly
-/// to the block and take an empty buffer.
 struct Group<
     'a,
     T: FftScalar,
@@ -217,13 +215,12 @@ struct Group<
     const INVERSE: bool,
     const SPLIT_IN: bool,
     const SPLIT_OUT: bool,
-    const BUFFERED_BINS: usize,
 > {
     block: &'a mut [Complex<T>],
     column: usize,
     stride: usize,
     roots: &'a [[Complex<T>; W]],
-    bins: &'a mut [V; BUFFERED_BINS],
+    vector: PhantomData<V>,
 }
 impl<
     T: FftScalar,
@@ -233,8 +230,7 @@ impl<
     const INVERSE: bool,
     const SPLIT_IN: bool,
     const SPLIT_OUT: bool,
-    const BUFFERED_BINS: usize,
-> Port<V> for Group<'_, T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, BUFFERED_BINS>
+> Port<V> for Group<'_, T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT>
 {
     #[inline(always)]
     fn read(&self, r: usize) -> V {
@@ -259,10 +255,6 @@ impl<
     #[inline(always)]
     fn write(&mut self, k: usize, v: V) {
         debug_assert!(k < R);
-        if BUFFERED_BINS != 0 {
-            self.bins[k] = v;
-            return;
-        }
         let start = k * self.stride + self.column;
         // SAFETY: As in `read`, the W samples are within row k.
         let out = unsafe { self.block.get_unchecked_mut(start..start + W) };
@@ -272,6 +264,25 @@ impl<
         } else {
             v.store(out);
         }
+    }
+}
+
+/// The last W columns, which overlap the last full group. Buffers the bins, because
+/// the full groups still have to read some of these samples.
+struct Edge<'a, T: FftScalar, V, const W: usize, const R: usize, const INVERSE: bool> {
+    group: Group<'a, T, V, W, R, INVERSE, false, false>,
+    bins: &'a mut [V; R],
+}
+impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const INVERSE: bool>
+    Port<V> for Edge<'_, T, V, W, R, INVERSE>
+{
+    #[inline(always)]
+    fn read(&self, r: usize) -> V {
+        self.group.read(r)
+    }
+    #[inline(always)]
+    fn write(&mut self, k: usize, v: V) {
+        self.bins[k] = v;
     }
 }
 
@@ -378,47 +389,71 @@ impl<
                     twiddles,
                 }
                 .run();
-            } else {
-                let mut bins = [V::zero(); R];
-
+            } else if OVERLAP {
                 // For len = 6 and W = 4, read columns 2..6 before overwriting 0..4.
-                if OVERLAP {
-                    let mut edge = Group::<T, V, W, R, INVERSE, false, false, R> {
-                        block,
-                        column: len - W,
-                        stride: len,
-                        roots: edges.as_chunks::<W>().0,
-                        bins: &mut bins,
-                    };
-                    Radix::<V, R, INVERSE>::run(&mut edge, &mut work);
-                }
-
-                // Keep one loop for all full groups. Splitting by edge type can
-                // duplicate large radix kernels in the generated code.
+                let mut bins = [V::zero(); R];
+                Self::read_edge(block, len, edges, &mut bins, &mut work);
                 for (g, roots) in twiddles.chunks_exact(roots_per_group).enumerate() {
-                    let mut port = Group::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, 0> {
-                        block,
-                        column: g * W,
-                        stride: len,
-                        roots: roots.as_chunks::<W>().0,
-                        bins: &mut [],
-                    };
-                    Radix::<V, R, INVERSE>::run(&mut port, &mut work);
+                    Self::full_group(block, len, g, roots, &mut work);
                 }
-
-                if OVERLAP {
-                    let mut edge = Group::<T, V, W, R, INVERSE, false, false, 0> {
-                        block,
-                        column: len - W,
-                        stride: len,
-                        roots: &[],
-                        bins: &mut [],
-                    };
-                    for (r, &v) in bins.iter().enumerate() {
-                        edge.write(r, v);
-                    }
+                Self::write_edge(block, len, &bins);
+            } else {
+                for (g, roots) in twiddles.chunks_exact(roots_per_group).enumerate() {
+                    Self::full_group(block, len, g, roots, &mut work);
                 }
             }
+        }
+    }
+
+    /// Columns g * W to (g + 1) * W. The callers hold the loop, because moving it here
+    /// made radix 14 up to 5% slower on AArch64.
+    #[inline(always)]
+    fn full_group(
+        block: &mut [Complex<T>],
+        len: usize,
+        g: usize,
+        roots: &[Complex<T>],
+        work: &mut Work<V, R>,
+    ) {
+        let mut group = Group::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT> {
+            block,
+            column: g * W,
+            stride: len,
+            roots: roots.as_chunks::<W>().0,
+            vector: PhantomData,
+        };
+        Radix::<V, R, INVERSE>::run(&mut group, work);
+    }
+
+    #[inline(always)]
+    fn read_edge(
+        block: &mut [Complex<T>],
+        len: usize,
+        edges: &[Complex<T>],
+        bins: &mut [V; R],
+        work: &mut Work<V, R>,
+    ) {
+        let group = Group::<T, V, W, R, INVERSE, false, false> {
+            block,
+            column: len - W,
+            stride: len,
+            roots: edges.as_chunks::<W>().0,
+            vector: PhantomData,
+        };
+        Radix::<V, R, INVERSE>::run(&mut Edge { group, bins }, work);
+    }
+
+    #[inline(always)]
+    fn write_edge(block: &mut [Complex<T>], len: usize, bins: &[V; R]) {
+        let mut group = Group::<T, V, W, R, INVERSE, false, false> {
+            block,
+            column: len - W,
+            stride: len,
+            roots: &[],
+            vector: PhantomData,
+        };
+        for (r, &v) in bins.iter().enumerate() {
+            group.write(r, v);
         }
     }
 

@@ -5,6 +5,7 @@ use super::radix::{Port, Radix, Work, written};
 use super::tables::StagedTables;
 use crate::primes::Column;
 use crate::{Complex, FftScalar};
+use core::array::from_fn;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 
@@ -127,7 +128,7 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
             Radix::<V, R, false>::run(&mut bins, &mut work);
             bins
         };
-        let starts = core::array::from_fn(|lane| lane * R);
+        let starts = from_fn(|lane| lane * R);
         // Transform an overlapping last group before its blocks are overwritten.
         debug_assert_eq!(OVERLAP, !blocks.is_multiple_of(W));
         let whole = if OVERLAP { blocks / W * W } else { blocks };
@@ -142,63 +143,71 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
 
     #[inline(always)]
     fn write_rows(bins: &[V; R], output: &mut [Complex<T>], starts: [usize; W]) {
-        for tile in (0..R).step_by(W) {
-            let row = Self::first_row(tile);
-            let rows = V::transpose(core::array::from_fn(|k| {
-                &bins[(row + V::ORDER[k]).min(R - 1)]
-            }));
+        if R < W {
+            // One padded tile.
+            let rows = V::transpose(from_fn(|k| &bins[V::ORDER[k].min(R - 1)]));
             for (lane, v) in rows.iter().enumerate() {
-                let base = starts[V::ORDER[lane]];
-                let block = &mut output[base..base + R];
-                let dest = &mut block[row..];
-                if R < W {
-                    let mut out = [Complex::new(T::zero(), T::zero()); W];
-                    v.store(&mut out);
-                    dest[..R].copy_from_slice(&out[..R]);
-                } else if R.is_multiple_of(W) {
-                    v.store_split(dest.first_chunk_mut().unwrap());
-                } else {
-                    v.store(dest.first_chunk_mut().unwrap());
+                let mut padded = [Complex::new(T::zero(), T::zero()); W];
+                v.store(&mut padded);
+                let start = starts[V::ORDER[lane]];
+                output[start..start + R].copy_from_slice(&padded[..R]);
+            }
+        } else if R.is_multiple_of(W) {
+            for row in (0..R).step_by(W) {
+                // The minimum shows LLVM that the rows fit.
+                let rows = V::transpose(from_fn(|k| &bins[(row + V::ORDER[k]).min(R - 1)]));
+                for (lane, v) in rows.iter().enumerate() {
+                    let start = starts[V::ORDER[lane]];
+                    let block = &mut output[start..start + R];
+                    v.store_split(block[row..].first_chunk_mut().unwrap());
+                }
+            }
+        } else {
+            for tile in (0..R).step_by(W) {
+                // The last tile overlaps the previous one.
+                let row = tile.min(R - W);
+                let rows = V::transpose(from_fn(|k| &bins[(row + V::ORDER[k]).min(R - 1)]));
+                for (lane, v) in rows.iter().enumerate() {
+                    let start = starts[V::ORDER[lane]];
+                    let block = &mut output[start..start + R];
+                    v.store(block[row..].first_chunk_mut().unwrap());
                 }
             }
         }
     }
 
+    /// Loads and transposes permute lanes. `V::ORDER` undoes both.
     #[inline(always)]
     fn read_rows(data: &[Complex<T>]) -> [V; R] {
         let mut out = [V::zero(); R];
-        for tile in (0..R).step_by(W) {
-            let row = Self::first_row(tile);
-            // Loads and transposes permute lanes. This order undoes both.
-            let rows: [V; W] = core::array::from_fn(|i| {
-                let block = &data[V::ORDER[i] * R + row..];
-                if R < W {
-                    let mut padded = [Complex::new(T::zero(), T::zero()); W];
-                    padded[..R].copy_from_slice(&block[..R]);
-                    V::load(&padded)
-                } else {
-                    V::load(block.first_chunk().unwrap())
-                }
+        if R < W {
+            // One padded tile.
+            let rows: [V; W] = from_fn(|i| {
+                let mut padded = [Complex::new(T::zero(), T::zero()); W];
+                padded[..R].copy_from_slice(&data[V::ORDER[i] * R..][..R]);
+                V::load(&padded)
             });
             let columns = V::transpose(rows.each_ref());
             for (lane, &v) in columns.iter().enumerate() {
-                if let Some(out) = out.get_mut(row + V::ORDER[lane]) {
+                if let Some(out) = out.get_mut(V::ORDER[lane]) {
                     *out = v;
+                }
+            }
+        } else {
+            for tile in (0..R).step_by(W) {
+                // The last tile can overlap the previous one.
+                let row = tile.min(R - W);
+                let rows: [V; W] =
+                    from_fn(|i| V::load(data[V::ORDER[i] * R + row..].first_chunk().unwrap()));
+                let columns = V::transpose(rows.each_ref());
+                for (lane, &v) in columns.iter().enumerate() {
+                    // Always in range, but indexing spills more registers on AVX-512.
+                    if let Some(out) = out.get_mut(row + V::ORDER[lane]) {
+                        *out = v;
+                    }
                 }
             }
         }
         out
-    }
-
-    /// Where a tile of W bins starts. The last one overlaps, or is padded if R < W.
-    #[inline(always)]
-    fn first_row(tile: usize) -> usize {
-        if R < W {
-            0
-        } else if R.is_multiple_of(W) {
-            tile
-        } else {
-            tile.min(R - W)
-        }
     }
 }
