@@ -237,16 +237,16 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
         let (sums, diffs) = unsafe { (written(sums), written(diffs)) };
         io.write(0, dc);
 
-        for k in (0..HALF - TAIL).step_by(BINS) {
-            // Without a separate tail, the last group can repeat bins.
-            let base = if TAIL != 0 || HALF.is_multiple_of(BINS) {
-                k
-            } else {
-                k.min(HALF - BINS)
-            };
-            Self::cyclic_group::<HALF, BINS>(io, first, sums, diffs, base);
-        }
-        if TAIL != 0 {
+        if TAIL == 0 {
+            for k in (0..HALF).step_by(BINS) {
+                // The last group can repeat bins.
+                let base = k.min(HALF - BINS);
+                Self::cyclic_group::<HALF, BINS>(io, first, sums, diffs, base);
+            }
+        } else {
+            for base in (0..HALF - TAIL).step_by(BINS) {
+                Self::cyclic_group::<HALF, BINS>(io, first, sums, diffs, base);
+            }
             Self::cyclic_group::<HALF, TAIL>(io, first, sums, diffs, HALF - TAIL);
         }
     }
