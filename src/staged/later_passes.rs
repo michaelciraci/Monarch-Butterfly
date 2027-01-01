@@ -365,15 +365,15 @@ impl<
         while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
             rest = after;
             if W == 1 {
-                let join = columns::Join::<T, R, INVERSE> {
+                columns::Join::<T, R, INVERSE> {
                     block,
                     len,
                     twiddles,
                     split_in: SPLIT_IN,
                     split_out: SPLIT_OUT,
                     fixed: FIXED,
-                };
-                join.run();
+                }
+                .run();
             } else {
                 let mut bins = [V::zero(); R];
 
