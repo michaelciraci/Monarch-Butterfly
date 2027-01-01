@@ -119,8 +119,9 @@ mod tests {
                 assert!((sum - y32).norm() < 1e-4 * N as f64, "{N} f32 bin {k}");
             }
         }
-        // Three columns in a four-lane vector exercise the short pass.
-        check::<15, true>();
+        // A 3 x 11 plan fits eight lanes in the first pass and leaves
+        // three columns for the short pass on four- and eight-lane targets.
+        check::<33, true>();
         check::<64, false>();
         check::<98, true>();
         check::<135, false>();
@@ -128,6 +129,8 @@ mod tests {
         check::<256, true>();
         check::<343, true>();
         check::<74, false>();
+        // Radix 59 leaves one pair in the last group on AArch64.
+        check::<708, false>();
         // Large primes, nested for 467.
         check::<211, true>();
         if !cfg!(miri) {

@@ -88,7 +88,10 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
             } else if has_butterfly(R) {
                 Self::butterfly
             } else if !has_rader(R) {
-                with_const!(const N = R; Self::cyclic::<{ N / 2 }>)
+                with_const!(const N = R; Self::cyclic::<
+                    { N / 2 },
+                    { crate::tuning::cyclic_tail(N / 2) },
+                >)
             } else {
                 with_const!(const P = R; Self::rader::<
                     { P - 1 },
@@ -213,12 +216,14 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
 
     /// `primes::cyclic` with one transform per lane.
     #[inline(always)]
-    fn cyclic<const HALF: usize>(io: &mut impl Port<V>, work: &mut Work<V, R>) {
+    fn cyclic<const HALF: usize, const TAIL: usize>(io: &mut impl Port<V>, work: &mut Work<V, R>) {
         // Bins per pass over the samples. Each needs four registers.
         use crate::tuning::PRIME_GROUPS as BINS;
+        const {
+            assert!(R == 2 * HALF + 1 && HALF >= BINS);
+            assert!(TAIL == 0 || TAIL == HALF % BINS);
+        }
         let powers = &Rader::<R, false>::POWERS;
-        let roots = V::Scalar::powers::<R>();
-        const { assert!(R == 2 * HALF + 1 && HALF >= BINS) }
         let first = io.read(0);
         let mut dc = first;
         let (sums, rest) = work.split_first_chunk_mut::<HALF>().unwrap();
@@ -231,28 +236,46 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
         // SAFETY: The loop above wrote both halves.
         let (sums, diffs) = unsafe { (written(sums), written(diffs)) };
         io.write(0, dc);
-        for k in (0..HALF).step_by(BINS) {
-            // The last group can repeat bins.
-            let base = if HALF.is_multiple_of(BINS) {
+
+        for k in (0..HALF - TAIL).step_by(BINS) {
+            // Without a separate tail, the last group can repeat bins.
+            let base = if TAIL != 0 || HALF.is_multiple_of(BINS) {
                 k
             } else {
                 k.min(HALF - BINS)
             };
-            let mut even = [first; BINS];
-            let mut odd = [first.scaled(num_traits::Zero::zero()); BINS];
-            for (i, (&sum, &diff)) in sums.iter().zip(diffs).enumerate() {
-                for b in 0..BINS {
-                    let at = i + base + b;
-                    let [cos, sin] = roots[at];
-                    even[b] = sum.mul_add(cos, even[b]);
-                    odd[b] = diff.mul_add(sin, odd[b]);
-                }
-            }
+            Self::cyclic_group::<HALF, BINS>(io, first, sums, diffs, base);
+        }
+        if TAIL != 0 {
+            Self::cyclic_group::<HALF, TAIL>(io, first, sums, diffs, HALF - TAIL);
+        }
+    }
+
+    /// Compute BINS pairs of outputs starting at generator power `base`.
+    #[inline(always)]
+    fn cyclic_group<const HALF: usize, const BINS: usize>(
+        io: &mut impl Port<V>,
+        first: V,
+        sums: &[V; HALF],
+        diffs: &[V; HALF],
+        base: usize,
+    ) {
+        let powers = &Rader::<R, false>::POWERS;
+        let roots = V::Scalar::powers::<R>();
+        let mut even = [first; BINS];
+        let mut odd = [first.scaled(num_traits::Zero::zero()); BINS];
+        for (i, (&sum, &diff)) in sums.iter().zip(diffs).enumerate() {
             for b in 0..BINS {
-                let odd = odd[b].turn::<INVERSE>();
-                io.write(powers[base + b].get(), even[b] + odd);
-                io.write(powers[base + b + HALF].get(), even[b] - odd);
+                let at = i + base + b;
+                let [cos, sin] = roots[at];
+                even[b] = sum.mul_add(cos, even[b]);
+                odd[b] = diff.mul_add(sin, odd[b]);
             }
+        }
+        for b in 0..BINS {
+            let odd = odd[b].turn::<INVERSE>();
+            io.write(powers[base + b].get(), even[b] + odd);
+            io.write(powers[base + b + HALF].get(), even[b] - odd);
         }
     }
 }
