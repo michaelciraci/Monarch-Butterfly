@@ -365,13 +365,10 @@ impl<
         while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
             rest = after;
             if W == 1 {
-                columns::Join::<T, R, INVERSE> {
+                columns::Join::<T, R, INVERSE, SPLIT_IN, SPLIT_OUT, FIXED> {
                     block,
                     len,
                     twiddles,
-                    split_in: SPLIT_IN,
-                    split_out: SPLIT_OUT,
-                    fixed: FIXED,
                 }
                 .run();
             } else {
