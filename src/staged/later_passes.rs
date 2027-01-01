@@ -28,7 +28,7 @@ pub(super) enum LaterPasses<T: FftScalar, const N: usize> {
     Shared(SharedPasses<T>),
 }
 
-const MAX_FIXED: usize = 5;
+const MAX_FIXED: usize = 4;
 
 type FixedPass<T, const N: usize> = fn(&mut [Complex<T>], &Tables<T, N>);
 
@@ -317,7 +317,6 @@ impl<
             2 => Self::run_fixed::<N, LEVEL, 2>,
             3 => Self::run_fixed::<N, LEVEL, 3>,
             4 => Self::run_fixed::<N, LEVEL, 4>,
-            5 => Self::run_fixed::<N, LEVEL, 5>,
             _ => panic!("too many passes for a short transform"),
         }
     }
@@ -506,6 +505,29 @@ impl<
             for (r, v) in bins.iter().enumerate() {
                 v.store(&mut row);
                 block[r].copy_from_slice(&row[..LEN]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A deeper plan would silently switch to shared passes.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn short_transforms_fit_the_fixed_passes() {
+        for bytes in [size_of::<Complex<f32>>(), size_of::<Complex<f64>>()] {
+            for lanes in [1, 2, 4, 8] {
+                for n in 2..=FIXED_BYTES / bytes {
+                    if let Some(plan) = Plan::try_new(n, lanes, bytes) {
+                        assert!(
+                            plan.pass_count() <= MAX_FIXED + 1,
+                            "{n} with {lanes} lanes of {bytes} bytes"
+                        );
+                    }
+                }
             }
         }
     }
