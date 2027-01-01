@@ -68,7 +68,11 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> Whole<T
             let plan = Plan::new::<T>(N, W);
             match plan.first {
                 FirstPass::Lanes => {
-                    with_const!(const R = plan.first_radix(); LanesPass::<T, V, W, R>::run::<INVERSE, N>)
+                    with_const!(const R = plan.first_radix(); if plan.columns(N).is_multiple_of(W) {
+                        LanesPass::<T, V, W, R>::run::<INVERSE, N, false>
+                    } else {
+                        LanesPass::<T, V, W, R>::run::<INVERSE, N, true>
+                    })
                 }
                 FirstPass::Solo => {
                     with_const!(const R = plan.first_radix(); SoloPass::<T, R>::run::<INVERSE, N>)
@@ -115,6 +119,8 @@ mod tests {
                 assert!((sum - y32).norm() < 1e-4 * N as f64, "{N} f32 bin {k}");
             }
         }
+        // Three columns in a four-lane vector exercise the short pass.
+        check::<15, true>();
         check::<64, false>();
         check::<98, true>();
         check::<135, false>();

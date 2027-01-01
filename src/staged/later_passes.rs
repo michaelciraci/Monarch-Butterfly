@@ -1,6 +1,6 @@
 //! The passes after the first, which run in place.
 use super::columns;
-use super::lanes::{StageVector, arrange};
+use super::lanes::{StageVector, arrange_for};
 use super::plan::{MAX_PASSES, Plan};
 use super::radix::{Port, Radix};
 use super::tables::{Tables, root_counts};
@@ -440,7 +440,7 @@ impl<
                     let edge = &edges[r - 1];
                     let roots: [_; W] =
                         core::array::from_fn(|i| *edge.get(V::ORDER[i]).unwrap_or(&zero));
-                    *v = v.rotate::<INVERSE>(&arrange(&roots, V::SPLIT));
+                    *v = v.rotate::<INVERSE>(&arrange_for::<T, V, W>(&roots));
                 }
             }
             Radix::<V, R, INVERSE>::run(&mut bins, &mut work);

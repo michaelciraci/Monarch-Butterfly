@@ -65,7 +65,7 @@ pub(super) struct LanesPass<T, V, const W: usize, const R: usize>(PhantomData<(T
 
 impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPass<T, V, W, R> {
     #[inline(never)]
-    pub(super) fn run<const INVERSE: bool, const N: usize>(
+    pub(super) fn run<const INVERSE: bool, const N: usize, const OVERLAP: bool>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
         blocks: &[u32; N],
@@ -73,6 +73,7 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
         const {
             assert!(N.is_multiple_of(R));
             assert!(N / R >= W);
+            assert!(OVERLAP != (N / R).is_multiple_of(W));
         }
         if W == 1 {
             return columns::first_pass::<T, R, INVERSE, N>(input, output, blocks);
@@ -86,7 +87,7 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
         };
         for base in (0..columns).step_by(W) {
             // The last group can repeat columns.
-            let base = base.min(columns - W);
+            let base = if OVERLAP { base.min(columns - W) } else { base };
             port.base = base;
             Radix::<V, R, INVERSE>::run(&mut port, &mut work);
             // SAFETY: Kernels write every bin.
@@ -188,6 +189,12 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
     /// Where a tile of W bins starts. The last one overlaps, or is padded if R < W.
     #[inline(always)]
     fn first_row(tile: usize) -> usize {
-        if R < W { 0 } else { tile.min(R - W) }
+        if R < W {
+            0
+        } else if R.is_multiple_of(W) {
+            tile
+        } else {
+            tile.min(R - W)
+        }
     }
 }
