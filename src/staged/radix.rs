@@ -88,7 +88,10 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
             } else if has_butterfly(R) {
                 Self::butterfly
             } else if !has_rader(R) {
-                Self::cyclic
+                with_const!(const N = R; Self::cyclic::<
+                    { N / 2 },
+                    { crate::tuning::cyclic_tail(N / 2) },
+                >)
             } else {
                 with_const!(const P = R; Self::rader::<
                     { P - 1 },
@@ -113,7 +116,16 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
     #[inline(always)]
     fn two_stage<const P: usize, const Q: usize>(io: &mut impl Port<V>, work: &mut Work<V, R>) {
         let values = Self::columns::<P, Q>(work, |i| io.read(i));
-        Self::join_all::<P, Q>(values, |k, x| io.write(k, x));
+        for u in 0..P {
+            let bins = if u == 0 {
+                Self::join::<P, Q, true>(values, u)
+            } else {
+                Self::join::<P, Q, false>(values, u)
+            };
+            for (v, &x) in bins.iter().enumerate() {
+                io.write(v * P + u, x);
+            }
+        }
     }
 
     /// The first stage: Q transforms of length P.
@@ -135,8 +147,13 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
     /// The second stage, which writes every bin.
     #[inline(always)]
     fn join_all<const P: usize, const Q: usize>(values: &[V; R], mut write: impl FnMut(usize, V)) {
-        for u in 0..P {
-            let bins = Self::join::<P, Q>(values, u);
+        // At u = 0 every twiddle factor is one.
+        let first = Self::join::<P, Q, true>(values, 0);
+        for (v, &x) in first.iter().enumerate() {
+            write(v * P, x);
+        }
+        for u in 1..P {
+            let bins = Self::join::<P, Q, false>(values, u);
             for (v, &x) in bins.iter().enumerate() {
                 write(v * P + u, x);
             }
@@ -145,8 +162,12 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
 
     // Join Q transforms of length P at bin u. Result v is bin v * P + u.
     #[inline(always)]
-    fn join<const P: usize, const Q: usize>(values: &[V; R], u: usize) -> [V; Q] {
-        if u == 0 {
+    fn join<const P: usize, const Q: usize, const FIRST: bool>(
+        values: &[V; R],
+        u: usize,
+    ) -> [V; Q] {
+        debug_assert_eq!(FIRST, u == 0);
+        if FIRST {
             Butterfly::<_, R, INVERSE>::run::<Q>(unrolled(|j| values[j * P]))
         } else {
             let table = V::Scalar::stage_roots::<R, INVERSE, P, Q>();
@@ -195,41 +216,66 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
 
     /// `primes::cyclic` with one transform per lane.
     #[inline(always)]
-    fn cyclic(io: &mut impl Port<V>, work: &mut Work<V, R>) {
+    fn cyclic<const HALF: usize, const TAIL: usize>(io: &mut impl Port<V>, work: &mut Work<V, R>) {
         // Bins per pass over the samples. Each needs four registers.
         use crate::tuning::PRIME_GROUPS as BINS;
+        const {
+            assert!(R == 2 * HALF + 1 && HALF >= BINS);
+            assert!(TAIL == 0 || TAIL == HALF % BINS);
+        }
         let powers = &Rader::<R, false>::POWERS;
-        let roots = V::Scalar::powers::<R>();
-        let half = R / 2;
         let first = io.read(0);
         let mut dc = first;
-        let (sums, diffs) = work[..2 * half].split_at_mut(half);
+        let (sums, rest) = work.split_first_chunk_mut::<HALF>().unwrap();
+        let diffs = rest.first_chunk_mut::<HALF>().unwrap();
         for (i, (sum, diff)) in sums.iter_mut().zip(&mut *diffs).enumerate() {
-            let (a, b) = (io.read(powers[i].get()), io.read(powers[i + half].get()));
+            let (a, b) = (io.read(powers[i].get()), io.read(powers[i + HALF].get()));
             dc = dc + *sum.write(a + b);
             diff.write(a - b);
         }
         // SAFETY: The loop above wrote both halves.
-        let (sums, diffs) = unsafe { (sums.assume_init_ref(), diffs.assume_init_ref()) };
+        let (sums, diffs) = unsafe { (written(sums), written(diffs)) };
         io.write(0, dc);
-        for k in (0..half).step_by(BINS) {
-            // The last group can repeat bins.
-            let base = k.min(half - BINS);
-            let mut even = [first; BINS];
-            let mut odd = [first.scaled(num_traits::Zero::zero()); BINS];
-            for (i, (&sum, &diff)) in sums.iter().zip(diffs).enumerate() {
-                for b in 0..BINS {
-                    let at = i + base + b;
-                    let [cos, sin] = roots[at];
-                    even[b] = sum.mul_add(cos, even[b]);
-                    odd[b] = diff.mul_add(sin, odd[b]);
-                }
-            }
+
+        for k in (0..HALF - TAIL).step_by(BINS) {
+            // Without a separate tail, the last group can repeat bins.
+            let base = if TAIL != 0 || HALF.is_multiple_of(BINS) {
+                k
+            } else {
+                k.min(HALF - BINS)
+            };
+            Self::cyclic_group::<HALF, BINS>(io, first, sums, diffs, base);
+        }
+        if TAIL != 0 {
+            Self::cyclic_group::<HALF, TAIL>(io, first, sums, diffs, HALF - TAIL);
+        }
+    }
+
+    /// Compute BINS pairs of outputs starting at generator power `base`.
+    #[inline(always)]
+    fn cyclic_group<const HALF: usize, const BINS: usize>(
+        io: &mut impl Port<V>,
+        first: V,
+        sums: &[V; HALF],
+        diffs: &[V; HALF],
+        base: usize,
+    ) {
+        let powers = &Rader::<R, false>::POWERS;
+        let roots = V::Scalar::powers::<R>();
+        let mut even = [first; BINS];
+        let mut odd = [first.scaled(num_traits::Zero::zero()); BINS];
+        for (i, (&sum, &diff)) in sums.iter().zip(diffs).enumerate() {
             for b in 0..BINS {
-                let odd = odd[b].turn::<INVERSE>();
-                io.write(powers[base + b].get(), even[b] + odd);
-                io.write(powers[base + b + half].get(), even[b] - odd);
+                let at = i + base + b;
+                let [cos, sin] = roots[at];
+                even[b] = sum.mul_add(cos, even[b]);
+                odd[b] = diff.mul_add(sin, odd[b]);
             }
+        }
+        for b in 0..BINS {
+            let odd = odd[b].turn::<INVERSE>();
+            io.write(powers[base + b].get(), even[b] + odd);
+            io.write(powers[base + b + HALF].get(), even[b] - odd);
         }
     }
 }

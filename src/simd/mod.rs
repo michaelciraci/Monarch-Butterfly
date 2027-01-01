@@ -181,12 +181,15 @@ impl<T: FftScalar, const N: usize, const LEN: usize> Column<'_, T, N, LEN> {
     ///
     /// Not a plain loop on AVX2, where LLVM would use slow gather instructions.
     #[inline(always)]
-    pub(crate) fn gather(self, order: &[Below<N>], out: &mut [MaybeUninit<Complex<T>>]) {
-        assert_eq!(order.len(), out.len());
+    pub(crate) fn gather<const COUNT: usize>(
+        self,
+        order: &[Below<N>; COUNT],
+        out: &mut [MaybeUninit<Complex<T>>; COUNT],
+    ) {
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
         {
             use core::arch::x86_64::*;
-            assert!(order.len().is_multiple_of(2));
+            const { assert!(COUNT.is_multiple_of(2)) }
             for (at, out) in order
                 .as_chunks::<2>()
                 .0

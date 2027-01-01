@@ -2,7 +2,7 @@
 use super::convolution::{Convolution, Schedule};
 use super::first_pass::{FirstInPlace, LanesPass, SoloPass};
 use super::lanes::StageVector;
-use super::later_passes::SharedPasses;
+use super::later_passes::LaterPasses;
 use super::plan::{FirstPass, Plan};
 use super::tables::StagedTables;
 use crate::roots::from_f64_all;
@@ -84,7 +84,7 @@ impl<
             let plan = Plan::new::<T>(Self::M, W);
             match plan.first {
                 FirstPass::Lanes => {
-                    with_const!(const R = plan.first_radix(); LanesPass::<T, V, W, R>::run_in_place)
+                    with_const!(const R = plan.first_radix(); LanesPass::<T, V, W, R>::in_place::<N, LEVEL>())
                 }
                 FirstPass::Solo => {
                     with_const!(const R = plan.first_radix(); SoloPass::<T, R>::run_in_place)
@@ -93,7 +93,7 @@ impl<
             }
         };
         first(data);
-        let later = const { &SharedPasses::<T>::new::<V, W, false>(Self::M) };
+        let later = const { &LaterPasses::<T, N>::new::<V, W, false, LEVEL>() };
         later.run(T::tables::<V, W, N, LEVEL>(), data);
     }
 

@@ -1,6 +1,6 @@
 //! Twiddles and input order.
 use super::columns;
-use super::lanes::{StageVector, arrange};
+use super::lanes::{StageVector, arrange_for};
 use super::plan::{FirstPass, Plan};
 use crate::factors::largest_factor;
 use crate::roots::{fill_roots, from_f64_all};
@@ -166,7 +166,7 @@ const fn write_group<T: FftScalar, V: StageVector<T, W>, const W: usize>(
             row[lane] = roots[(first + V::ORDER[lane]) * r * step];
             lane += 1;
         }
-        let rotation = arrange(&row, V::SPLIT);
+        let rotation = arrange_for::<T, V, W>(&row);
         let mut i = 0;
         while i < V::ROWS * W {
             out[at + i] = rotation[i / W][i % W];

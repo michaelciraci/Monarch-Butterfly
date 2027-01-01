@@ -103,12 +103,18 @@ pub(crate) fn prime_column<T: FftScalar, const N: usize, const INVERSE: bool, co
     let run: fn(Column<'_, T, N, LEN>, &mut [Complex<T>; N]) = const {
         match Route::new::<T>(N) {
             Route::Rader => {
-                with_const!(const P = N; Rader::<N, INVERSE>::convolve::<T, LEN, { P - 1 }>)
+                with_const!(const P = N; {
+                    const COUNT: usize = P - 1;
+                    Rader::<N, INVERSE>::convolve::<T, LEN, COUNT, COUNT>
+                })
             }
             Route::PaddedRader => {
-                with_const!(const P = N; Rader::<N, INVERSE>::convolve::<T, LEN, { padded_len(P) }>)
+                with_const!(const P = N;
+                    Rader::<N, INVERSE>::convolve::<T, LEN, { P - 1 }, { padded_len(P) }>)
             }
-            Route::Cyclic => cyclic::transform::<T, N, INVERSE, LEN>,
+            Route::Cyclic => {
+                with_const!(const P = N; cyclic::transform::<T, N, INVERSE, LEN, { P / 2 }>)
+            }
             // Short columns of a staged transform.
             Route::Butterfly | Route::Broadcast => |column, out| {
                 let samples: [_; N] = core::array::from_fn(|r| *column.get(Below::new(r)));

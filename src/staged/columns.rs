@@ -45,20 +45,20 @@ pub(super) const fn write_twiddles<T: FftScalar>(
 
 /// Transform every column of `input` into the block that starts at its entry in `blocks`.
 #[inline(always)]
-pub(super) fn first_pass<T: FftScalar, const R: usize, const INVERSE: bool>(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
+pub(super) fn first_pass<T: FftScalar, const R: usize, const INVERSE: bool, const N: usize>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
     blocks: &[u32],
 ) {
-    let columns = input.len() / R;
+    let columns = N / R;
     let split = columns > 1 && R.is_multiple_of(CHUNK);
-    let mut first = First::<T, R, INVERSE> {
+    let mut first = First::<T, R, INVERSE, N> {
         input,
         output,
         blocks,
         split,
     };
-    first.run_all(columns, R, split);
+    first.run_all::<R>(columns, split);
 }
 
 /// The same for samples that are already in block order, always forward.
@@ -67,7 +67,7 @@ pub(super) fn first_pass_in_place<T: FftScalar, const R: usize>(data: &mut [Comp
     let split = data.len() > R && R.is_multiple_of(CHUNK);
     for block in data.as_chunks_mut::<R>().0 {
         let input = *block;
-        let mut first = First::<T, R, false> {
+        let mut first = First::<T, R, false, R> {
             input: &input,
             output: block,
             blocks: &[0],
@@ -78,21 +78,34 @@ pub(super) fn first_pass_in_place<T: FftScalar, const R: usize>(data: &mut [Comp
 }
 
 /// Joins R transforms of length `len`, one after another in `block`.
-pub(super) struct Join<'a, T, const R: usize, const INVERSE: bool> {
+/// `SPLIT_IN` and `SPLIT_OUT` describe the chunk layout before and after the pass.
+/// `FIXED` means the input block length is known at compile time.
+pub(super) struct Join<
+    'a,
+    T,
+    const R: usize,
+    const INVERSE: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+    const FIXED: bool,
+> {
     pub(super) block: &'a mut [Complex<T>],
     pub(super) len: usize,
     pub(super) twiddles: &'a [Complex<T>],
-    /// Whether chunks are split before and after this pass.
-    pub(super) split_in: bool,
-    pub(super) split_out: bool,
-    /// Whether `len` is a constant.
-    pub(super) fixed: bool,
 }
 
-impl<T: FftScalar, const R: usize, const INVERSE: bool> Join<'_, T, R, INVERSE> {
+impl<
+    T: FftScalar,
+    const R: usize,
+    const INVERSE: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+    const FIXED: bool,
+> Join<'_, T, R, INVERSE, SPLIT_IN, SPLIT_OUT, FIXED>
+{
     #[inline(always)]
     pub(super) fn run(mut self) {
-        self.run_all(self.len, R, self.split_in || self.split_out);
+        self.run_all::<R>(self.len, SPLIT_IN || SPLIT_OUT);
     }
 }
 
@@ -101,13 +114,13 @@ trait Pass {
     fn run_columns<const LANES: usize>(&mut self, column: usize);
 
     #[inline(always)]
-    fn run_all(&mut self, columns: usize, radix: usize, split: bool) {
+    fn run_all<const R: usize>(&mut self, columns: usize, split: bool) {
         let mut column = 0;
-        while loop_width(columns - column, radix, split) == CHUNK {
+        while loop_width(columns - column, R, split) == CHUNK {
             self.run_columns::<CHUNK>(column);
             column += CHUNK;
         }
-        if loop_width(columns - column, radix, split) == HALF {
+        if loop_width(columns - column, R, split) == HALF {
             self.run_columns::<HALF>(column);
             column += HALF;
         }
@@ -130,17 +143,19 @@ const fn loop_width(remaining: usize, radix: usize, split: bool) -> usize {
     }
 }
 
-struct First<'a, T, const R: usize, const INVERSE: bool> {
-    input: &'a [Complex<T>],
-    output: &'a mut [Complex<T>],
+struct First<'a, T, const R: usize, const INVERSE: bool, const N: usize> {
+    input: &'a [Complex<T>; N],
+    output: &'a mut [Complex<T>; N],
     blocks: &'a [u32],
     split: bool,
 }
 
-impl<T: FftScalar, const R: usize, const INVERSE: bool> Pass for First<'_, T, R, INVERSE> {
+impl<T: FftScalar, const R: usize, const INVERSE: bool, const N: usize> Pass
+    for First<'_, T, R, INVERSE, N>
+{
     #[inline(always)]
     fn run_columns<const LANES: usize>(&mut self, column: usize) {
-        let stride = self.input.len() / R;
+        let stride = N / R;
         assert!(column + LANES <= stride);
         let blocks: &[u32; LANES] = self.blocks[column..].first_chunk().unwrap();
         let mut re = [[MaybeUninit::uninit(); R]; LANES];
@@ -157,7 +172,7 @@ impl<T: FftScalar, const R: usize, const INVERSE: bool> Pass for First<'_, T, R,
         );
         for lane in 0..LANES {
             // The minimum shows LLVM that the block fits.
-            let start = (blocks[lane] as usize).min(self.output.len() - R);
+            let start = (blocks[lane] as usize).min(N - R);
             let block = parts_mut(&mut self.output[start..][..R]);
             for k in 0..R {
                 let [a, b] = part_offsets(k, self.split);
@@ -169,7 +184,15 @@ impl<T: FftScalar, const R: usize, const INVERSE: bool> Pass for First<'_, T, R,
     }
 }
 
-impl<T: FftScalar, const R: usize, const INVERSE: bool> Pass for Join<'_, T, R, INVERSE> {
+impl<
+    T: FftScalar,
+    const R: usize,
+    const INVERSE: bool,
+    const SPLIT_IN: bool,
+    const SPLIT_OUT: bool,
+    const FIXED: bool,
+> Pass for Join<'_, T, R, INVERSE, SPLIT_IN, SPLIT_OUT, FIXED>
+{
     #[inline(always)]
     fn run_columns<const LANES: usize>(&mut self, column: usize) {
         let len = self.len;
@@ -187,8 +210,7 @@ impl<T: FftScalar, const R: usize, const INVERSE: bool> Pass for Join<'_, T, R, 
         };
 
         let read = |r: usize, lane: usize| {
-            let [re, im] =
-                part_offsets(lane, self.split_in).map(|i| ScalarBackend(row(r)[i].get()));
+            let [re, im] = part_offsets(lane, SPLIT_IN).map(|i| ScalarBackend(row(r)[i].get()));
             let value = Split::new(re, im);
             if r == 0 {
                 return value;
@@ -197,14 +219,14 @@ impl<T: FftScalar, const R: usize, const INVERSE: bool> Pass for Join<'_, T, R, 
             value.rotated::<INVERSE>(ScalarBackend(roots[at]), ScalarBackend(roots[at + LANES]))
         };
         let write = |k: usize, lane: usize, v: Value<T>| {
-            let [re, im] = part_offsets(lane, self.split_out);
+            let [re, im] = part_offsets(lane, SPLIT_OUT);
             row(k)[re].set(v.re.0);
             row(k)[im].set(v.im.0);
         };
 
         // Writing in place needs a constant distance between rows and one layout, or LLVM
         // cannot tell that the lanes are independent.
-        if self.fixed && self.split_in == self.split_out {
+        if FIXED && SPLIT_IN == SPLIT_OUT {
             return butterflies::<T, R, INVERSE, LANES>(read, write);
         }
         let mut bins = [[MaybeUninit::uninit(); LANES]; R];

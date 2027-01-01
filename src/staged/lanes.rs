@@ -37,15 +37,24 @@ pub trait StageVector<T: FftScalar, const W: usize>: ComplexVector<Scalar = T> +
 /// Interleaved values use the rows of `spread`.
 pub(super) type Rotation<T, const W: usize> = [[Complex<T>; W]; 2];
 
-pub(super) const fn arrange<T: FftScalar, const W: usize>(
+pub(super) const fn arrange_for<T: FftScalar, V: StageVector<T, W>, const W: usize>(
     roots: &[Complex<T>; W],
-    split: bool,
+) -> Rotation<T, W> {
+    if V::SPLIT {
+        arrange::<T, W, true>(roots)
+    } else {
+        arrange::<T, W, false>(roots)
+    }
+}
+
+const fn arrange<T: FftScalar, const W: usize, const SPLIT: bool>(
+    roots: &[Complex<T>; W],
 ) -> Rotation<T, W> {
     let mut out = [*roots; 2];
     let mut i = 0;
     while i < W {
         let w = roots[i];
-        if split {
+        if SPLIT {
             let row = parts_mut(&mut out[0]);
             row[i] = w.re;
             row[W + i] = w.im;

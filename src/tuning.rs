@@ -22,3 +22,13 @@ pub(crate) const fn pairs_first<T>() -> bool {
 /// Independent accumulators in both direct prime kernels. Each group needs
 /// four registers. AArch64 has enough registers for one more group.
 pub(crate) const PRIME_GROUPS: usize = if crate::simd::ARM { 4 } else { 3 };
+
+/// Pairs of bins to compute separately in the final group of a staged cyclic pass.
+/// Avoiding repeated bins helps on AArch64, but slowed large radices on AVX2.
+pub(crate) const fn cyclic_tail(half: usize) -> usize {
+    if crate::simd::ARM {
+        half % PRIME_GROUPS
+    } else {
+        0
+    }
+}

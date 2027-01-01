@@ -1,9 +1,9 @@
 //! The passes after the first, which run in place.
 use super::columns;
-use super::lanes::{StageVector, arrange};
+use super::lanes::{StageVector, arrange_for};
 use super::plan::{MAX_PASSES, Plan};
 use super::radix::{Port, Radix};
-use super::tables::{Tables, root_counts};
+use super::tables::{StagedTables, Tables, root_counts};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
 use core::marker::PhantomData;
@@ -30,7 +30,7 @@ pub(super) enum LaterPasses<T: FftScalar, const N: usize> {
 
 const MAX_FIXED: usize = 5;
 
-type FixedPass<T, const N: usize> = fn(&mut [Complex<T>; N], &Tables<T, N>);
+type FixedPass<T, const N: usize> = fn(&mut [Complex<T>], &Tables<T, N>);
 
 pub(super) struct SharedPasses<T: FftScalar> {
     count: usize,
@@ -114,19 +114,25 @@ macro_rules! with_pass {
 }
 
 impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
-    pub(super) const fn new<V: StageVector<T, W>, const W: usize, const INVERSE: bool>() -> Self {
-        let plan = &Plan::new::<T>(N, W);
+    pub(super) const fn new<
+        V: StageVector<T, W>,
+        const W: usize,
+        const INVERSE: bool,
+        const LEVEL: usize,
+    >() -> Self {
+        let len = StagedTables::<T, V, W, N, LEVEL>::LEN;
+        let plan = &Plan::new::<T>(len, W);
         let fixed =
-            N * size_of::<Complex<T>>() <= FIXED_BYTES && plan.pass_count() <= MAX_FIXED + 1;
+            len * size_of::<Complex<T>>() <= FIXED_BYTES && plan.pass_count() <= MAX_FIXED + 1;
         if !fixed {
-            return Self::Shared(SharedPasses::new::<V, W, INVERSE>(N));
+            return Self::Shared(SharedPasses::new::<V, W, INVERSE>(len));
         }
         let unused: FixedPass<T, N> = |_, _| unreachable!();
         let mut passes = [unused; MAX_FIXED];
         let mut s = 1;
         while s < plan.pass_count() {
             passes[s - 1] = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
-                Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::fixed::<N>(s));
+                Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::fixed::<N, LEVEL>(s));
             s += 1;
         }
         Self::Fixed {
@@ -137,7 +143,7 @@ impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
 
     /// Run in place, on samples in block order.
     #[inline(always)]
-    pub(super) fn run(&self, tables: &Tables<T, N>, y: &mut [Complex<T>; N]) {
+    pub(super) fn run(&self, tables: &Tables<T, N>, y: &mut [Complex<T>]) {
         match self {
             Self::Fixed { count, passes } => {
                 for pass in &passes[..*count] {
@@ -293,13 +299,13 @@ impl<
     const OVERLAP: bool,
 > Pass<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>
 {
-    const fn fixed<const N: usize>(s: usize) -> FixedPass<T, N> {
+    const fn fixed<const N: usize, const LEVEL: usize>(s: usize) -> FixedPass<T, N> {
         match s {
-            1 => Self::run_fixed::<N, 1>,
-            2 => Self::run_fixed::<N, 2>,
-            3 => Self::run_fixed::<N, 3>,
-            4 => Self::run_fixed::<N, 4>,
-            5 => Self::run_fixed::<N, 5>,
+            1 => Self::run_fixed::<N, LEVEL, 1>,
+            2 => Self::run_fixed::<N, LEVEL, 2>,
+            3 => Self::run_fixed::<N, LEVEL, 3>,
+            4 => Self::run_fixed::<N, LEVEL, 4>,
+            5 => Self::run_fixed::<N, LEVEL, 5>,
             _ => panic!("too many passes for a short transform"),
         }
     }
@@ -318,21 +324,22 @@ impl<
     }
 
     #[inline(never)]
-    fn run_fixed<const N: usize, const S: usize>(
-        data: &mut [Complex<T>; N],
+    fn run_fixed<const N: usize, const LEVEL: usize, const S: usize>(
+        data: &mut [Complex<T>],
         tables: &Tables<T, N>,
     ) {
-        let (step, run) = const {
-            let step = Step::new::<T, V, W>(&Plan::new::<T>(N, W), S);
+        let (len, step, run) = const {
+            let len = StagedTables::<T, V, W, N, LEVEL>::LEN;
+            let step = Step::new::<T, V, W>(&Plan::new::<T>(len, W), S);
             let run: SharedPass<T> = if step.len < W {
                 Self::short(step.len)
             } else {
                 Self::run::<true>
             };
-            (step, run)
+            (len, step, run)
         };
         let (twiddles, edges) = step.roots(tables);
-        run(data, step.len, twiddles, edges);
+        run(&mut data[..len], step.len, twiddles, edges);
     }
 
     #[inline(never)]
@@ -365,13 +372,10 @@ impl<
         while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
             rest = after;
             if W == 1 {
-                columns::Join::<T, R, INVERSE> {
+                columns::Join::<T, R, INVERSE, SPLIT_IN, SPLIT_OUT, FIXED> {
                     block,
                     len,
                     twiddles,
-                    split_in: SPLIT_IN,
-                    split_out: SPLIT_OUT,
-                    fixed: FIXED,
                 }
                 .run();
             } else {
@@ -443,7 +447,7 @@ impl<
                     let edge = &edges[r - 1];
                     let roots: [_; W] =
                         core::array::from_fn(|i| *edge.get(V::ORDER[i]).unwrap_or(&zero));
-                    *v = v.rotate::<INVERSE>(&arrange(&roots, V::SPLIT));
+                    *v = v.rotate::<INVERSE>(&arrange_for::<T, V, W>(&roots));
                 }
             }
             Radix::<V, R, INVERSE>::run(&mut bins, &mut work);

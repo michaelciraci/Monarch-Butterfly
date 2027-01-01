@@ -71,19 +71,20 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
 
     // The second transform is forward too. Its results in reverse order are those of
     // the inverse.
-    pub(crate) fn convolve<T: FftScalar, const LEN: usize, const M: usize>(
+    pub(crate) fn convolve<T: FftScalar, const LEN: usize, const COUNT: usize, const M: usize>(
         input: Column<'_, T, N, LEN>,
         output: &mut [Complex<T>; N],
     ) {
         const {
             assert!(Self::ACTIVE);
-            assert!(M == Self::LEN || M >= 2 * Self::LEN - 1);
+            assert!(COUNT == Self::LEN);
+            assert!(M == COUNT || M >= 2 * COUNT - 1);
         }
         // So that multiply leaves no rest.
         const { assert!(M.is_multiple_of(2)) }
-        let powers = &Self::POWERS[..Self::LEN];
+        let powers = const { Self::POWERS.first_chunk::<COUNT>().unwrap() };
         let mut buffer = Buffer([const { MaybeUninit::uninit() }; M]);
-        let (samples, padding) = buffer.0.split_at_mut(Self::LEN);
+        let (samples, padding) = buffer.0.split_first_chunk_mut::<COUNT>().unwrap();
         input.gather(powers, samples);
         padding.fill(MaybeUninit::new(Complex::new(T::zero(), T::zero())));
         // SAFETY: Both parts are initialized now.
@@ -108,7 +109,7 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         forward(spectrum, values);
         output[0] = dc;
         output[1] = values[0];
-        for (&at, &y) in powers[1..].iter().zip(&values[M - Self::LEN + 1..]) {
+        for (&at, &y) in powers[1..].iter().zip(&values[M - COUNT + 1..]) {
             output[at.get()] = y;
         }
     }
