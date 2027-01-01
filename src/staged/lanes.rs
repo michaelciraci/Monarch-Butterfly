@@ -1,5 +1,5 @@
 //! W samples in registers and in memory.
-use crate::roots::spread;
+use crate::roots::spread_all;
 use crate::simd::interleaved::{self, Interleaved};
 use crate::simd::{ComplexVector, Split, lane_order, load_samples, parts_mut, store_samples};
 use crate::{Complex, FftScalar, Vector};
@@ -29,7 +29,7 @@ pub trait StageVector<T: FftScalar, const W: usize>: ComplexVector<Scalar = T> +
         self.store(out);
     }
     fn transpose(rows: [&Self; W]) -> [Self; W];
-    /// Multiply by the first `ROWS` rows, from `arrange`. Conjugates them unless INVERSE.
+    /// Multiply by the first `ROWS` rows, from `arrange_for`. Conjugates them unless INVERSE.
     fn rotate<const INVERSE: bool>(self, roots: &[[Complex<T>; W]]) -> Self;
 }
 
@@ -41,29 +41,18 @@ pub(super) const fn arrange_for<T: FftScalar, V: StageVector<T, W>, const W: usi
     roots: &[Complex<T>; W],
 ) -> Rotation<T, W> {
     if V::SPLIT {
-        arrange::<T, W, true>(roots)
-    } else {
-        arrange::<T, W, false>(roots)
-    }
-}
-
-const fn arrange<T: FftScalar, const W: usize, const SPLIT: bool>(
-    roots: &[Complex<T>; W],
-) -> Rotation<T, W> {
-    let mut out = [*roots; 2];
-    let mut i = 0;
-    while i < W {
-        let w = roots[i];
-        if SPLIT {
-            let row = parts_mut(&mut out[0]);
-            row[i] = w.re;
-            row[W + i] = w.im;
-        } else {
-            [out[0][i], out[1][i]] = spread(w);
+        let mut out = [*roots; 2];
+        let row = parts_mut(&mut out[0]);
+        let mut i = 0;
+        while i < W {
+            row[i] = roots[i].re;
+            row[W + i] = roots[i].im;
+            i += 1;
         }
-        i += 1;
+        out
+    } else {
+        spread_all(roots)
     }
-    out
 }
 
 impl<T: FftScalar, S: Vector<T> + 'static, const W: usize> StageVector<T, W> for Split<T, S> {

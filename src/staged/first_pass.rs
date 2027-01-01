@@ -67,7 +67,7 @@ pub(super) struct LanesPass<T, V, const W: usize, const R: usize>(PhantomData<(T
 
 impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPass<T, V, W, R> {
     #[inline(never)]
-    pub(super) fn run<const INVERSE: bool, const N: usize, const OVERLAP: bool>(
+    pub(super) fn run<const INVERSE: bool, const N: usize>(
         input: &[Complex<T>; N],
         output: &mut [Complex<T>; N],
         blocks: &[u32; N],
@@ -75,68 +75,58 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
         const {
             assert!(N.is_multiple_of(R));
             assert!(N / R >= W);
-            assert!(OVERLAP != (N / R).is_multiple_of(W));
         }
         if W == 1 {
-            return columns::first_pass::<T, R, INVERSE, N>(input, output, blocks);
-        }
-        let columns = N / R;
-        let mut work = [MaybeUninit::uninit(); R];
-        let mut port = Input::<T, V, W, R, N> {
-            input,
-            base: 0,
-            bins: [MaybeUninit::uninit(); R],
-        };
-        for base in (0..columns).step_by(W) {
-            // The last group can repeat columns.
-            let base = if OVERLAP { base.min(columns - W) } else { base };
-            port.base = base;
-            Radix::<V, R, INVERSE>::run(&mut port, &mut work);
-            // SAFETY: Kernels write every bin.
-            let bins = unsafe { written(&port.bins) };
-            let blocks: &[u32; W] = blocks[base..].first_chunk().unwrap();
-            // `Tables::new` checks the blocks. The minimum shows LLVM that they fit.
-            let starts = blocks.map(|block| (block as usize).min(N - R));
-            Self::write_rows(bins, output, starts);
-        }
-    }
-
-    /// Select the in-place kernel for the first pass of a convolution.
-    pub(super) const fn in_place<const N: usize, const LEVEL: usize>() -> FirstInPlace<T> {
-        if (StagedTables::<T, V, W, N, LEVEL>::LEN / R).is_multiple_of(W) {
-            Self::run_in_place::<N, LEVEL, false>
+            columns::first_pass::<T, R, INVERSE, N>(input, output, blocks);
         } else {
-            Self::run_in_place::<N, LEVEL, true>
+            let columns = N / R;
+            let mut work = [MaybeUninit::uninit(); R];
+            let mut port = Input::<T, V, W, R, N> {
+                input,
+                base: 0,
+                bins: [MaybeUninit::uninit(); R],
+            };
+            for base in (0..columns).step_by(W) {
+                // The last group can repeat columns.
+                let base = base.min(columns - W);
+                port.base = base;
+                Radix::<V, R, INVERSE>::run(&mut port, &mut work);
+                // SAFETY: Kernels write every bin.
+                let bins = unsafe { written(&port.bins) };
+                let blocks: &[u32; W] = blocks[base..].first_chunk().unwrap();
+                // `Tables::new` checks the blocks. The minimum shows LLVM that they fit.
+                let starts = blocks.map(|block| (block as usize).min(N - R));
+                Self::write_rows(bins, output, starts);
+            }
         }
     }
 
     /// Transform blocks already in order, always forward.
     #[inline(never)]
-    fn run_in_place<const N: usize, const LEVEL: usize, const OVERLAP: bool>(
-        data: &mut [Complex<T>],
-    ) {
+    pub(super) fn run_in_place<const N: usize, const LEVEL: usize>(data: &mut [Complex<T>]) {
         let data = &mut data[..const { StagedTables::<T, V, W, N, LEVEL>::LEN }];
         if W == 1 {
-            return columns::first_pass_in_place::<T, R>(data);
-        }
-        let blocks = data.len() / R;
-        assert!(blocks >= W);
-        assert!(data.len() == blocks * R);
-        let mut work = [MaybeUninit::uninit(); R];
-        let mut run = |data: &[Complex<T>]| {
-            let mut bins = Self::read_rows(data);
-            Radix::<V, R, false>::run(&mut bins, &mut work);
-            bins
-        };
-        let starts = from_fn(|lane| lane * R);
-        debug_assert_eq!(OVERLAP, !blocks.is_multiple_of(W));
-        // Transform an overlapping last group before its blocks are overwritten.
-        let last = OVERLAP.then(|| run(&data[(blocks - W) * R..]));
-        for group in data.chunks_exact_mut(W * R) {
-            Self::write_rows(&run(group), group, starts);
-        }
-        if let Some(bins) = last {
-            Self::write_rows(&bins, &mut data[(blocks - W) * R..], starts);
+            columns::first_pass_in_place::<T, R>(data);
+        } else {
+            let blocks = data.len() / R;
+            assert!(blocks >= W);
+            assert!(data.len() == blocks * R);
+            let mut work = [MaybeUninit::uninit(); R];
+            let mut run = |data: &[Complex<T>]| {
+                let mut bins = Self::read_rows(data);
+                Radix::<V, R, false>::run(&mut bins, &mut work);
+                bins
+            };
+            let starts = from_fn(|lane| lane * R);
+            let overlap = !blocks.is_multiple_of(W);
+            // Transform an overlapping last group before its blocks are overwritten.
+            let last = overlap.then(|| run(&data[(blocks - W) * R..]));
+            for group in data.chunks_exact_mut(W * R) {
+                Self::write_rows(&run(group), group, starts);
+            }
+            if let Some(bins) = last {
+                Self::write_rows(&bins, &mut data[(blocks - W) * R..], starts);
+            }
         }
     }
 

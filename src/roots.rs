@@ -75,12 +75,16 @@ pub(crate) const fn spread_all<T: FftScalar, const N: usize>(
 pub(crate) const fn directed<T: FftScalar, const N: usize, const INVERSE: bool>(
     mut roots: [Complex<T>; N],
 ) -> [Complex<T>; N] {
-    let mut i = 0;
-    while i < N && !INVERSE {
-        roots[i].im = negated(roots[i].im);
-        i += 1;
+    if INVERSE {
+        roots
+    } else {
+        let mut i = 0;
+        while i < N {
+            roots[i].im = negated(roots[i].im);
+            i += 1;
+        }
+        roots
     }
-    roots
 }
 
 /// Fills `out` with the n roots of order n. Symmetry improves accuracy and compile time.

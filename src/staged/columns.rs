@@ -213,10 +213,11 @@ impl<
             let [re, im] = part_offsets(lane, SPLIT_IN).map(|i| ScalarBackend(row(r)[i].get()));
             let value = Split::new(re, im);
             if r == 0 {
-                return value;
+                value
+            } else {
+                let at = 2 * (r - 1) * LANES + lane;
+                value.rotated::<INVERSE>(ScalarBackend(roots[at]), ScalarBackend(roots[at + LANES]))
             }
-            let at = 2 * (r - 1) * LANES + lane;
-            value.rotated::<INVERSE>(ScalarBackend(roots[at]), ScalarBackend(roots[at + LANES]))
         };
         let write = |k: usize, lane: usize, v: Value<T>| {
             let [re, im] = part_offsets(lane, SPLIT_OUT);
@@ -227,16 +228,17 @@ impl<
         // Writing in place needs a constant distance between rows and one layout, or LLVM
         // cannot tell that the lanes are independent.
         if FIXED && SPLIT_IN == SPLIT_OUT {
-            return butterflies::<T, R, INVERSE, LANES>(read, write);
-        }
-        let mut bins = [[MaybeUninit::uninit(); LANES]; R];
-        butterflies::<T, R, INVERSE, LANES>(read, |k, lane, v| {
-            bins[k][lane].write(v);
-        });
-        for (k, row) in bins.iter().enumerate() {
-            for (lane, v) in row.iter().enumerate() {
-                // SAFETY: Kernels write every bin.
-                write(k, lane, unsafe { v.assume_init() });
+            butterflies::<T, R, INVERSE, LANES>(read, write);
+        } else {
+            let mut bins = [[MaybeUninit::uninit(); LANES]; R];
+            butterflies::<T, R, INVERSE, LANES>(read, |k, lane, v| {
+                bins[k][lane].write(v);
+            });
+            for (k, row) in bins.iter().enumerate() {
+                for (lane, v) in row.iter().enumerate() {
+                    // SAFETY: Kernels write every bin.
+                    write(k, lane, unsafe { v.assume_init() });
+                }
             }
         }
     }

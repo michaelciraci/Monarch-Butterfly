@@ -64,7 +64,6 @@ impl<T: FftScalar, V: Vector<T>> ComplexVector for Interleaved<T, V> {
     type Scalar = T;
     const SPLIT: bool = false;
     const FUSED: bool = super::X86_FMA || crate::simd::ARM;
-    const SIGNED: bool = true;
     #[inline(always)]
     fn turn<const INVERSE: bool>(self) -> Self {
         Self::new(self.0.swap_parts().negate_alternate::<INVERSE>())
@@ -81,14 +80,18 @@ impl<T: FftScalar, V: Vector<T>> ComplexVector for Interleaved<T, V> {
     fn mul_root(self, root: Complex<T>) -> Self {
         self.product(V::splat(root.re), V::splat(root.im))
     }
+    /// The constant factors absorb the signs of the turn.
     #[inline(always)]
-    fn turned_scaled<const INVERSE: bool>(self, factor: T) -> Self {
-        Self::new(self.0.swap_parts() * V::splat(factor).negate_alternate::<INVERSE>())
-    }
-    #[inline(always)]
-    fn turned_add<const INVERSE: bool>(self, factor: T, acc: Self) -> Self {
-        let signed = V::splat(factor).negate_alternate::<INVERSE>();
-        Self::new(self.0.swap_parts().mul_add(signed, acc.0))
+    fn turned_sum<const INVERSE: bool, const K: usize>(
+        values: &[Self; K],
+        roots: &[Complex<T>; K],
+    ) -> Self {
+        let signed = |factor: T| V::splat(factor).negate_alternate::<INVERSE>();
+        let mut sum = values[0].0.swap_parts() * signed(roots[0].im);
+        for j in 1..K {
+            sum = values[j].0.swap_parts().mul_add(signed(roots[j].im), sum);
+        }
+        Self::new(sum)
     }
     #[inline(always)]
     fn turned_mul_add<const INVERSE: bool>(self, factor: T, acc: Self) -> [Self; 2] {

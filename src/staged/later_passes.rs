@@ -124,20 +124,21 @@ impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
         let plan = &Plan::new::<T>(len, W);
         let fixed =
             len * size_of::<Complex<T>>() <= FIXED_BYTES && plan.pass_count() <= MAX_FIXED + 1;
-        if !fixed {
-            return Self::Shared(SharedPasses::new::<V, W, INVERSE>(len));
-        }
-        let unused: FixedPass<T, N> = |_, _| unreachable!();
-        let mut passes = [unused; MAX_FIXED];
-        let mut s = 1;
-        while s < plan.pass_count() {
-            passes[s - 1] = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
-                Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::fixed::<N, LEVEL>(s));
-            s += 1;
-        }
-        Self::Fixed {
-            count: s - 1,
-            passes,
+        if fixed {
+            let unused: FixedPass<T, N> = |_, _| unreachable!();
+            let mut passes = [unused; MAX_FIXED];
+            let mut s = 1;
+            while s < plan.pass_count() {
+                passes[s - 1] = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
+                    Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::fixed::<N, LEVEL>(s));
+                s += 1;
+            }
+            Self::Fixed {
+                count: s - 1,
+                passes,
+            }
+        } else {
+            Self::Shared(SharedPasses::new::<V, W, INVERSE>(len))
         }
     }
 
@@ -371,37 +372,53 @@ impl<
         twiddles: &[Complex<T>],
         edges: &[Complex<T>],
     ) {
-        let mut work = [MaybeUninit::uninit(); R];
         let roots_per_group = (R - 1) * V::ROWS * W;
         assert!(len >= W);
         assert!(twiddles.len() == len / W * roots_per_group);
         debug_assert!(OVERLAP != len.is_multiple_of(W));
         assert!(!OVERLAP || edges.len() == roots_per_group);
 
-        // `chunks_exact` divides, which is slow for short transforms.
+        if W == 1 {
+            Self::run_columns::<FIXED>(data, len, twiddles);
+        } else {
+            let mut work = [MaybeUninit::uninit(); R];
+            // `chunks_exact` divides, which is slow for short transforms.
+            let mut rest = data;
+            while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
+                rest = after;
+                if OVERLAP {
+                    // For len = 6 and W = 4, read columns 2..6 before overwriting 0..4.
+                    let mut bins = [V::zero(); R];
+                    Self::read_edge(block, len, edges, &mut bins, &mut work);
+                    for (g, roots) in twiddles.chunks_exact(roots_per_group).enumerate() {
+                        Self::full_group(block, len, g, roots, &mut work);
+                    }
+                    Self::write_edge(block, len, &bins);
+                } else {
+                    for (g, roots) in twiddles.chunks_exact(roots_per_group).enumerate() {
+                        Self::full_group(block, len, g, roots, &mut work);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `run` for one lane.
+    #[inline(always)]
+    fn run_columns<const FIXED: bool>(
+        data: &mut [Complex<T>],
+        len: usize,
+        twiddles: &[Complex<T>],
+    ) {
         let mut rest = data;
         while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
             rest = after;
-            if W == 1 {
-                columns::Join::<T, R, INVERSE, SPLIT_IN, SPLIT_OUT, FIXED> {
-                    block,
-                    len,
-                    twiddles,
-                }
-                .run();
-            } else if OVERLAP {
-                // For len = 6 and W = 4, read columns 2..6 before overwriting 0..4.
-                let mut bins = [V::zero(); R];
-                Self::read_edge(block, len, edges, &mut bins, &mut work);
-                for (g, roots) in twiddles.chunks_exact(roots_per_group).enumerate() {
-                    Self::full_group(block, len, g, roots, &mut work);
-                }
-                Self::write_edge(block, len, &bins);
-            } else {
-                for (g, roots) in twiddles.chunks_exact(roots_per_group).enumerate() {
-                    Self::full_group(block, len, g, roots, &mut work);
-                }
+            columns::Join::<T, R, INVERSE, SPLIT_IN, SPLIT_OUT, FIXED> {
+                block,
+                len,
+                twiddles,
             }
+            .run();
         }
     }
 

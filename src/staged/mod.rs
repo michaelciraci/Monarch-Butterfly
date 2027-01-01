@@ -68,11 +68,7 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> Whole<T
             let plan = Plan::new::<T>(N, W);
             match plan.first {
                 FirstPass::Lanes => {
-                    with_const!(const R = plan.first_radix(); if plan.columns(N).is_multiple_of(W) {
-                        LanesPass::<T, V, W, R>::run::<INVERSE, N, false>
-                    } else {
-                        LanesPass::<T, V, W, R>::run::<INVERSE, N, true>
-                    })
+                    with_const!(const R = plan.first_radix(); LanesPass::<T, V, W, R>::run::<INVERSE, N>)
                 }
                 FirstPass::Solo => {
                     with_const!(const R = plan.first_radix(); SoloPass::<T, R>::run::<INVERSE, N>)

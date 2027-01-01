@@ -32,18 +32,18 @@ const fn with_width<
     const TILES: usize,
 >() -> Kernel<T, N> {
     with_const!(const WIDTH = N / HEIGHT; match SAMPLES {
-        1 => transform::<T, V, N, INVERSE, HEIGHT, WIDTH, 1, WIDTH, 1, TILES>,
+        1 => transform::<T, V, N, INVERSE, HEIGHT, WIDTH, 1, WIDTH, TILES>,
         2 => transform::<
             T, V, N, INVERSE, HEIGHT, WIDTH, 2,
-            { WIDTH.div_ceil(2) }, { (WIDTH - 1) % 2 + 1 }, TILES,
+            { WIDTH.div_ceil(2) }, TILES,
         >,
         4 => transform::<
             T, V, N, INVERSE, HEIGHT, WIDTH, 4,
-            { WIDTH.div_ceil(4) }, { (WIDTH - 1) % 4 + 1 }, TILES,
+            { WIDTH.div_ceil(4) }, TILES,
         >,
         8 => transform::<
             T, V, N, INVERSE, HEIGHT, WIDTH, 8,
-            { WIDTH.div_ceil(8) }, { (WIDTH - 1) % 8 + 1 }, TILES,
+            { WIDTH.div_ceil(8) }, TILES,
         >,
         _ => panic!("unexpected vector width"),
     })
@@ -135,7 +135,6 @@ fn transform<
     const WIDTH: usize,
     const SAMPLES: usize,
     const GROUPS: usize,
-    const FIRST_GROUP: usize,
     const TILES: usize,
 >(
     input: &[Complex<T>; N],
@@ -146,11 +145,12 @@ fn transform<
         assert!(HEIGHT >= SAMPLES);
         assert!(WIDTH >= 2);
         assert!(GROUPS == WIDTH.div_ceil(SAMPLES));
-        // The partial group comes first. For WIDTH = 6 and SAMPLES = 4,
-        // group 0 holds columns 0 and 1, and group 1 holds columns 2 through 5.
-        assert!(FIRST_GROUP + (GROUPS - 1) * SAMPLES == WIDTH);
         assert!(TILES == HEIGHT.div_ceil(SAMPLES));
     }
+
+    // The partial group comes first. For WIDTH = 6 and SAMPLES = 4,
+    // group 0 holds columns 0 and 1, and group 1 holds columns 2 through 5.
+    let first_group = const { (WIDTH - 1) % SAMPLES + 1 };
 
     // Transform the columns. tiles[group][tile][lane] holds SAMPLES rows of one column.
     let tiles: [[[Interleaved<T, V>; SAMPLES]; TILES]; GROUPS] = unrolled(
@@ -159,7 +159,7 @@ fn transform<
             let first_column = if group == 0 {
                 0
             } else {
-                FIRST_GROUP + SAMPLES * (group - 1)
+                first_group + SAMPLES * (group - 1)
             };
             let bins = Butterfly::<_, N, INVERSE>::run::<HEIGHT>(unrolled(
                 #[inline(always)]
@@ -169,7 +169,7 @@ fn transform<
                 #[inline(always)]
                 |row| {
                     // A single leading column has only unity twiddles.
-                    if row == 0 || (group == 0 && FIRST_GROUP == 1) {
+                    if row == 0 || (group == 0 && first_group == 1) {
                         bins[row]
                     } else {
                         twiddle::<T, V, N, INVERSE, SAMPLES>(bins[row], row, first_column)
@@ -194,10 +194,10 @@ fn transform<
             let bins = Butterfly::<_, N, INVERSE>::run::<WIDTH>(unrolled(
                 #[inline(always)]
                 |column| {
-                    if column < FIRST_GROUP {
+                    if column < first_group {
                         tiles[0][tile][column]
                     } else {
-                        let rest = column - FIRST_GROUP;
+                        let rest = column - first_group;
                         tiles[1 + rest / SAMPLES][tile][rest % SAMPLES]
                     }
                 },

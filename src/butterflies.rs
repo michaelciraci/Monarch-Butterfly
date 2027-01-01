@@ -139,7 +139,7 @@ impl<V: ComplexVector, const ROOTS: usize, const INVERSE: bool> Butterfly<V, ROO
         let [x, y] = if FUSED_RADIX3 {
             diff.turned_mul_add::<INVERSE>(root.im, even)
         } else {
-            let odd = Self::turned_sum(&[diff], &[root]);
+            let odd = V::turned_sum::<INVERSE, _>(&[diff], &[root]);
             [even + odd, even - odd]
         };
         [dc, x, y]
@@ -240,7 +240,7 @@ impl<V: ComplexVector, const ROOTS: usize, const INVERSE: bool> Butterfly<V, ROO
                 for j in 0..PAIRS {
                     even = sums[j].mul_add(roots[j].re, even);
                 }
-                let odd = Self::turned_sum(&diffs, &roots);
+                let odd = V::turned_sum::<INVERSE, _>(&diffs, &roots);
                 [even + odd, even - odd]
             },
         );
@@ -249,24 +249,6 @@ impl<V: ComplexVector, const ROOTS: usize, const INVERSE: bool> Butterfly<V, ROO
             k if k <= PAIRS => bins[k - 1][0],
             _ => bins[R - 1 - k][1],
         })
-    }
-
-    /// `turn` of the sum of `values[j] * roots[j].im`.
-    #[inline(always)]
-    fn turned_sum<const K: usize>(values: &[V; K], roots: &[Complex<V::Scalar>; K]) -> V {
-        if V::SIGNED {
-            let mut sum = values[0].turned_scaled::<INVERSE>(roots[0].im);
-            for j in 1..K {
-                sum = values[j].turned_add::<INVERSE>(roots[j].im, sum);
-            }
-            sum
-        } else {
-            let mut sum = values[0].scaled(roots[0].im);
-            for j in 1..K {
-                sum = values[j].mul_add(roots[j].im, sum);
-            }
-            sum.turn::<INVERSE>()
-        }
     }
 }
 
@@ -282,17 +264,18 @@ fn same_len<V: Copy, const FROM: usize, const TO: usize>(x: [V; FROM]) -> [V; TO
 pub(crate) fn unrolled<T: Copy, const K: usize>(mut f: impl FnMut(usize) -> T) -> [T; K] {
     const { assert!(matches!(K, 1..=31)) }
     if cfg!(debug_assertions) {
-        return from_fn(f);
+        from_fn(f)
+    } else {
+        let mut out = [f(0); K];
+        macro_rules! fill {
+            ($($i:literal),*) => { $(if K > $i { out[$i] = f($i); })* };
+        }
+        fill!(
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
+        );
+        fill!(20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30);
+        out
     }
-    let mut out = [f(0); K];
-    macro_rules! fill {
-        ($($i:literal),*) => { $(if K > $i { out[$i] = f($i); })* };
-    }
-    fill!(
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
-    );
-    fill!(20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30);
-    out
 }
 
 const fn gcd(mut a: usize, mut b: usize) -> usize {

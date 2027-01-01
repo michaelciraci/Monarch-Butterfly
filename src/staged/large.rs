@@ -84,7 +84,7 @@ impl<
             let plan = Plan::new::<T>(Self::M, W);
             match plan.first {
                 FirstPass::Lanes => {
-                    with_const!(const R = plan.first_radix(); LanesPass::<T, V, W, R>::in_place::<N, LEVEL>())
+                    with_const!(const R = plan.first_radix(); LanesPass::<T, V, W, R>::run_in_place::<N, LEVEL>)
                 }
                 FirstPass::Solo => {
                     with_const!(const R = plan.first_radix(); SoloPass::<T, R>::run_in_place)

@@ -116,16 +116,7 @@ impl<V: ComplexVector, const R: usize, const INVERSE: bool> Radix<V, R, INVERSE>
     #[inline(always)]
     fn two_stage<const P: usize, const Q: usize>(io: &mut impl Port<V>, work: &mut Work<V, R>) {
         let values = Self::columns::<P, Q>(work, |i| io.read(i));
-        for u in 0..P {
-            let bins = if u == 0 {
-                Self::join_first::<P, Q>(values)
-            } else {
-                Self::join::<P, Q>(values, u)
-            };
-            for (v, &x) in bins.iter().enumerate() {
-                io.write(v * P + u, x);
-            }
-        }
+        Self::join_all::<P, Q>(values, |k, x| io.write(k, x));
     }
 
     /// The first stage: Q transforms of length P.
