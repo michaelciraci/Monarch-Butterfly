@@ -156,9 +156,7 @@ fn transform<
     let tiles: [[[Interleaved<T, V>; SAMPLES]; TILES]; GROUPS] = unrolled(
         #[inline(always)]
         |group| {
-            let first_column = if FIRST_GROUP == SAMPLES {
-                group * SAMPLES
-            } else if group == 0 {
+            let first_column = if group == 0 {
                 0
             } else {
                 FIRST_GROUP + SAMPLES * (group - 1)
@@ -196,9 +194,7 @@ fn transform<
             let bins = Butterfly::<_, N, INVERSE>::run::<WIDTH>(unrolled(
                 #[inline(always)]
                 |column| {
-                    if FIRST_GROUP == SAMPLES {
-                        tiles[column / SAMPLES][tile][column % SAMPLES]
-                    } else if column < FIRST_GROUP {
+                    if column < FIRST_GROUP {
                         tiles[0][tile][column]
                     } else {
                         let rest = column - FIRST_GROUP;

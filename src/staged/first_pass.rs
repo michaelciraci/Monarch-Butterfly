@@ -129,11 +129,10 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
             bins
         };
         let starts = from_fn(|lane| lane * R);
-        // Transform an overlapping last group before its blocks are overwritten.
         debug_assert_eq!(OVERLAP, !blocks.is_multiple_of(W));
-        let whole = if OVERLAP { blocks / W * W } else { blocks };
+        // Transform an overlapping last group before its blocks are overwritten.
         let last = OVERLAP.then(|| run(&data[(blocks - W) * R..]));
-        for group in data[..whole * R].chunks_exact_mut(W * R) {
+        for group in data.chunks_exact_mut(W * R) {
             Self::write_rows(&run(group), group, starts);
         }
         if let Some(bins) = last {
