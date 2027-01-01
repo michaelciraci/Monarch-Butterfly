@@ -145,7 +145,7 @@ fn multiply<T: FftScalar, V: Vector<T>, const M: usize>(
     }
 }
 
-// Not inlined. Two inlined copies are up to twice as slow.
+// Not inlined, because `convolve` calls it twice.
 #[inline(never)]
 fn forward<T: FftScalar, const M: usize>(input: &[Complex<T>; M], output: &mut [Complex<T>; M]) {
     let run = const { crate::planner::kernel::<M, false, T>() };

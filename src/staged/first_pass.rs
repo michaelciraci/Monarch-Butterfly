@@ -168,32 +168,18 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
     /// Loads and transposes permute lanes. `V::ORDER` undoes both.
     #[inline(always)]
     fn read_rows(data: &[Complex<T>]) -> [V; R] {
+        const { assert!(R >= W) }
         let mut out = [V::zero(); R];
-        if R < W {
-            // One padded tile.
-            let rows: [V; W] = from_fn(|i| {
-                let mut padded = [Complex::new(T::zero(), T::zero()); W];
-                padded[..R].copy_from_slice(&data[V::ORDER[i] * R..][..R]);
-                V::load(&padded)
-            });
+        for tile in (0..R).step_by(W) {
+            // The last tile can overlap the previous one.
+            let row = tile.min(R - W);
+            let rows: [V; W] =
+                from_fn(|i| V::load(data[V::ORDER[i] * R + row..].first_chunk().unwrap()));
             let columns = V::transpose(rows.each_ref());
             for (lane, &v) in columns.iter().enumerate() {
-                if let Some(out) = out.get_mut(V::ORDER[lane]) {
+                // Always in range, but indexing spills more registers on AVX-512.
+                if let Some(out) = out.get_mut(row + V::ORDER[lane]) {
                     *out = v;
-                }
-            }
-        } else {
-            for tile in (0..R).step_by(W) {
-                // The last tile can overlap the previous one.
-                let row = tile.min(R - W);
-                let rows: [V; W] =
-                    from_fn(|i| V::load(data[V::ORDER[i] * R + row..].first_chunk().unwrap()));
-                let columns = V::transpose(rows.each_ref());
-                for (lane, &v) in columns.iter().enumerate() {
-                    // Always in range, but indexing spills more registers on AVX-512.
-                    if let Some(out) = out.get_mut(row + V::ORDER[lane]) {
-                        *out = v;
-                    }
                 }
             }
         }
