@@ -9,22 +9,18 @@ use core::mem::MaybeUninit;
 
 pub(super) type First<T, const N: usize> = fn(&[Complex<T>; N], &mut [Complex<T>; N], &[u32; N]);
 
-struct Input<'a, T: FftScalar, V, const W: usize, const R: usize> {
-    input: &'a [Complex<T>],
+struct Input<'a, T: FftScalar, V, const W: usize, const R: usize, const N: usize> {
+    input: &'a [Complex<T>; N],
     base: usize,
-    stride: usize,
     bins: Work<V, R>,
 }
-impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> Port<V>
-    for Input<'_, T, V, W, R>
+impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const N: usize> Port<V>
+    for Input<'_, T, V, W, R, N>
 {
     #[inline(always)]
     fn read(&self, r: usize) -> V {
-        V::load(
-            self.input[self.base + r * self.stride..]
-                .first_chunk()
-                .unwrap(),
-        )
+        let stride = N / R;
+        V::load(self.input[self.base + r * stride..].first_chunk().unwrap())
     }
     #[inline(always)]
     fn write(&mut self, k: usize, v: V) {
@@ -79,14 +75,13 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
             assert!(N / R >= W);
         }
         if W == 1 {
-            return columns::first_pass::<T, R, INVERSE>(input, output, blocks);
+            return columns::first_pass::<T, R, INVERSE, N>(input, output, blocks);
         }
         let columns = N / R;
         let mut work = [MaybeUninit::uninit(); R];
-        let mut port = Input::<T, V, W, R> {
+        let mut port = Input::<T, V, W, R, N> {
             input,
             base: 0,
-            stride: columns,
             bins: [MaybeUninit::uninit(); R],
         };
         for base in (0..columns).step_by(W) {
@@ -103,9 +98,18 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
         }
     }
 
-    /// The same for samples that are already in block order, always forward.
+    /// Select the in-place kernel for the first pass of a convolution.
+    pub(super) const fn in_place(len: usize) -> FirstInPlace<T> {
+        if (len / R).is_multiple_of(W) {
+            Self::run_in_place::<false>
+        } else {
+            Self::run_in_place::<true>
+        }
+    }
+
+    /// Transform blocks already in order, always forward.
     #[inline(never)]
-    pub(super) fn run_in_place(data: &mut [Complex<T>]) {
+    fn run_in_place<const OVERLAP: bool>(data: &mut [Complex<T>]) {
         if W == 1 {
             return columns::first_pass_in_place::<T, R>(data);
         }
@@ -120,8 +124,9 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
         };
         let starts = core::array::from_fn(|lane| lane * R);
         // Transform an overlapping last group before its blocks are overwritten.
-        let whole = blocks / W * W;
-        let last = (whole < blocks).then(|| run(&data[(blocks - W) * R..]));
+        debug_assert_eq!(OVERLAP, !blocks.is_multiple_of(W));
+        let whole = if OVERLAP { blocks / W * W } else { blocks };
+        let last = OVERLAP.then(|| run(&data[(blocks - W) * R..]));
         for group in data[..whole * R].chunks_exact_mut(W * R) {
             Self::write_rows(&run(group), group, starts);
         }

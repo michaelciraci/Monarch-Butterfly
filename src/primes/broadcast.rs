@@ -6,6 +6,7 @@ use crate::butterflies::unrolled;
 use crate::planner::Kernel;
 use crate::roots::{Roots, from_f64};
 use crate::simd::{MAX_LANES, parts_mut};
+use crate::with_const::with_const;
 use crate::{Complex, FftScalar, Vector};
 
 const MAX_PAIRS: usize = 15;
@@ -23,13 +24,16 @@ pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     input: &[Complex<T>; N],
     output: &mut [Complex<T>; N],
 ) {
-    // Length 3 needs the narrow registers.
     let run = const {
-        if fits(N, T::Simd::LANES) {
-            kernel::<T, T::Simd, N, INVERSE>()
-        } else {
-            kernel::<T, <T::Simd as Vector<T>>::Narrow, N, INVERSE>()
-        }
+        with_const!(const LEN = N; {
+            const PAIRS: usize = LEN / 2;
+            // Length 3 needs the narrow registers.
+            if fits(N, T::Simd::LANES) {
+                kernel::<T, T::Simd, N, INVERSE, PAIRS>()
+            } else {
+                kernel::<T, <T::Simd as Vector<T>>::Narrow, N, INVERSE, PAIRS>()
+            }
+        })
     };
     run(input, output)
 }
@@ -45,16 +49,22 @@ const fn registers(n: usize, lanes: usize) -> usize {
     (n / 2).div_ceil(lanes / 2)
 }
 
-const fn kernel<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>() -> Kernel<T, N> {
+const fn kernel<
+    T: FftScalar,
+    V: Vector<T>,
+    const N: usize,
+    const INVERSE: bool,
+    const PAIRS: usize,
+>() -> Kernel<T, N> {
     match registers(N, V::LANES) {
-        1 => transform_pairs::<T, V, N, INVERSE, 1>,
-        2 => transform_pairs::<T, V, N, INVERSE, 2>,
-        3 => transform_pairs::<T, V, N, INVERSE, 3>,
-        4 => transform_pairs::<T, V, N, INVERSE, 4>,
-        5 => transform_pairs::<T, V, N, INVERSE, 5>,
-        6 => transform_pairs::<T, V, N, INVERSE, 6>,
-        7 => transform_pairs::<T, V, N, INVERSE, 7>,
-        8 => transform_pairs::<T, V, N, INVERSE, 8>,
+        1 => transform_pairs::<T, V, N, INVERSE, PAIRS, 1>,
+        2 => transform_pairs::<T, V, N, INVERSE, PAIRS, 2>,
+        3 => transform_pairs::<T, V, N, INVERSE, PAIRS, 3>,
+        4 => transform_pairs::<T, V, N, INVERSE, PAIRS, 4>,
+        5 => transform_pairs::<T, V, N, INVERSE, PAIRS, 5>,
+        6 => transform_pairs::<T, V, N, INVERSE, PAIRS, 6>,
+        7 => transform_pairs::<T, V, N, INVERSE, PAIRS, 7>,
+        8 => transform_pairs::<T, V, N, INVERSE, PAIRS, 8>,
         _ => panic!("too many registers"),
     }
 }
@@ -65,6 +75,7 @@ fn transform_pairs<
     V: Vector<T>,
     const N: usize,
     const INVERSE: bool,
+    const PAIRS: usize,
     const REGISTERS: usize,
 >(
     input: &[Complex<T>; N],
@@ -72,7 +83,7 @@ fn transform_pairs<
 ) {
     const {
         assert!(N % 2 == 1);
-        assert!(N / 2 <= MAX_PAIRS);
+        assert!(PAIRS == N / 2 && PAIRS <= MAX_PAIRS);
         assert!(fits(N, V::LANES));
     }
     const { assert!(REGISTERS == registers(N, V::LANES)) }
@@ -81,12 +92,9 @@ fn transform_pairs<
     let mut dc = first;
     let mut even = [first; REGISTERS];
     let mut odd = [first; REGISTERS];
-    unrolled::<_, MAX_PAIRS>(
+    unrolled::<_, PAIRS>(
         #[inline(always)]
         |r| {
-            if r >= N / 2 {
-                return;
-            }
             let a = V::splat_sample(&input[r + 1]);
             let b = V::splat_sample(&input[N - 1 - r]);
             let (sum, diff) = (a + b, (a - b).swap_parts());

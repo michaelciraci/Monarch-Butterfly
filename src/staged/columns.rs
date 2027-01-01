@@ -45,14 +45,14 @@ pub(super) const fn write_twiddles<T: FftScalar>(
 
 /// Transform every column of `input` into the block that starts at its entry in `blocks`.
 #[inline(always)]
-pub(super) fn first_pass<T: FftScalar, const R: usize, const INVERSE: bool>(
-    input: &[Complex<T>],
-    output: &mut [Complex<T>],
+pub(super) fn first_pass<T: FftScalar, const R: usize, const INVERSE: bool, const N: usize>(
+    input: &[Complex<T>; N],
+    output: &mut [Complex<T>; N],
     blocks: &[u32],
 ) {
-    let columns = input.len() / R;
+    let columns = N / R;
     let split = columns > 1 && R.is_multiple_of(CHUNK);
-    let mut first = First::<T, R, INVERSE> {
+    let mut first = First::<T, R, INVERSE, N> {
         input,
         output,
         blocks,
@@ -67,7 +67,7 @@ pub(super) fn first_pass_in_place<T: FftScalar, const R: usize>(data: &mut [Comp
     let split = data.len() > R && R.is_multiple_of(CHUNK);
     for block in data.as_chunks_mut::<R>().0 {
         let input = *block;
-        let mut first = First::<T, R, false> {
+        let mut first = First::<T, R, false, R> {
             input: &input,
             output: block,
             blocks: &[0],
@@ -143,17 +143,19 @@ const fn loop_width(remaining: usize, radix: usize, split: bool) -> usize {
     }
 }
 
-struct First<'a, T, const R: usize, const INVERSE: bool> {
-    input: &'a [Complex<T>],
-    output: &'a mut [Complex<T>],
+struct First<'a, T, const R: usize, const INVERSE: bool, const N: usize> {
+    input: &'a [Complex<T>; N],
+    output: &'a mut [Complex<T>; N],
     blocks: &'a [u32],
     split: bool,
 }
 
-impl<T: FftScalar, const R: usize, const INVERSE: bool> Pass for First<'_, T, R, INVERSE> {
+impl<T: FftScalar, const R: usize, const INVERSE: bool, const N: usize> Pass
+    for First<'_, T, R, INVERSE, N>
+{
     #[inline(always)]
     fn run_columns<const LANES: usize>(&mut self, column: usize) {
-        let stride = self.input.len() / R;
+        let stride = N / R;
         assert!(column + LANES <= stride);
         let blocks: &[u32; LANES] = self.blocks[column..].first_chunk().unwrap();
         let mut re = [[MaybeUninit::uninit(); R]; LANES];
@@ -170,7 +172,7 @@ impl<T: FftScalar, const R: usize, const INVERSE: bool> Pass for First<'_, T, R,
         );
         for lane in 0..LANES {
             // The minimum shows LLVM that the block fits.
-            let start = (blocks[lane] as usize).min(self.output.len() - R);
+            let start = (blocks[lane] as usize).min(N - R);
             let block = parts_mut(&mut self.output[start..][..R]);
             for k in 0..R {
                 let [a, b] = part_offsets(k, self.split);
