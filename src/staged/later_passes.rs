@@ -365,54 +365,54 @@ impl<
         while let Some((block, after)) = rest.split_at_mut_checked(len * R) {
             rest = after;
             if W == 1 {
-                let join = columns::Join::<T, R, INVERSE> {
+                columns::Join::<T, R, INVERSE> {
                     block,
                     len,
                     twiddles,
                     split_in: SPLIT_IN,
                     split_out: SPLIT_OUT,
                     fixed: FIXED,
-                };
-                join.run();
-                continue;
-            }
-            let mut bins = [V::zero(); R];
+                }
+                .run();
+            } else {
+                let mut bins = [V::zero(); R];
 
-            // For len = 6 and W = 4, read columns 2..6 before overwriting 0..4.
-            if OVERLAP {
-                let mut edge = Group::<T, V, W, R, INVERSE, false, false, R> {
-                    block,
-                    column: len - W,
-                    stride: len,
-                    roots: edges.as_chunks::<W>().0,
-                    bins: &mut bins,
-                };
-                Radix::<V, R, INVERSE>::run(&mut edge, &mut work);
-            }
+                // For len = 6 and W = 4, read columns 2..6 before overwriting 0..4.
+                if OVERLAP {
+                    let mut edge = Group::<T, V, W, R, INVERSE, false, false, R> {
+                        block,
+                        column: len - W,
+                        stride: len,
+                        roots: edges.as_chunks::<W>().0,
+                        bins: &mut bins,
+                    };
+                    Radix::<V, R, INVERSE>::run(&mut edge, &mut work);
+                }
 
-            // Keep one loop for all full groups. Splitting by edge type can
-            // duplicate large radix kernels in the generated code.
-            for (g, roots) in twiddles.chunks_exact(roots_per_group).enumerate() {
-                let mut port = Group::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, 0> {
-                    block,
-                    column: g * W,
-                    stride: len,
-                    roots: roots.as_chunks::<W>().0,
-                    bins: &mut [],
-                };
-                Radix::<V, R, INVERSE>::run(&mut port, &mut work);
-            }
+                // Keep one loop for all full groups. Splitting by edge type can
+                // duplicate large radix kernels in the generated code.
+                for (g, roots) in twiddles.chunks_exact(roots_per_group).enumerate() {
+                    let mut port = Group::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, 0> {
+                        block,
+                        column: g * W,
+                        stride: len,
+                        roots: roots.as_chunks::<W>().0,
+                        bins: &mut [],
+                    };
+                    Radix::<V, R, INVERSE>::run(&mut port, &mut work);
+                }
 
-            if OVERLAP {
-                let mut edge = Group::<T, V, W, R, INVERSE, false, false, 0> {
-                    block,
-                    column: len - W,
-                    stride: len,
-                    roots: &[],
-                    bins: &mut [],
-                };
-                for (r, &v) in bins.iter().enumerate() {
-                    edge.write(r, v);
+                if OVERLAP {
+                    let mut edge = Group::<T, V, W, R, INVERSE, false, false, 0> {
+                        block,
+                        column: len - W,
+                        stride: len,
+                        roots: &[],
+                        bins: &mut [],
+                    };
+                    for (r, &v) in bins.iter().enumerate() {
+                        edge.write(r, v);
+                    }
                 }
             }
         }
