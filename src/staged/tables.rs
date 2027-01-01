@@ -42,32 +42,34 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
             let (full, partial) = root_counts(len, radix, W, V::ROWS);
             let (mut groups, rest) = twiddles.split_at_mut(full);
             twiddles = rest;
-            let (edge, rest) = edges.split_at_mut(partial);
-            edges = rest;
 
             if W == 1 {
                 let split = plan.can_split_after(s - 1, W) || plan.can_split_after(s, W);
                 columns::write_twiddles(groups, roots, len, radix, step, split);
-                groups = &mut [];
-            }
-            let mut base = 0;
-            while !groups.is_empty() {
-                let (group, rest) = groups.split_at_mut(W * V::ROWS * (radix - 1));
-                write_group::<T, V, W>(group, roots, base, step);
-                groups = rest;
-                base += W;
-            }
-            if len < W {
-                // `run_short` arranges these.
-                let mut i = 0;
-                while i < partial {
-                    let (r, column) = (1 + i / len, i % len);
-                    edge[i] = roots[column * r * step];
-                    i += 1;
+            } else {
+                let group_size = W * V::ROWS * (radix - 1);
+                let mut base = 0;
+                while !groups.is_empty() {
+                    let (group, rest) = groups.split_at_mut(group_size);
+                    write_group::<T, V, W>(group, roots, base, step);
+                    groups = rest;
+                    base += W;
                 }
-            } else if partial > 0 {
-                // The last group repeats columns from the previous one.
-                write_group::<T, V, W>(edge, roots, len - W, step);
+
+                let (edge, rest) = edges.split_at_mut(partial);
+                edges = rest;
+                if len < W {
+                    // `run_short` arranges these.
+                    let mut i = 0;
+                    while i < partial {
+                        let (r, column) = (1 + i / len, i % len);
+                        edge[i] = roots[column * r * step];
+                        i += 1;
+                    }
+                } else if partial > 0 {
+                    // The last group repeats columns from the previous one.
+                    write_group::<T, V, W>(edge, roots, len - W, step);
+                }
             }
             len *= radix;
             s += 1;
