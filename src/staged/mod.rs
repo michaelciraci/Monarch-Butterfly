@@ -81,7 +81,7 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> Whole<T
             }
         };
         let tables = T::tables::<V, W, N, 0>();
-        let later = const { &LaterPasses::<T, N>::new::<V, W, INVERSE>() };
+        let later = const { &LaterPasses::<T, N>::new::<V, W, INVERSE, 0>() };
         first(x, y, &tables.blocks);
         later.run(tables, y);
     }

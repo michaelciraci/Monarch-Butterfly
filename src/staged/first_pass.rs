@@ -2,6 +2,7 @@
 use super::columns;
 use super::lanes::StageVector;
 use super::radix::{Port, Radix, Work, written};
+use super::tables::StagedTables;
 use crate::primes::Column;
 use crate::{Complex, FftScalar};
 use core::marker::PhantomData;
@@ -100,17 +101,20 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
     }
 
     /// Select the in-place kernel for the first pass of a convolution.
-    pub(super) const fn in_place(len: usize) -> FirstInPlace<T> {
-        if (len / R).is_multiple_of(W) {
-            Self::run_in_place::<false>
+    pub(super) const fn in_place<const N: usize, const LEVEL: usize>() -> FirstInPlace<T> {
+        if (StagedTables::<T, V, W, N, LEVEL>::LEN / R).is_multiple_of(W) {
+            Self::run_in_place::<N, LEVEL, false>
         } else {
-            Self::run_in_place::<true>
+            Self::run_in_place::<N, LEVEL, true>
         }
     }
 
     /// Transform blocks already in order, always forward.
     #[inline(never)]
-    fn run_in_place<const OVERLAP: bool>(data: &mut [Complex<T>]) {
+    fn run_in_place<const N: usize, const LEVEL: usize, const OVERLAP: bool>(
+        data: &mut [Complex<T>],
+    ) {
+        let data = &mut data[..const { StagedTables::<T, V, W, N, LEVEL>::LEN }];
         if W == 1 {
             return columns::first_pass_in_place::<T, R>(data);
         }
