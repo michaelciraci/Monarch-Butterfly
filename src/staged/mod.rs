@@ -89,7 +89,7 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> Whole<T
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FftRoots, simd::ScalarBackend};
+    use crate::FftRoots;
 
     // Covers padded, overlapping and whole vectors, and is small enough for Miri.
     #[test]
@@ -104,7 +104,7 @@ mod tests {
             let mut one_lane = y;
             transform::<f64, N, INVERSE>(&x, &mut y);
             transform::<f32, N, INVERSE>(&single, &mut y32);
-            Whole::<f64, Split<f64, ScalarBackend<f64>>, 1, N>::run::<INVERSE>(&x, &mut one_lane);
+            Whole::<f64, Split<f64, f64>, 1, N>::run::<INVERSE>(&x, &mut one_lane);
             for k in 0..N {
                 let mut sum = Complex::new(0.0, 0.0);
                 for (i, &z) in x.iter().enumerate() {

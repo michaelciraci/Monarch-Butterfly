@@ -4,7 +4,7 @@
 //! constant length. Between passes, every `CHUNK` samples can keep their real parts
 //! before their imaginary parts, so that vectors load and store without shuffles.
 use super::radix::{Port, Radix};
-use crate::simd::{ScalarBackend, Split, parts, parts_mut};
+use crate::simd::{Split, parts, parts_mut};
 use crate::{Complex, FftScalar};
 use core::cell::Cell;
 use core::mem::MaybeUninit;
@@ -163,11 +163,11 @@ impl<T: FftScalar, const R: usize, const INVERSE: bool, const N: usize> Pass
         butterflies::<T, R, INVERSE, LANES>(
             |r, lane| {
                 let row = &self.input[r * stride + column..][..LANES];
-                Split::new(ScalarBackend(row[lane].re), ScalarBackend(row[lane].im))
+                Split::new(row[lane].re, row[lane].im)
             },
             |k, lane, v| {
-                re[lane][k].write(v.re.0);
-                im[lane][k].write(v.im.0);
+                re[lane][k].write(v.re);
+                im[lane][k].write(v.im);
             },
         );
         for lane in 0..LANES {
@@ -210,19 +210,19 @@ impl<
         };
 
         let read = |r: usize, lane: usize| {
-            let [re, im] = part_offsets(lane, SPLIT_IN).map(|i| ScalarBackend(row(r)[i].get()));
+            let [re, im] = part_offsets(lane, SPLIT_IN).map(|i| row(r)[i].get());
             let value = Split::new(re, im);
             if r == 0 {
                 value
             } else {
                 let at = 2 * (r - 1) * LANES + lane;
-                value.rotated::<INVERSE>(ScalarBackend(roots[at]), ScalarBackend(roots[at + LANES]))
+                value.rotated::<INVERSE>(roots[at], roots[at + LANES])
             }
         };
         let write = |k: usize, lane: usize, v: Value<T>| {
             let [re, im] = part_offsets(lane, SPLIT_OUT);
-            row(k)[re].set(v.re.0);
-            row(k)[im].set(v.im.0);
+            row(k)[re].set(v.re);
+            row(k)[im].set(v.im);
         };
 
         // Writing in place needs a constant distance between rows and one layout, or LLVM
@@ -270,7 +270,7 @@ fn butterflies<T: FftScalar, const R: usize, const INVERSE: bool, const LANES: u
     }
 }
 
-type Value<T> = Split<T, ScalarBackend<T>>;
+type Value<T> = Split<T, T>;
 
 struct Lane<Read, Write> {
     read: Read,
