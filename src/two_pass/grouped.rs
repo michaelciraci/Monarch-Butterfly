@@ -2,7 +2,7 @@
 use super::schedule::height;
 use crate::butterflies::{Butterfly, unrolled};
 use crate::planner::Kernel;
-use crate::roots::scalar_twiddle;
+use crate::roots::{scalar_twiddle, spread_all};
 use crate::simd::interleaved::{Interleaved, load, store};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, Vector};
@@ -94,18 +94,8 @@ pub(super) fn twiddle<
         #[inline(always)]
         |i| scalar_twiddle::<N, INVERSE, T>(row * (start + i)),
     );
-    let roots = load::<T, V, SAMPLES>(&roots);
-    let re = roots.pick(
-        roots,
-        #[inline(always)]
-        |i| i & !1,
-    );
-    let im = roots.pick(
-        roots,
-        #[inline(always)]
-        |i| i | 1,
-    );
-    value.product(re, im)
+    let [re, im] = spread_all(&roots);
+    value.signed_product(load::<T, V, SAMPLES>(&re), load::<T, V, SAMPLES>(&im))
 }
 
 /// Slide the final tile back to keep a full register inside the matrix.
