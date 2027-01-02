@@ -101,42 +101,6 @@ pub(crate) const fn lane_order(i: usize, lanes: usize, half: usize) -> usize {
     i / half * run + i % half / run * (lanes / 2) + i % run
 }
 
-/// `Float::mul_add` runs in software without num-traits/std.
-macro_rules! fused_mul_add {
-    ($x86:ident, $set:ident, $get:ident, $neon:ident, $dup:ident) => {
-        #[cfg(not(any(
-            all(target_arch = "x86_64", target_feature = "fma"),
-            all(target_arch = "aarch64", target_feature = "neon")
-        )))]
-        #[inline(always)]
-        fn fused_mul_add(self, b: Self, c: Self) -> Self {
-            if Self::Simd::LANES == 1 {
-                // LLVM can fuse these in f64.
-                self.algebraic_mul(b).algebraic_add(c)
-            } else {
-                self * b + c
-            }
-        }
-
-        #[cfg(all(target_arch = "x86_64", target_feature = "fma"))]
-        #[inline(always)]
-        fn fused_mul_add(self, b: Self, c: Self) -> Self {
-            use core::arch::x86_64::*;
-            // SAFETY: the target has FMA.
-            unsafe { $get($x86($set(self), $set(b), $set(c))) }
-        }
-
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        #[inline(always)]
-        fn fused_mul_add(self, b: Self, c: Self) -> Self {
-            use core::arch::aarch64::*;
-            // SAFETY: the target has NEON.
-            unsafe { $neon::<0>(c, self, $dup(b)) }
-        }
-    };
-}
-pub(crate) use fused_mul_add;
-
 /// Interleaved real and imaginary parts in memory order.
 #[inline(always)]
 pub(crate) fn parts<T: FftScalar>(x: &[Complex<T>]) -> &[T] {

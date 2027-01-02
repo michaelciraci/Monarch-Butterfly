@@ -16,21 +16,17 @@ pub trait Arithmetic: Statics + Float {
     /// At most four complex samples for short two-pass matrices.
     type Compact: Vector<Self>;
 
-    /// These let the compiler reorder operations, for f64 only.
-    fn algebraic_add(self, rhs: Self) -> Self {
-        self + rhs
-    }
+    /// These let the compiler reorder and fuse operations.
+    fn algebraic_add(self, rhs: Self) -> Self;
+    fn algebraic_sub(self, rhs: Self) -> Self;
+    fn algebraic_mul(self, rhs: Self) -> Self;
 
-    fn algebraic_sub(self, rhs: Self) -> Self {
-        self - rhs
+    /// `self * b + c`, which LLVM can fuse. `Float::mul_add` runs in software without
+    /// num-traits/std.
+    #[inline(always)]
+    fn fused_mul_add(self, b: Self, c: Self) -> Self {
+        self.algebraic_mul(b).algebraic_add(c)
     }
-
-    fn algebraic_mul(self, rhs: Self) -> Self {
-        self * rhs
-    }
-
-    /// `self * b + c`, fused where the target can.
-    fn fused_mul_add(self, b: Self, c: Self) -> Self;
 }
 
 impl Arithmetic for f32 {
@@ -39,13 +35,20 @@ impl Arithmetic for f32 {
     type Simd = simd::F32;
     type Compact = simd::CompactF32;
 
-    simd::fused_mul_add!(
-        _mm_fmadd_ss,
-        _mm_set_ss,
-        _mm_cvtss_f32,
-        vfmas_lane_f32,
-        vdup_n_f32
-    );
+    #[inline(always)]
+    fn algebraic_add(self, rhs: Self) -> Self {
+        f32::algebraic_add(self, rhs)
+    }
+
+    #[inline(always)]
+    fn algebraic_sub(self, rhs: Self) -> Self {
+        f32::algebraic_sub(self, rhs)
+    }
+
+    #[inline(always)]
+    fn algebraic_mul(self, rhs: Self) -> Self {
+        f32::algebraic_mul(self, rhs)
+    }
 }
 
 impl Arithmetic for f64 {
@@ -53,14 +56,6 @@ impl Arithmetic for f64 {
     const SQRT3_OVER_2: Self = trig_const::sqrt(3.0) / 2.0;
     type Simd = simd::F64;
     type Compact = Self::Simd;
-
-    simd::fused_mul_add!(
-        _mm_fmadd_sd,
-        _mm_set_sd,
-        _mm_cvtsd_f64,
-        vfmad_lane_f64,
-        vdup_n_f64
-    );
 
     #[inline(always)]
     fn algebraic_add(self, rhs: Self) -> Self {

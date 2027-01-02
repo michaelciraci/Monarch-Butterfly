@@ -71,27 +71,6 @@ impl Step {
     }
 }
 
-/// Turns the choices for pass s into const arguments.
-macro_rules! with_pass {
-    (const $R:ident, $SPLIT_IN:ident, $SPLIT_OUT:ident, $OVERLAP:ident = $plan:expr, $s:expr; $body:expr) => {{
-        let split_in = V::SPLIT && $plan.can_split_after($s - 1, W);
-        let split_out = V::SPLIT && $plan.can_split_after($s, W);
-        let overlap = !$plan.length_before($s).is_multiple_of(W);
-        with_const!(const $R = $plan.radix($s); match (split_in, split_out, overlap) {
-            (true, true, false) => with_pass!(@const $SPLIT_IN = true, $SPLIT_OUT = true, $OVERLAP = false; $body),
-            (true, false, false) => with_pass!(@const $SPLIT_IN = true, $SPLIT_OUT = false, $OVERLAP = false; $body),
-            (false, true, false) => with_pass!(@const $SPLIT_IN = false, $SPLIT_OUT = true, $OVERLAP = false; $body),
-            (false, false, false) => with_pass!(@const $SPLIT_IN = false, $SPLIT_OUT = false, $OVERLAP = false; $body),
-            (false, false, true) => with_pass!(@const $SPLIT_IN = false, $SPLIT_OUT = false, $OVERLAP = true; $body),
-            _ => panic!("split passes need whole vectors"),
-        })
-    }};
-    (@const $($NAME:ident = $value:literal),*; $body:expr) => {{
-        $(const $NAME: bool = $value;)*
-        $body
-    }};
-}
-
 impl<T: FftScalar> LaterPasses<T> {
     pub(super) const fn new<
         V: StageVector<T, W>,
@@ -111,8 +90,28 @@ impl<T: FftScalar> LaterPasses<T> {
         let mut s = 1;
         while s < plan.pass_count() {
             step = step.next(plan.radix(s), W, V::ROWS);
-            let pass = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
-                Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::kernel::<N, LEVEL>(s, step.len, fixed));
+            let len = step.len;
+            let split_in = V::SPLIT && plan.can_split_after(s - 1, W);
+            let split_out = V::SPLIT && plan.can_split_after(s, W);
+            let overlap = !len.is_multiple_of(W);
+            let pass = with_const!(const R = plan.radix(s); match (split_in, split_out, overlap) {
+                (true, true, false) => {
+                    Pass::<T, V, W, R, INVERSE, true, true, false>::kernel::<N, LEVEL>(s, len, fixed)
+                }
+                (true, false, false) => {
+                    Pass::<T, V, W, R, INVERSE, true, false, false>::kernel::<N, LEVEL>(s, len, fixed)
+                }
+                (false, true, false) => {
+                    Pass::<T, V, W, R, INVERSE, false, true, false>::kernel::<N, LEVEL>(s, len, fixed)
+                }
+                (false, false, false) => {
+                    Pass::<T, V, W, R, INVERSE, false, false, false>::kernel::<N, LEVEL>(s, len, fixed)
+                }
+                (false, false, true) => {
+                    Pass::<T, V, W, R, INVERSE, false, false, true>::kernel::<N, LEVEL>(s, len, fixed)
+                }
+                _ => panic!("split passes need whole vectors"),
+            });
             steps[s - 1] = (pass, step);
             if !fixed && step.joined <= limit {
                 early = s;
@@ -230,8 +229,8 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize, const I
     }
 }
 
-/// One pass of radix R on W columns at a time. SPLIT_IN, SPLIT_OUT and OVERLAP come
-/// from `with_pass`.
+/// One pass of radix R on W columns at a time. SPLIT_IN, SPLIT_OUT and OVERLAP are
+/// chosen in `LaterPasses::new`.
 struct Pass<
     T,
     V,
