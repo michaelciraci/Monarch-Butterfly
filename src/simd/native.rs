@@ -52,6 +52,13 @@ macro_rules! vector {
                 // SAFETY: As above.
                 unsafe { core::mem::transmute::<$register, [$scalar; $lanes]>(self.0) }
             }
+            $(
+            /// Pair the low and high 128-bit halves of two AVX registers.
+            #[inline(always)]
+            fn pair_halves(self, other: Self) -> (Self, Self) {
+                // SAFETY: As for `mul_add`.
+                unsafe { (Self($low_half(self.0, other.0)), Self($high_half(self.0, other.0))) }
+            })?
         }
 
         impl Vector<$scalar> for $name {
@@ -130,11 +137,6 @@ macro_rules! vector {
                 let rows = rows.first_chunk().expect("one row per sample");
                 *$samples(*rows).first_chunk().unwrap()
             }
-            $(#[inline(always)]
-            fn pair_halves(self, other: Self) -> (Self, Self) {
-                // SAFETY: As for `mul_add`.
-                unsafe { (Self($low_half(self.0, other.0)), Self($high_half(self.0, other.0))) }
-            })?
         }
     };
 }

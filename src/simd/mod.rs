@@ -67,11 +67,6 @@ pub trait Vector<T: Arithmetic>:
 
     /// Alternates the lanes of two vectors, within each 128-bit chunk.
     fn interleave(self, other: Self) -> (Self, Self);
-    /// Pairs the low 128-bit halves of two vectors, and the high ones.
-    #[inline(always)]
-    fn pair_halves(self, other: Self) -> (Self, Self) {
-        (self, other)
-    }
     /// Lane j of row i becomes lane i of row j.
     fn transpose<const R: usize>(rows: [Self; R]) -> [Self; R];
     /// `transpose` for rows of samples, which take two lanes each.
