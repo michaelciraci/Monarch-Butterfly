@@ -107,6 +107,10 @@ mod tests {
             transform::<f64, N, INVERSE>(&x, &mut y);
             transform::<f32, N, INVERSE>(&single, &mut y32);
             Whole::<f64, Split<f64, f64>, 1, N>::run::<INVERSE>(&x, &mut one_lane);
+            // Too slow for Miri, which only has to run the kernels.
+            if cfg!(miri) {
+                return;
+            }
             for k in 0..N {
                 let mut sum = Complex::new(0.0, 0.0);
                 for (i, &z) in x.iter().enumerate() {

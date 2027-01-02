@@ -1,50 +1,52 @@
-//! Select const-generic FFT lengths before compilation. Keeping each build
-//! to at most 20 sizes bounds compiler memory for both tests and benchmarks.
-pub const fn sizes(default: &str) -> ([usize; 20], usize) {
-    let spec = match option_env!("FFT_SIZES") {
-        Some(s) => s,
-        None => default,
-    };
-    // Even unused slots must be valid const arguments for the FFT.
-    let mut lengths = [1; 20];
-    let mut count = 0;
-    let mut n = 0;
-    let mut i = 0;
-    while i <= spec.len() {
-        if i == spec.len() || spec.as_bytes()[i] == b',' {
-            assert!(n > 0, "FFT_SIZES expects positive lengths");
-            assert!(count < lengths.len(), "select at most 20 lengths per build");
-            lengths[count] = n;
-            count += 1;
-            n = 0;
-        } else {
-            let digit = spec.as_bytes()[i];
-            assert!(
-                digit.is_ascii_digit(),
-                "FFT_SIZES expects a comma-separated list"
-            );
-            n = n * 10 + (digit - b'0') as usize;
-            assert!(n <= 65536, "FFT_SIZES allows lengths up to 65536");
+use monarch_butterfly::{Complex, FftScalar, fft, ifft};
+use rustfft::{FftNum, FftPlanner};
+use std::iter::Sum;
+
+/// Checks `fft` and `ifft` of one length, in f32 and f64.
+macro_rules! compare_with_rustfft {
+    ($name:ident, $n:literal) => {
+        #[test]
+        fn $name() {
+            crate::support::compare::<$n, f32>(2e-6);
+            crate::support::compare::<$n, f64>(1e-14);
         }
-        i += 1;
-    }
-    (lengths, count)
+    };
+}
+pub(crate) use compare_with_rustfft;
+
+pub fn compare<const N: usize, T: FftScalar + FftNum + Sum>(tolerance: T) {
+    let number = |i| T::from_usize(i).unwrap();
+    let input: Vec<_> = (0..N)
+        .map(|i| Complex::new(number(i * 13 % 31), number((i * i + 1) % 17)))
+        .collect();
+    let mut output = vec![Complex::from(T::nan()); N];
+
+    fft::<N, T>(&input, &mut output);
+    let mut expected = input.clone();
+    FftPlanner::new().plan_fft_forward(N).process(&mut expected);
+    let error = relative_error(&output, &expected);
+    assert!(
+        error < tolerance,
+        "fft error {error:?}, limit {tolerance:?}"
+    );
+
+    output.fill(Complex::from(T::nan()));
+    ifft::<N, T>(&input, &mut output);
+    let mut expected = input.clone();
+    FftPlanner::new().plan_fft_inverse(N).process(&mut expected);
+    let error = relative_error(&output, &expected);
+    assert!(
+        error < tolerance,
+        "ifft error {error:?}, limit {tolerance:?}"
+    );
 }
 
-macro_rules! for_sizes {
-    ($default:literal, $run:ident $(, $arg:expr)*) => {{
-        const SELECTION: ([usize; 20], usize) = support::sizes($default);
-        macro_rules! at {
-            ($i:literal) => {
-                if $i < SELECTION.1 {
-                    $run::<{ SELECTION.0[$i] }>($($arg),*);
-                }
-            };
-        }
-        at!(0); at!(1); at!(2); at!(3); at!(4);
-        at!(5); at!(6); at!(7); at!(8); at!(9);
-        at!(10); at!(11); at!(12); at!(13); at!(14);
-        at!(15); at!(16); at!(17); at!(18); at!(19);
-    }};
+fn relative_error<T: FftScalar + Sum>(actual: &[Complex<T>], expected: &[Complex<T>]) -> T {
+    let wrong: T = actual
+        .iter()
+        .zip(expected)
+        .map(|(a, b)| (a - b).norm_sqr())
+        .sum();
+    let total: T = expected.iter().map(|x| x.norm_sqr()).sum();
+    (wrong / total).sqrt()
 }
-pub(crate) use for_sizes;

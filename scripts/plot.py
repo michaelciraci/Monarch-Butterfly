@@ -1,5 +1,5 @@
 # Usage:
-#   scripts/all-sizes.sh bench --features fftw > m5.txt
+#   scripts/all-sizes.sh --features fftw > m5.txt
 #   uv run --with matplotlib,pandas scripts/plot.py m5.txt "Apple M5" assets/m5.svg
 import sys
 
@@ -8,8 +8,8 @@ import pandas as pd
 
 source, machine, output = sys.argv[1:]
 libraries = ["Monarch", "RustFFT", "FFTW"]
-columns = ["size", "type", "direction", *libraries]
-rows = pd.read_csv(source, sep=r"\s+", comment="#", names=columns, usecols=range(6))
+columns = ["size", "type", "direction", "Monarch", "RustFFT", "ratio", "FFTW"]
+rows = pd.read_csv(source, sep=r"\s+", comment="#", names=columns, usecols=range(7))
 rows = rows.query("type == 'f32' and direction == 'Forward'")
 times = rows.groupby("size")[libraries].median()
 relative = times.div(times.Monarch, axis=0)

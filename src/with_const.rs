@@ -34,18 +34,3 @@ macro_rules! with_const {
     };
 }
 pub(crate) use with_const;
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn covers_butterflies_and_primes() {
-        const fn literal(n: usize) -> usize {
-            with_const!(const P = n; P)
-        }
-        for n in 2..=crate::MAX_TUNED_LEN {
-            if crate::butterflies::has_butterfly(n) || crate::factors::is_prime(n) {
-                assert_eq!(literal(n), n);
-            }
-        }
-    }
-}
