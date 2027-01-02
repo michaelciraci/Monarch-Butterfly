@@ -1,14 +1,12 @@
 //! Choose the cheapest sequence of FFT passes at compile time.
 use super::columns::CHUNK;
 use super::cost::{CostModel, has_solo};
+use super::padded::{MAX_PADDED_LEN, padded_len};
 use super::radix::supports_single_pass;
 use crate::Complex;
-use crate::factors::is_prime;
+use crate::factors::{is_prime, largest_factor};
 
 pub(super) const MAX_PASSES: usize = 16;
-
-// Nested large primes. Five levels cover every length up to 20,000.
-const LEVELS: usize = 5;
 
 #[derive(Copy, Clone)]
 pub struct Plan {
@@ -58,18 +56,20 @@ pub enum FirstPass {
     /// Use Rader's algorithm for prime column heights above `MAX_TUNED_LEN`.
     /// For 422 samples, each of the two 211-point FFTs uses a 210-point convolution.
     Large,
+    /// The same with a longer convolution, if the column height less one is a slow length.
+    /// For 2879 samples, 2878 = 2 * 1439 is slow, so the convolution takes 6144 points.
+    Padded,
 }
 
 impl Plan {
     /// Find the cheapest plan for this FFT.
     pub const fn try_new(fft_len: usize, lanes: usize, sample_bytes: usize) -> Option<Self> {
-        Self::nested(
+        Self::cheapest(
             fft_len,
             CostModel {
                 lanes,
                 bytes: sample_bytes,
             },
-            LEVELS,
         )
     }
 
@@ -80,11 +80,11 @@ impl Plan {
 
     /// Block lengths must divide the FFT length. Try shorter blocks first
     /// so we can reuse their cheapest plans.
-    const fn nested(fft_len: usize, model: CostModel, remaining_levels: usize) -> Option<Self> {
+    const fn cheapest(fft_len: usize, model: CostModel) -> Option<Self> {
         let mut plans = PartialPlans::new();
         let mut previous = 1;
         while let Some(block_len) = next_divisor(fft_len, previous) {
-            let first = PartialPlan::best_first_pass(fft_len, block_len, model, remaining_levels);
+            let first = PartialPlan::best_first_pass(fft_len, block_len, model);
             let best = plans.record_best(block_len, first, model);
             if block_len == fft_len {
                 return plans.reconstruct(best);
@@ -263,13 +263,8 @@ impl PartialPlan {
     }
 
     /// For 22 points this returns None. The planner can still join two 11-point blocks.
-    const fn best_first_pass(
-        fft_len: usize,
-        radix: usize,
-        model: CostModel,
-        remaining_levels: usize,
-    ) -> Option<Self> {
-        use FirstPass::{Lanes, Large, Solo};
+    const fn best_first_pass(fft_len: usize, radix: usize, model: CostModel) -> Option<Self> {
+        use FirstPass::{Lanes, Large, Padded, Solo};
 
         let mut best = None;
         let columns = fft_len / radix;
@@ -281,16 +276,32 @@ impl PartialPlan {
             let solo = Self::first(radix, Solo, model.solo_pass(radix));
             best = Some(solo.choose_cheaper(best));
         }
-        // Rader needs an inner FFT of length radix - 1.
-        if radix > crate::MAX_TUNED_LEN
-            && remaining_levels > 0
-            && is_prime(radix)
-            && let Some(inner) = Plan::nested(radix - 1, model, remaining_levels - 1)
-        {
-            Some(Self::first(radix, Large, model.large_pass(inner.cost)))
-        } else {
-            best
+        if radix > crate::MAX_TUNED_LEN && is_prime(radix) {
+            if largest_factor(radix - 1) <= crate::MAX_TUNED_LEN {
+                best = Self::rader(radix, Large, radix - 1, model);
+            }
+            let len = padded_len(radix);
+            if len <= MAX_PADDED_LEN
+                && let Some(padded) = Self::rader(radix, Padded, len, model)
+            {
+                best = Some(padded.choose_cheaper(best));
+            }
         }
+        best
+    }
+
+    /// Rader's algorithm with a convolution of length `len`.
+    const fn rader(
+        radix: usize,
+        strategy: FirstPass,
+        len: usize,
+        model: CostModel,
+    ) -> Option<Self> {
+        let Some(inner) = Plan::cheapest(len, model) else {
+            return None;
+        };
+        let cost = model.rader_pass(radix, len, inner.cost);
+        Some(Self::first(radix, strategy, cost))
     }
 
     const fn join(self, input_index: usize, radix: usize, model: CostModel) -> Self {

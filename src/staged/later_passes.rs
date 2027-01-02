@@ -77,9 +77,9 @@ impl<T: FftScalar> LaterPasses<T> {
         const W: usize,
         const N: usize,
         const INVERSE: bool,
-        const LEVEL: usize,
+        const INNER: bool,
     >() -> Self {
-        let n = StagedTables::<T, V, W, N, LEVEL>::LEN;
+        let n = StagedTables::<T, V, W, N, INNER>::LEN;
         let plan = &Plan::new::<T>(n, W);
         let mut step = Step::first(plan);
         let unused: PassFn<T> = |_, _, _, _| unreachable!();
@@ -96,19 +96,19 @@ impl<T: FftScalar> LaterPasses<T> {
             let overlap = !len.is_multiple_of(W);
             let pass = with_const!(const R = plan.radix(s); match (split_in, split_out, overlap) {
                 (true, true, false) => {
-                    Pass::<T, V, W, R, INVERSE, true, true, false>::kernel::<N, LEVEL>(s, len, fixed)
+                    Pass::<T, V, W, R, INVERSE, true, true, false>::kernel::<N, INNER>(s, len, fixed)
                 }
                 (true, false, false) => {
-                    Pass::<T, V, W, R, INVERSE, true, false, false>::kernel::<N, LEVEL>(s, len, fixed)
+                    Pass::<T, V, W, R, INVERSE, true, false, false>::kernel::<N, INNER>(s, len, fixed)
                 }
                 (false, true, false) => {
-                    Pass::<T, V, W, R, INVERSE, false, true, false>::kernel::<N, LEVEL>(s, len, fixed)
+                    Pass::<T, V, W, R, INVERSE, false, true, false>::kernel::<N, INNER>(s, len, fixed)
                 }
                 (false, false, false) => {
-                    Pass::<T, V, W, R, INVERSE, false, false, false>::kernel::<N, LEVEL>(s, len, fixed)
+                    Pass::<T, V, W, R, INVERSE, false, false, false>::kernel::<N, INNER>(s, len, fixed)
                 }
                 (false, false, true) => {
-                    Pass::<T, V, W, R, INVERSE, false, false, true>::kernel::<N, LEVEL>(s, len, fixed)
+                    Pass::<T, V, W, R, INVERSE, false, false, true>::kernel::<N, INNER>(s, len, fixed)
                 }
                 _ => panic!("split passes need whole vectors"),
             });
@@ -254,17 +254,17 @@ impl<
 > Pass<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>
 {
     /// The kernel for pass s. A constant length is faster, but takes more code.
-    const fn kernel<const N: usize, const LEVEL: usize>(
+    const fn kernel<const N: usize, const INNER: bool>(
         s: usize,
         len: usize,
         fixed: bool,
     ) -> PassFn<T> {
         match s {
             _ if len < W => Self::short(len),
-            1 if fixed => Self::run_fixed::<N, LEVEL, 1>,
-            2 if fixed => Self::run_fixed::<N, LEVEL, 2>,
-            3 if fixed => Self::run_fixed::<N, LEVEL, 3>,
-            4 if fixed => Self::run_fixed::<N, LEVEL, 4>,
+            1 if fixed => Self::run_fixed::<N, INNER, 1>,
+            2 if fixed => Self::run_fixed::<N, INNER, 2>,
+            3 if fixed => Self::run_fixed::<N, INNER, 3>,
+            4 if fixed => Self::run_fixed::<N, INNER, 4>,
             _ => Self::run_shared,
         }
     }
@@ -275,14 +275,14 @@ impl<
 
     /// `run_shared` with the length of pass S as a constant.
     #[inline(never)]
-    fn run_fixed<const N: usize, const LEVEL: usize, const S: usize>(
+    fn run_fixed<const N: usize, const INNER: bool, const S: usize>(
         data: &mut [Complex<T>],
         _len: usize,
         twiddles: &[Complex<T>],
         edges: &[Complex<T>],
     ) {
         let (n, len) = const {
-            let n = StagedTables::<T, V, W, N, LEVEL>::LEN;
+            let n = StagedTables::<T, V, W, N, INNER>::LEN;
             (n, Plan::new::<T>(n, W).length_before(S))
         };
         Self::run::<true>(&mut data[..n], len, twiddles, edges);

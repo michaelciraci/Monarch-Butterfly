@@ -7,7 +7,8 @@ use crate::primes::Rader;
 use crate::primes::cyclic::CyclicRoots;
 use crate::roots::{from_f64_all, spread_all};
 use crate::staged::{
-    Convolution, LargePass, Powers, StageVector, StagedTables, Tables, stage_roots,
+    Convolution, LargePass, PaddedPass, PaddedTables, Powers, StageVector, StagedTables, Tables,
+    stage_roots,
 };
 use crate::{Complex, FftScalar};
 
@@ -28,18 +29,18 @@ pub trait Statics: Sized + 'static {
     fn rader_spectrum<const N: usize, const M: usize, const INVERSE: bool>()
     -> &'static [Complex<Self>; M];
 
-    fn tables<V: StageVector<Self, W>, const W: usize, const N: usize, const LEVEL: usize>()
+    fn padded<const N: usize, const M: usize, const INVERSE: bool>()
+    -> &'static PaddedTables<Self, M>
+    where
+        Self: FftScalar;
+
+    fn tables<V: StageVector<Self, W>, const W: usize, const N: usize, const INNER: bool>()
     -> &'static Tables<Self, N>
     where
         Self: FftScalar;
 
-    fn convolution<
-        V: StageVector<Self, W>,
-        const W: usize,
-        const N: usize,
-        const INVERSE: bool,
-        const LEVEL: usize,
-    >() -> &'static Convolution<Self, N>
+    fn convolution<V: StageVector<Self, W>, const W: usize, const N: usize, const INVERSE: bool>()
+    -> &'static Convolution<Self, N>
     where
         Self: FftScalar;
 }
@@ -76,13 +77,19 @@ macro_rules! implement {
             }
 
             #[inline(always)]
+            fn padded<const N: usize, const M: usize, const INVERSE: bool>()
+            -> &'static PaddedTables<Self, M> {
+                const { &PaddedPass::<$t, N, M, INVERSE>::TABLES }
+            }
+
+            #[inline(always)]
             fn tables<
                 V: StageVector<Self, W>,
                 const W: usize,
                 const N: usize,
-                const LEVEL: usize,
+                const INNER: bool,
             >() -> &'static Tables<Self, N> {
-                const { &StagedTables::<$t, V, W, N, LEVEL>::TABLES }
+                const { &StagedTables::<$t, V, W, N, INNER>::TABLES }
             }
 
             #[inline(always)]
@@ -91,9 +98,8 @@ macro_rules! implement {
                 const W: usize,
                 const N: usize,
                 const INVERSE: bool,
-                const LEVEL: usize,
             >() -> &'static Convolution<Self, N> {
-                const { &LargePass::<$t, V, W, N, INVERSE, LEVEL>::CONVOLUTION }
+                const { &LargePass::<$t, V, W, N, INVERSE>::CONVOLUTION }
             }
         }
     };
