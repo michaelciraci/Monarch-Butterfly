@@ -112,15 +112,8 @@ macro_rules! vector {
             }
             #[inline(always)]
             fn pick(self, other: Self, from: impl Fn(usize) -> usize) -> Self {
-                let (a, b) = (self.lanes(), other.lanes());
-                let lane = |from: usize| {
-                    if from < $lanes {
-                        a[from]
-                    } else {
-                        b[from - $lanes]
-                    }
-                };
-                Self::new(from_fn(|i| lane(from(i))))
+                let lanes = [self.lanes(), other.lanes()];
+                Self::new(from_fn(|i| lanes.as_flattened()[from(i)]))
             }
             #[inline(always)]
             fn interleave(self, other: Self) -> (Self, Self) {
@@ -159,8 +152,8 @@ fn square4<T: FftScalar, V: Vector<T>>([a, b, c, d]: [V; 4]) -> [V; 4] {
 #[inline(always)]
 fn samples2<V: Vector<f32>>([a, b]: [V; 2]) -> [V; 2] {
     [
-        a.pick(b, |i| if i < 2 { i } else { i + 2 }),
-        a.pick(b, |i| if i < 2 { i + 2 } else { i + 4 }),
+        a.pick(b, |i| [0, 1, 4, 5][i]),
+        a.pick(b, |i| [2, 3, 6, 7][i]),
     ]
 }
 
