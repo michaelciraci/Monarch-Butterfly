@@ -37,31 +37,26 @@ struct Step {
 }
 
 impl Step {
-    /// Pass s of the plan. Pass 0 only fills unused entries.
-    const fn new<T: FftScalar, V: StageVector<T, W>, const W: usize>(
-        plan: &Plan,
-        s: usize,
-    ) -> Self {
-        let mut step = Self {
+    /// The first pass produces blocks without consuming any twiddles.
+    const fn first(plan: &Plan) -> Self {
+        Self {
             len: 1,
             joined: plan.first_radix(),
             twiddles: (0, 0),
             edges: (0, 0),
-        };
-        let mut i = 1;
-        while i <= s {
-            let radix = plan.radix(i);
-            let len = step.joined;
-            let (twiddles, edges) = root_counts(len, radix, W, V::ROWS);
-            step = Self {
-                len,
-                joined: len * radix,
-                twiddles: (step.twiddles.1, step.twiddles.1 + twiddles),
-                edges: (step.edges.1, step.edges.1 + edges),
-            };
-            i += 1;
         }
-        step
+    }
+
+    /// Join `radix` previous blocks. Each table continues where the last pass ended.
+    const fn next(self, radix: usize, width: usize, rows: usize) -> Self {
+        let len = self.joined;
+        let (twiddles, edges) = root_counts(len, radix, width, rows);
+        Self {
+            len,
+            joined: len * radix,
+            twiddles: (self.twiddles.1, self.twiddles.1 + twiddles),
+            edges: (self.edges.1, self.edges.1 + edges),
+        }
     }
 
     #[inline(always)]
@@ -107,15 +102,15 @@ impl<T: FftScalar> LaterPasses<T> {
     >() -> Self {
         let n = StagedTables::<T, V, W, N, LEVEL>::LEN;
         let plan = &Plan::new::<T>(n, W);
-        // Placeholder, overwritten for every index that is used
+        let mut step = Step::first(plan);
         let unused: PassFn<T> = |_, _, _, _| unreachable!();
-        let mut steps = [(unused, Step::new::<T, V, W>(plan, 0)); MAX_PASSES];
+        let mut steps = [(unused, step); MAX_PASSES];
         let fixed = n * size_of::<Complex<T>>() <= FIXED_BYTES;
         let limit = CACHE_BYTES / size_of::<Complex<T>>();
         let mut early = 0;
         let mut s = 1;
         while s < plan.pass_count() {
-            let step = Step::new::<T, V, W>(plan, s);
+            step = step.next(plan.radix(s), W, V::ROWS);
             let pass = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
                 Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::kernel::<N, LEVEL>(s, step.len, fixed));
             steps[s - 1] = (pass, step);
@@ -447,6 +442,24 @@ impl<
             for (r, v) in bins.iter().enumerate() {
                 v.store(&mut row);
                 block[r].copy_from_slice(&row[..LEN]);
+            }
+        }
+    }
+}
+
+/// A fifth join would silently use the shared kernel even below FIXED_BYTES.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn short_plans_need_at_most_four_joins() {
+    for bytes in [size_of::<Complex<f32>>(), size_of::<Complex<f64>>()] {
+        for width in [1, 2, 4, 8] {
+            for n in 2..=FIXED_BYTES / bytes {
+                if let Some(plan) = Plan::try_new(n, width, bytes) {
+                    assert!(
+                        plan.pass_count() - 1 <= 4,
+                        "N={n}, W={width}, bytes={bytes}"
+                    );
+                }
             }
         }
     }

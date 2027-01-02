@@ -78,7 +78,7 @@ fn load_from<
 
 /// Multiplies row `row` of the SAMPLES columns from `start` on by their twiddles.
 #[inline(always)]
-fn twiddle<
+pub(super) fn twiddle<
     T: FftScalar,
     V: Vector<T>,
     const N: usize,
