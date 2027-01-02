@@ -89,7 +89,9 @@ impl<const N: usize, const INVERSE: bool> Rader<N, INVERSE> {
         input.gather(powers, samples);
         padding.fill(MaybeUninit::new(Complex::new(T::zero(), T::zero())));
         // SAFETY: Both parts are initialized now.
-        let values: &mut [Complex<T>; M] = unsafe { &mut *(&raw mut buffer.0).cast() };
+        let values = unsafe { buffer.0.assume_init_mut() }
+            .as_mut_array::<M>()
+            .unwrap();
         let mut longer;
         // The output holds the spectrum if it fits.
         let spectrum = match output.first_chunk_mut::<M>() {
