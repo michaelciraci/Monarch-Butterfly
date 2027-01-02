@@ -32,12 +32,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test
       - run: cargo test --release --lib
-      - name: Lengths 1 to 200
-        run: ./scripts/all-sizes.sh test
-      - name: Longer lengths
-        run: |
-          FFT_SIZES=201,202,210,222,240,243,256,343,398,512,611,769,934 cargo test --release --test accuracy
-          FFT_SIZES=1000,1024,1155,2048,2310,2879,4096,4099,5555,8192,9839,16384,45000 cargo test --release --test accuracy
+      - run: cargo test --release --test lengths_above_300
+      - run: cargo test --release --test lengths_above_4000
 
   # Targets without kernels
   fallback:
@@ -54,7 +50,6 @@ jobs:
       CARGO_BUILD_TARGET: ${{ matrix.target }}
       CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
       RUSTFLAGS: ${{ matrix.flags }}
-      FFT_SIZES: 8,16,31,60,64,82,100,101,128,211,243,256,360,467,500,512,1000,1024,2048,4096
     steps:
       - uses: actions/checkout@v6
       - run: rustup target add ${{ matrix.target }}
@@ -62,7 +57,8 @@ jobs:
         uses: bytecodealliance/actions/wasmtime/setup@v1
       - if: startsWith(matrix.target, 'i686')
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib
-      - run: cargo test --release --lib --test accuracy
+      - run: cargo test --test lengths_1_to_300
+      - run: cargo test --release --lib --test lengths_above_300
 
   msrv:
     runs-on: ubuntu-24.04
@@ -86,4 +82,5 @@ jobs:
       - uses: actions/checkout@v6
       - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
       - run: RUSTFLAGS="-C target-cpu=x86-64" cargo +nightly miri test --test miri_safety
+      - run: RUSTFLAGS="-C target-cpu=x86-64-v3" cargo +nightly miri test --test miri_safety
       - run: RUSTFLAGS="-C target-cpu=x86-64-v3" cargo +nightly miri test --lib staged

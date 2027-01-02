@@ -7,77 +7,58 @@ use std::time::Instant;
 
 #[cfg(feature = "fftw")]
 mod fftw;
-#[path = "../../tests/support/mod.rs"]
-mod support;
-
 #[cfg(feature = "fftw")]
 use fftw::Scalar;
 #[cfg(not(feature = "fftw"))]
 use monarch_butterfly::FftScalar as Scalar;
 
-/// Each timing covers about this many samples, whatever the length.
-const SAMPLES: usize = 5_000_000;
-
+/// Aligned to cache lines, so that timings are stable.
 #[repr(align(64))]
 struct Aligned<T, const N: usize>([Complex<T>; N]);
 
-fn buffer<T: FftNum, const N: usize>() -> Aligned<T, N> {
-    Aligned([Complex::new(T::one(), T::one()); N])
-}
-
-fn time_monarch<T: Scalar + FftNum, const N: usize>(direction: FftDirection) -> f64 {
-    let (x, mut y) = (buffer::<T, N>(), buffer::<T, N>());
-    let start = Instant::now();
-    for _ in 0..SAMPLES / N {
-        match direction {
-            FftDirection::Forward => fft::<N, T>(black_box(&x.0), black_box(&mut y.0)),
-            FftDirection::Inverse => ifft::<N, T>(black_box(&x.0), black_box(&mut y.0)),
+/// The median of three timings, in ns per call.
+// With `map` instead of the outer loop, some lengths measured 25% slower.
+fn time(len: usize, mut transform: impl FnMut()) -> f64 {
+    let calls = 5_000_000 / len;
+    let mut times = [0.0; 3];
+    for time in &mut times {
+        let start = Instant::now();
+        for _ in 0..calls {
+            transform();
         }
+        *time = start.elapsed().as_nanos() as f64 / calls as f64;
     }
-    start.elapsed().as_nanos() as f64 / (SAMPLES / N) as f64
-}
-
-fn time_rustfft<T: FftNum, const N: usize>(direction: FftDirection) -> f64 {
-    let (x, mut y) = (buffer::<T, N>(), buffer::<T, N>());
-    let plan = FftPlanner::new().plan_fft(N, direction);
-    let mut scratch = vec![x.0[0]; plan.get_immutable_scratch_len()];
-    let start = Instant::now();
-    for _ in 0..SAMPLES / N {
-        plan.process_immutable_with_scratch(black_box(&x.0), black_box(&mut y.0), &mut scratch);
-    }
-    start.elapsed().as_nanos() as f64 / (SAMPLES / N) as f64
-}
-
-#[cfg(feature = "fftw")]
-fn time_fftw<T: Scalar + FftNum, const N: usize>(direction: FftDirection) -> f64 {
-    let (mut x, mut y) = (buffer::<T, N>(), buffer::<T, N>());
-    let plan = fftw::Fftw::new(&mut x.0, &mut y.0, direction);
-    x.0 = buffer().0; // Planning overwrites it.
-    let start = Instant::now();
-    for _ in 0..SAMPLES / N {
-        plan.process(black_box(&x.0), black_box(&mut y.0));
-    }
-    start.elapsed().as_nanos() as f64 / (SAMPLES / N) as f64
-}
-
-fn median(mut times: [f64; 3]) -> f64 {
     times.sort_by(f64::total_cmp);
     times[1]
 }
 
 fn compare<T: Scalar + FftNum, const N: usize>(direction: FftDirection) {
-    let times = [
-        median([(); 3].map(|_| time_monarch::<T, N>(direction))),
-        median([(); 3].map(|_| time_rustfft::<T, N>(direction))),
-        #[cfg(feature = "fftw")]
-        median([(); 3].map(|_| time_fftw::<T, N>(direction))),
-    ];
-    print!("{N:>6}  {}   {direction}", std::any::type_name::<T>());
-    for time in times {
-        print!("  {time:>9.2}");
-    }
-    for time in &times[1..] {
-        print!("  {:>10.2}", time / times[0]);
+    let one = Complex::new(T::one(), T::one());
+    let Aligned(x) = &mut Aligned([one; N]);
+    let Aligned(y) = &mut Aligned([one; N]);
+
+    let monarch = match direction {
+        FftDirection::Forward => time(N, || fft::<N, T>(black_box(x), black_box(y))),
+        FftDirection::Inverse => time(N, || ifft::<N, T>(black_box(x), black_box(y))),
+    };
+    print!(
+        "{N:>6}  {}   {direction}  {monarch:>9.2}",
+        std::any::type_name::<T>()
+    );
+
+    let plan = FftPlanner::new().plan_fft(N, direction);
+    let mut scratch = vec![one; plan.get_immutable_scratch_len()];
+    let rustfft = time(N, || {
+        plan.process_immutable_with_scratch(black_box(x), black_box(y), &mut scratch)
+    });
+    print!("  {rustfft:>9.2}  {:>5.2}", rustfft / monarch);
+
+    #[cfg(feature = "fftw")]
+    {
+        let plan = fftw::Fftw::new(x, y, direction);
+        x.fill(one); // Planning overwrites it.
+        let fftw = time(N, || plan.process(black_box(x), black_box(y)));
+        print!("  {fftw:>9.2}  {:>5.2}", fftw / monarch);
     }
     println!();
 }
@@ -94,11 +75,8 @@ fn main() {
     let start = Instant::now();
     while start.elapsed().as_millis() < 200 {}
 
-    println!("# Times in ns, then how many times as fast Monarch is");
-    if cfg!(feature = "fftw") {
-        println!("# size  type  direction  Monarch    RustFFT       FFTW  vs RustFFT     vs FFTW");
-    } else {
-        println!("# size  type  direction  Monarch    RustFFT  vs RustFFT");
-    }
-    support::for_sizes!("8,21,33,64,192", run);
+    println!("# Times in ns. Ratios are relative to Monarch.");
+    println!("# size  type  direction  Monarch    RustFFT  ratio       FFTW  ratio");
+    // From build.rs
+    include!(concat!(env!("OUT_DIR"), "/run_sizes.rs"));
 }

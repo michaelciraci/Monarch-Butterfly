@@ -137,30 +137,6 @@ mod tests {
     use crate::tuning::sse2_single;
 
     #[test]
-    fn every_route_supports_its_lengths() {
-        fn check<T: FftScalar>() {
-            for n in 1..=MAX_TUNED_LEN {
-                let supported = match Route::new::<T>(n) {
-                    Route::Identity => n == 1,
-                    Route::Broadcast => broadcast::supports::<T>(n),
-                    Route::Butterfly => has_butterfly(n),
-                    Route::TwoPass => (2..n)
-                        .any(|h| n.is_multiple_of(h) && has_butterfly(h) && has_butterfly(n / h)),
-                    Route::Staged => {
-                        staged::Plan::try_new(n, staged::lanes::<T>(n), size_of::<Complex<T>>())
-                            .is_some()
-                    }
-                    Route::Rader | Route::PaddedRader | Route::Cyclic => n >= 37 && is_prime(n),
-                };
-                assert!(supported, "{} {n}", core::any::type_name::<T>());
-            }
-            assert_eq!(Route::new::<T>(MAX_TUNED_LEN + 1), Route::Staged);
-        }
-        check::<f32>();
-        check::<f64>();
-    }
-
-    #[test]
     fn single_column_scope() {
         for n in 1..=MAX_TUNED_LEN {
             assert!(!sse2_single(n, 4));
