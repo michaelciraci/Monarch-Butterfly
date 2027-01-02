@@ -1,62 +1,39 @@
-//! The first pass for primes above `MAX_TUNED_LEN`, and the convolutions nested in it.
-use super::convolution::{Convolution, Schedule};
+//! In-place Rader for prime columns when P - 1 is a fast FFT length.
+use super::convolution::Convolution;
 use super::first_pass::{FirstInPlace, LanesPass, SoloPass};
 use super::lanes::StageVector;
 use super::later_passes::LaterPasses;
 use super::plan::{FirstPass, Plan};
 use super::tables::StagedTables;
-use crate::roots::from_f64_all;
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
 use core::marker::PhantomData;
 
-/// A pass over columns of a prime length P, as convolutions of length P - 1. The first
-/// pass of those can be the next LEVEL. Level 1 is the first pass of length N.
-pub(crate) struct LargePass<
-    T,
-    V,
-    const W: usize,
-    const N: usize,
-    const INVERSE: bool,
-    const LEVEL: usize,
->(PhantomData<(T, V)>);
+pub(crate) struct LargePass<T, V, const W: usize, const N: usize, const INVERSE: bool>(
+    PhantomData<(T, V)>,
+);
 
-impl<
-    T: FftScalar,
-    V: StageVector<T, W>,
-    const W: usize,
-    const N: usize,
-    const INVERSE: bool,
-    const LEVEL: usize,
-> LargePass<T, V, W, N, INVERSE, LEVEL>
+impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize, const INVERSE: bool>
+    LargePass<T, V, W, N, INVERSE>
 {
-    const M: usize = StagedTables::<T, V, W, N, LEVEL>::LEN;
+    const M: usize = StagedTables::<T, V, W, N, true>::LEN;
     const P: usize = Self::M + 1;
-    const SCHEDULE: Schedule<N> = {
-        let load = match Plan::new::<T>(Self::M, W).first {
-            FirstPass::Large => *Self::next_level().0,
-            _ => [0; N],
-        };
-        let order = StagedTables::<T, V, W, N, LEVEL>::TABLES.order(Self::M, W, &load);
-        Schedule::new(Self::P, &order, INVERSE)
-    };
     pub(crate) const CONVOLUTION: Convolution<T, N> = {
-        let schedule = &Self::SCHEDULE;
-        Convolution::new(schedule, from_f64_all(&schedule.factors))
+        let order = StagedTables::<T, V, W, N, true>::TABLES.order(Self::M, W);
+        Convolution::new(Self::P, &order, INVERSE)
     };
 
     #[inline(never)]
     pub(super) fn run(input: &[Complex<T>; N], output: &mut [Complex<T>; N], blocks: &[u32; N]) {
-        let load = const { &Self::SCHEDULE.load };
+        let load = &T::convolution::<V, W, N, INVERSE>().load;
         let p = const {
-            assert!(LEVEL == 1);
             assert!(Self::P == Plan::new::<T>(N, W).first_radix());
             assert!(N.is_multiple_of(Self::P));
             Self::P
         };
         let blocks = &blocks[..N / p];
         for (c, &block) in blocks.iter().enumerate() {
-            // `Tables::new` and `Schedule::new` check these. The minimum shows LLVM that they fit.
+            // `Tables::new` and `Convolution::new` check these. The minimum shows LLVM that they fit.
             let column = &mut output[(block as usize).min(N - p)..][..p];
             for (y, &i) in column.iter_mut().zip(load) {
                 *y = input[c + (i as usize).min(p - 1) * blocks.len()];
@@ -65,14 +42,14 @@ impl<
         }
     }
 
-    /// Transforms columns whose samples are in the order of `Schedule::load`.
+    // Called with one column, but without this loop some lengths were up to 7% slower.
     #[inline(never)]
     fn columns(data: &mut [Complex<T>]) {
-        let convolution = T::convolution::<V, W, N, INVERSE, LEVEL>();
+        let convolution = T::convolution::<V, W, N, INVERSE>();
         let p = const { Self::P };
         for column in data.chunks_exact_mut(p) {
             // Both directions share the forward FFT.
-            convolution.run(column, LargePass::<T, V, W, N, false, LEVEL>::inner);
+            convolution.run(column, LargePass::<T, V, W, N, false>::inner);
         }
     }
 
@@ -84,32 +61,16 @@ impl<
             let plan = Plan::new::<T>(Self::M, W);
             match plan.first {
                 FirstPass::Lanes => {
-                    with_const!(const R = plan.first_radix(); LanesPass::<T, V, W, R>::run_in_place::<N, LEVEL>)
+                    with_const!(const R = plan.first_radix(); LanesPass::<T, V, W, R>::run_in_place::<N, true>)
                 }
                 FirstPass::Solo => {
                     with_const!(const R = plan.first_radix(); SoloPass::<T, R>::run_in_place)
                 }
-                FirstPass::Large => Self::next_level().1,
+                _ => panic!("P - 1 has a large prime factor"),
             }
         };
         first(data);
-        let later = const { &LaterPasses::<T>::new::<V, W, N, false, LEVEL>() };
-        later.run(T::tables::<V, W, N, LEVEL>(), data);
-    }
-
-    /// The load order and the kernel of the next level.
-    // Stable Rust rejects LEVEL + 1 as a const argument.
-    const fn next_level() -> (&'static [u32; N], FirstInPlace<T>) {
-        match LEVEL {
-            1 => LargePass::<T, V, W, N, false, 2>::in_place(),
-            2 => LargePass::<T, V, W, N, false, 3>::in_place(),
-            3 => LargePass::<T, V, W, N, false, 4>::in_place(),
-            4 => LargePass::<T, V, W, N, false, 5>::in_place(),
-            _ => panic!("more levels than `Plan` allows"),
-        }
-    }
-
-    const fn in_place() -> (&'static [u32; N], FirstInPlace<T>) {
-        (const { &Self::SCHEDULE.load }, Self::columns)
+        let later = const { &LaterPasses::<T>::new::<V, W, N, false, true>() };
+        later.run(T::tables::<V, W, N, true>(), data);
     }
 }

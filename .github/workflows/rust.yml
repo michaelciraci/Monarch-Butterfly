@@ -36,7 +36,7 @@ jobs:
         run: ./scripts/all-sizes.sh test
       - name: Longer lengths
         run: |
-          FFT_SIZES=201,202,210,222,240,243,256,343,398,512,611,769 cargo test --release --test accuracy
+          FFT_SIZES=201,202,210,222,240,243,256,343,398,512,611,769,934 cargo test --release --test accuracy
           FFT_SIZES=1000,1024,1155,2048,2310,2879,4096,4099,5555,8192,9839,16384,45000 cargo test --release --test accuracy
 
   # Targets without kernels

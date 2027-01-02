@@ -44,7 +44,7 @@ fn compare<const N: usize, T: FftScalar + FftNum>(tolerance: f64) {
 }
 
 fn check<const N: usize>() {
-    // Rounding errors add up in nested large primes, such as 2879.
+    // Rounding errors add up in large primes, such as 2879.
     compare::<N, f32>(if N > 200 { 2e-6 } else { 1e-6 });
     compare::<N, f64>(1e-14);
 }
@@ -62,6 +62,7 @@ fn matches_rustfft_on_a_small_stack() {
     if cfg!(target_family = "wasm") {
         return check_all();
     }
-    let thread = std::thread::Builder::new().stack_size(256 * 1024);
+    // The two padded buffers for 9839 in f64 use 640 KiB.
+    let thread = std::thread::Builder::new().stack_size(1024 * 1024);
     thread.spawn(check_all).unwrap().join().unwrap();
 }

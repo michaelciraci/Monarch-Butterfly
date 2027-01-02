@@ -1,7 +1,7 @@
 //! Twiddles and input order.
 use super::columns;
 use super::lanes::{StageVector, arrange_for};
-use super::plan::{FirstPass, Plan};
+use super::plan::Plan;
 use crate::factors::largest_factor;
 use crate::roots::{fill_roots, from_f64_all};
 use crate::{Complex, FftScalar};
@@ -65,44 +65,34 @@ impl<T: FftScalar, const N: usize> Tables<T, N> {
     }
 
     /// The sample each position starts with when the first pass is in place.
-    pub(super) const fn order(&self, n: usize, lanes: usize, load: &[u32; N]) -> [u32; N] {
+    pub(super) const fn order(&self, n: usize, lanes: usize) -> [u32; N] {
         let plan = Plan::new::<T>(n, lanes);
         let mut order = [0; N];
         let columns = plan.columns(n);
         let mut i = 0;
         while i < n {
             let (r, column) = (i / columns, i % columns);
-            let row = if matches!(plan.first, FirstPass::Large) {
-                load[r] as usize
-            } else {
-                r
-            };
-            order[self.blocks[column] as usize + r] = (column + row * columns) as u32;
+            order[self.blocks[column] as usize + r] = i as u32;
             i += 1;
         }
         order
     }
 }
 
-/// The tables of the whole transform at LEVEL 0, and of the convolutions in `LargePass`
-/// at the levels above.
-pub(crate) struct StagedTables<T, V, const W: usize, const N: usize, const LEVEL: usize>(
+/// The tables of the whole transform, or of the convolution in `LargePass` if INNER.
+pub(crate) struct StagedTables<T, V, const W: usize, const N: usize, const INNER: bool>(
     PhantomData<(T, V)>,
 );
 
-impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize, const LEVEL: usize>
-    StagedTables<T, V, W, N, LEVEL>
+impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize, const INNER: bool>
+    StagedTables<T, V, W, N, INNER>
 {
-    pub(super) const LEN: usize = {
-        let mut len = N;
-        let mut level = 0;
-        while level < LEVEL {
-            let p = largest_factor(len);
-            assert!(p > crate::MAX_TUNED_LEN);
-            len = p - 1;
-            level += 1;
-        }
-        len
+    pub(super) const LEN: usize = if INNER {
+        let p = largest_factor(N);
+        assert!(p > crate::MAX_TUNED_LEN);
+        p - 1
+    } else {
+        N
     };
     pub(crate) const TABLES: Tables<T, N> = {
         let mut roots = [Complex::ZERO; N];

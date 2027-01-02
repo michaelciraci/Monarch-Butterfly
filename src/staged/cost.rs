@@ -74,9 +74,11 @@ impl CostModel {
         Self::SOLO + Self::SOLO_PER_ROW * radix + self.tie_break(radix)
     }
 
-    pub(super) const fn large_pass(self, inner: usize) -> usize {
-        // Rader's convolution runs the inner FFT twice.
-        2 * inner + Self::LARGE
+    pub(super) const fn rader_pass(self, radix: usize, len: usize, inner: usize) -> usize {
+        // Costs are per point, and the convolution can be longer than the column.
+        let cost = 2 * inner * len / radix + Self::LARGE;
+        // Favor in-place Rader unless the speedup justifies the extra stack.
+        if len > radix { cost * 7 / 4 } else { cost }
     }
 
     /// Join `radix` blocks. Each lane handles one position within the blocks.

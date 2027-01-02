@@ -103,8 +103,8 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const R: usize> LanesPa
 
     /// Transform blocks already in order, always forward.
     #[inline(never)]
-    pub(super) fn run_in_place<const N: usize, const LEVEL: usize>(data: &mut [Complex<T>]) {
-        let data = &mut data[..const { StagedTables::<T, V, W, N, LEVEL>::LEN }];
+    pub(super) fn run_in_place<const N: usize, const INNER: bool>(data: &mut [Complex<T>]) {
+        let data = &mut data[..const { StagedTables::<T, V, W, N, INNER>::LEN }];
         if W == 1 {
             columns::first_pass_in_place::<T, R>(data);
         } else {
