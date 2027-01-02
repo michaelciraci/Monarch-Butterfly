@@ -33,9 +33,9 @@ These charts show the forward `f32` time for every length from 1 to 200, relativ
 
 ![FFT times on an Intel i7-9750H, relative to Monarch](assets/avx2.svg)
 
-On average, Monarch is 3.3x as fast as RustFFT and 2.4x as fast as FFTW on the M5, and 2.8x and 3.4x on the Intel.
+On average, Monarch is 3.3x as fast as RustFFT and 2.4x as fast as FFTW on the M5, and 2.8x and 3.4x on x86 (the i7-9750H).
 
-The Intel times use AVX2, which has to be [enabled when you compile](#enabling-avx-and-fma). FFTW is version 3.3.11, built with NEON or AVX2 and planned with `FFTW_PATIENT`. Planning time is not included.
+The x86 times use AVX2, which has to be [enabled when you compile](#enabling-avx-and-fma). FFTW is version 3.3.11, built with NEON or AVX2 and planned with `FFTW_PATIENT`. Planning time is not included.
 
 ## Long Lengths
 
