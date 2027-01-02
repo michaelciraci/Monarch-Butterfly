@@ -163,7 +163,7 @@ const fn next_divisor(fft_len: usize, previous: usize) -> Option<usize> {
     None
 }
 
-const MAX_DIVISORS: usize = 256;
+const MAX_DIVISORS: usize = 512;
 
 /// One plan per reachable block length, in increasing order.
 struct PartialPlans {
@@ -185,7 +185,11 @@ impl PartialPlans {
         model: CostModel,
     ) -> Option<PartialPlan> {
         let mut index = 0;
-        while let Some(input) = self.entries[index] {
+        while index < self.entries.len() {
+            let Some(input) = self.entries[index] else {
+                self.entries[index] = best;
+                return best;
+            };
             if block_len.is_multiple_of(input.block_len) {
                 let radix = block_len / input.block_len;
                 if supports_single_pass(radix) {
@@ -195,8 +199,7 @@ impl PartialPlans {
             }
             index += 1;
         }
-        self.entries[index] = best;
-        best
+        None
     }
 
     /// Follow each join back to its input block.
@@ -353,6 +356,13 @@ mod tests {
     fn a_reachable_block_is_not_a_complete_fft() {
         assert!(Plan::try_new(211, 4, 8).is_some());
         assert!(Plan::try_new(211 * 211, 4, 8).is_none());
+    }
+
+    #[test]
+    fn rejects_plans_that_exceed_the_block_table() {
+        // These lengths have 288 and 576 divisors, including 1.
+        assert!(Plan::try_new(1_441_440, 4, 8).is_some());
+        assert!(Plan::try_new(21_621_600, 4, 8).is_none());
     }
 
     #[test]
