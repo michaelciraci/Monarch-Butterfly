@@ -4,8 +4,8 @@
 //! register and only the coefficients differ by lane.
 use crate::butterflies::unrolled;
 use crate::planner::Kernel;
-use crate::roots::{Roots, from_f64};
-use crate::simd::{MAX_LANES, parts_mut};
+use crate::roots::{scalar_twiddle, spread_all};
+use crate::simd::{MAX_LANES, parts, parts_mut};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, Vector};
 
@@ -139,21 +139,10 @@ fn coefficients<T: FftScalar, V: Vector<T>, const N: usize, const INVERSE: bool>
     bin: usize,
 ) -> [V; 2] {
     const { assert!(V::LANES <= MAX_LANES) }
-    let root = |lane: usize| Roots::<N>::VALUES[pair * (bin + lane / 2) % N];
-    let cos: [T; MAX_LANES] = core::array::from_fn(
+    let roots: [_; MAX_LANES / 2] = core::array::from_fn(
         #[inline(always)]
-        |lane| from_f64::<T>(root(lane).re),
+        |i| scalar_twiddle::<N, INVERSE, T>(pair * (bin + i)),
     );
-    let sin: [T; MAX_LANES] = core::array::from_fn(
-        #[inline(always)]
-        |lane| {
-            let sin = root(lane).im;
-            from_f64::<T>(if (lane % 2 == 1) == INVERSE {
-                sin
-            } else {
-                -sin
-            })
-        },
-    );
-    [V::load(&cos), V::load(&sin)]
+    let [cos, sin] = spread_all(&roots);
+    [V::load(parts(&cos)), V::load(parts(&sin))]
 }
