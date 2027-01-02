@@ -60,7 +60,7 @@ impl<T: FftScalar, S: Vector<T> + 'static, const W: usize> StageVector<T, W> for
         let mut order = [0; W];
         let mut i = 0;
         while i < W {
-            order[i] = lane_order(i, W, S::HALF);
+            order[i] = lane_order(i, W, S::LANES_128);
             i += 1;
         }
         order

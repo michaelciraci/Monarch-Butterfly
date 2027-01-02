@@ -38,7 +38,7 @@ pub trait Vector<T: Arithmetic>:
 {
     const LANES: usize;
     /// Lanes in 128 bits, the unit of AVX shuffles.
-    const HALF: usize = 16 / size_of::<T>();
+    const LANES_128: usize = 16 / size_of::<T>();
     /// A 128-bit vector, for partial groups.
     type Narrow: Vector<T>;
 
@@ -84,7 +84,7 @@ pub trait Vector<T: Arithmetic>:
     /// Real and imaginary parts of `LANES` samples, in `lane_order`.
     #[inline(always)]
     fn split_lanes([a, b]: [Self; 2]) -> [Self; 2] {
-        let from = |i| 2 * lane_order(i, Self::LANES, Self::HALF);
+        let from = |i| 2 * lane_order(i, Self::LANES, Self::LANES_128);
         [a.pick(b, from), a.pick(b, |i| from(i) + 1)]
     }
     /// The inverse of `split_lanes`.
@@ -217,63 +217,37 @@ impl<T: FftScalar, const N: usize, const LEN: usize> Column<'_, T, N, LEN> {
 }
 
 /// One lane, for targets without vectors and the shortest transforms.
-#[doc(hidden)]
-#[derive(Copy, Clone)]
-pub struct ScalarBackend<T>(pub(crate) T);
-
-impl<T: FftScalar> Add for ScalarBackend<T> {
-    type Output = Self;
-    #[inline(always)]
-    fn add(self, rhs: Self) -> Self {
-        Self(self.0 + rhs.0)
-    }
-}
-impl<T: FftScalar> Sub for ScalarBackend<T> {
-    type Output = Self;
-    #[inline(always)]
-    fn sub(self, rhs: Self) -> Self {
-        Self(self.0 - rhs.0)
-    }
-}
-impl<T: FftScalar> Mul for ScalarBackend<T> {
-    type Output = Self;
-    #[inline(always)]
-    fn mul(self, rhs: Self) -> Self {
-        Self(self.0 * rhs.0)
-    }
-}
-
-impl<T: FftScalar> Vector<T> for ScalarBackend<T> {
+impl<T: FftScalar> Vector<T> for T {
     const LANES: usize = 1;
     type Narrow = Self;
 
     #[inline(always)]
     fn load(input: &[T]) -> Self {
-        Self(input[0])
+        input[0]
     }
     #[inline(always)]
     fn store(output: &mut [T], value: Self) {
-        output[0] = value.0;
+        output[0] = value;
     }
     #[inline(always)]
     fn store_uninit(output: &mut [MaybeUninit<T>], value: Self) {
-        output[0].write(value.0);
+        output[0].write(value);
     }
     #[inline(always)]
     fn splat(value: T) -> Self {
-        Self(value)
+        value
     }
     #[inline(always)]
     fn mul_add(self, b: Self, c: Self) -> Self {
-        Self(self.0.fused_mul_add(b.0, c.0))
+        self.fused_mul_add(b, c)
     }
     #[inline(always)]
     fn neg_mul_add(self, b: Self, c: Self) -> Self {
-        Self((-self.0).fused_mul_add(b.0, c.0))
+        (-self).fused_mul_add(b, c)
     }
     #[inline(always)]
     fn negate_alternate<const EVEN: bool>(self) -> Self {
-        if EVEN { Self(-self.0) } else { self }
+        if EVEN { -self } else { self }
     }
     #[inline(always)]
     fn pick(self, other: Self, from: impl Fn(usize) -> usize) -> Self {
@@ -306,8 +280,8 @@ mod native;
     all(target_arch = "x86_64", target_feature = "sse2")
 )))]
 mod native {
-    pub(crate) type F32 = super::ScalarBackend<f32>;
-    pub(crate) type F64 = super::ScalarBackend<f64>;
+    pub(crate) type F32 = f32;
+    pub(crate) type F64 = f64;
 }
 pub(crate) use native::{F32, F64};
 
@@ -362,7 +336,7 @@ mod tests {
             let real: [T; N] = lanes(re);
             let imag: [T; N] = lanes(im);
             for i in 0..N {
-                let sample = input[super::lane_order(i, N, T::Simd::HALF)];
+                let sample = input[super::lane_order(i, N, T::Simd::LANES_128)];
                 assert_eq!((real[i], imag[i]), (sample.re, sample.im));
             }
             let mut output = [input[0]; N];

@@ -2,7 +2,7 @@
 //! [`ComplexVector`].
 use crate::roots::scalar_twiddle;
 use crate::scalar::Arithmetic;
-use crate::simd::{ComplexVector, Interleaved, ScalarBackend, Split, Vector};
+use crate::simd::{ComplexVector, Interleaved, Split, Vector};
 use crate::tuning::{FUSED_RADIX3, pairs_first};
 use crate::{Complex, FftScalar};
 use core::array::from_fn;
@@ -33,10 +33,10 @@ pub(crate) fn transform<T: FftScalar, const N: usize, const INVERSE: bool>(
     if T::Simd::LANES == 1 || N == 2 || N == 4 && T::Simd::LANES == 8 {
         let bins = Butterfly::<_, N, INVERSE>::run::<N>(unrolled(
             #[inline(always)]
-            |i| Split::new(ScalarBackend(input[i].re), ScalarBackend(input[i].im)),
+            |i| Split::new(input[i].re, input[i].im),
         ));
         for (out, bin) in output.iter_mut().zip(bins) {
-            *out = Complex::new(bin.re.0, bin.im.0);
+            *out = Complex::new(bin.re, bin.im);
         }
     } else {
         let bins = Butterfly::<_, N, INVERSE>::run::<N>(unrolled(
@@ -293,13 +293,13 @@ mod tests {
     fn every_listed_length_has_a_butterfly() {
         fn check<const N: usize>() {
             let input: [f64; N] = from_fn(|i| (i * i % 7) as f64);
-            let at = |i: usize| Split::new(ScalarBackend(input[i]), ScalarBackend(0.0));
+            let at = |i: usize| Split::new(input[i], 0.0);
             let bins = Butterfly::<_, N, false>::run::<N>(from_fn(at));
             for (k, bin) in bins.iter().enumerate() {
                 let expected: Complex<f64> = (0..N)
                     .map(|i| scalar_twiddle::<N, false, f64>(i * k) * input[i])
                     .sum();
-                assert!((Complex::new(bin.re.0, bin.im.0) - expected).norm() < 1e-11);
+                assert!((Complex::new(bin.re, bin.im) - expected).norm() < 1e-11);
             }
         }
         const CHECKS: [fn(); RADICES.len()] = {
@@ -318,12 +318,12 @@ mod tests {
 
     #[test]
     fn rectangular_butterfly_matches_fused_eight() {
-        let x = from_fn(|i| Split::new(ScalarBackend(i as f64), ScalarBackend((i * i) as f64)));
+        let x = from_fn(|i| Split::new(i as f64, (i * i) as f64));
         let expected = Butterfly::<_, 24, true>::fused_eight(x);
         let actual = Butterfly::<_, 24, true>::cooley_tukey::<8, 4, 2>(x);
         for (a, b) in actual.into_iter().zip(expected) {
-            assert!((a.re.0 - b.re.0).abs() < 1e-12);
-            assert!((a.im.0 - b.im.0).abs() < 1e-12);
+            assert!((a.re - b.re).abs() < 1e-12);
+            assert!((a.im - b.im).abs() < 1e-12);
         }
     }
 
