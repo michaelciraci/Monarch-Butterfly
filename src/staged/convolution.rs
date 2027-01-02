@@ -1,52 +1,57 @@
-//! Rader's algorithm for primes above `MAX_TUNED_LEN`, inside the output buffer.
-//!
-//! Both transforms of length M = P - 1 are the same forward FFT, run in place. The
-//! permutations follow their cycles, so nothing needs more storage.
-//!
-//! Arrays have the length N of the whole transform, because stable Rust cannot name
-//! P - 1 as a const argument.
+//! Rader's algorithm uses a cyclic convolution of length P - 1.
+//! A second forward FFT replaces the inverse. We divide the kernel by
+//! the FFT length and undo the reversal when writing the output.
 use super::spectrum::spectrum;
 use crate::factors::generator;
 use crate::roots::{fill_roots, from_f64_all};
 use crate::{Complex, FftScalar};
 
-/// The powers of a generator of the prime p, for the first p - 1 positions. Then the
-/// transformed kernel of a convolution of length m, which is normalized.
-pub(super) const fn rader<const N: usize>(
-    p: usize,
-    m: usize,
-    inverse: bool,
-) -> ([u32; N], [Complex<f64>; N]) {
-    assert!(m == p - 1 || m >= 2 * p - 3);
-    let g = generator(p);
-    let mut powers = [0; N];
-    let mut kernel = [Complex::ZERO; N];
-    let mut roots = [Complex::ZERO; N];
-    fill_roots(&mut roots, p);
-    let (mut i, mut value) = (0, 1);
-    while i < p - 1 {
-        powers[i] = value as u32;
-        let w = roots[value];
-        let im = if inverse { w.im } else { -w.im };
-        let w = Complex {
-            re: w.re / m as f64,
-            im: im / m as f64,
-        };
-        // In reverse order. A longer kernel also wraps around the end.
-        kernel[(p - 1 - i) % (p - 1)] = w;
-        kernel[(m - i) % m] = w;
-        value = value * g % p;
-        i += 1;
-    }
-    (powers, spectrum(kernel, m))
+pub struct RaderTables<T, const N: usize> {
+    /// The first P - 1 entries are successive powers of a generator modulo P.
+    pub(super) powers: [u32; N],
+    pub(super) spectrum: [Complex<T>; N],
 }
 
-/// Everything but the inner FFT.
+impl<T: FftScalar, const N: usize> RaderTables<T, N> {
+    pub(crate) const fn new(p: usize, m: usize, inverse: bool) -> Self {
+        let len = p - 1;
+        assert!(m == len || m >= 2 * len - 1);
+        let g = generator(p);
+        let mut powers = [0; N];
+        let mut kernel = [Complex::ZERO; N];
+        let mut roots = [Complex::ZERO; N];
+        fill_roots(&mut roots, p);
+        let (mut i, mut value) = (0, 1);
+        while i < len {
+            powers[i] = value as u32;
+            let w = roots[value];
+            let im = if inverse { w.im } else { -w.im };
+            let w = Complex {
+                re: w.re / m as f64,
+                im: im / m as f64,
+            };
+            kernel[(len - i) % len] = w;
+            // With padding, offset -i wraps to m - i instead of len - i.
+            if m > len && i > 0 {
+                kernel[m - i] = w;
+            }
+            value = value * g % p;
+            i += 1;
+        }
+        Self {
+            powers,
+            spectrum: from_f64_all(&spectrum(kernel, m)),
+        }
+    }
+}
+
+/// In-place Rader. The tables have room for N samples because stable Rust
+/// cannot use P - 1 as a generic array length.
 pub struct Convolution<T: 'static, const N: usize> {
     /// The input sample that each position starts with.
     pub(super) load: [u32; N],
     product: Cycles<N>,
-    factors: [Complex<T>; N],
+    spectrum: [Complex<T>; N],
     finish: Cycles<N>,
 }
 
@@ -54,7 +59,7 @@ impl<T: FftScalar, const N: usize> Convolution<T, N> {
     /// `order` gives the sample that the inner FFT expects at each position.
     pub(super) const fn new(p: usize, order: &[u32; N], inverse: bool) -> Self {
         let m = p - 1;
-        let (powers, factors) = rader(p, m, inverse);
+        let RaderTables { powers, spectrum } = RaderTables::new(p, m, inverse);
         let mut load = [0; N];
         let mut finish = [0; N];
         let mut i = 0;
@@ -62,14 +67,13 @@ impl<T: FftScalar, const N: usize> Convolution<T, N> {
             let sample = powers[order[i] as usize];
             assert!((sample as usize) < p);
             load[i + 1] = sample;
-            // The second transform is forward too, which reverses its results.
             finish[powers[i] as usize - 1] = i as u32;
             i += 1;
         }
         Self {
             load,
             product: Cycles::new(order, m),
-            factors: from_f64_all(&factors),
+            spectrum,
             finish: Cycles::new(&finish, m),
         }
     }
@@ -82,11 +86,11 @@ impl<T: FftScalar, const N: usize> Convolution<T, N> {
         let first = *dc;
         inner(rest);
         *dc = first + rest[0];
-        for (x, &w) in rest.iter_mut().zip(&self.factors) {
+        for (x, &w) in rest.iter_mut().zip(&self.spectrum) {
             *x = multiply(*x, w);
         }
         self.product.permute(rest);
-        // This reaches every output.
+        // Adding the first sample to DC contributes it to every bin.
         rest[0] = rest[0] + first;
         inner(rest);
         self.finish.permute(rest);

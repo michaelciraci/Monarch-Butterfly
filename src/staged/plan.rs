@@ -55,10 +55,10 @@ pub enum FirstPass {
     Solo,
     /// Use Rader's algorithm for prime column heights above `MAX_TUNED_LEN`.
     /// For 422 samples, each of the two 211-point FFTs uses a 210-point convolution.
-    Large,
-    /// The same with a longer convolution, if the column height less one is a slow length.
+    Rader,
+    /// Pad the convolution to a fast length when P - 1 is expensive or unsupported.
     /// For 2879 samples, 2878 = 2 * 1439 is slow, so the convolution takes 6144 points.
-    Padded,
+    PaddedRader,
 }
 
 impl Plan {
@@ -264,7 +264,11 @@ impl PartialPlan {
 
     /// For 22 points this returns None. The planner can still join two 11-point blocks.
     const fn best_first_pass(fft_len: usize, radix: usize, model: CostModel) -> Option<Self> {
-        use FirstPass::{Lanes, Large, Padded, Solo};
+        use FirstPass::{Lanes, Solo};
+
+        if radix > crate::MAX_TUNED_LEN {
+            return Self::best_rader_pass(radix, model);
+        }
 
         let mut best = None;
         let columns = fft_len / radix;
@@ -276,21 +280,27 @@ impl PartialPlan {
             let solo = Self::first(radix, Solo, model.solo_pass(radix));
             best = Some(solo.choose_cheaper(best));
         }
-        if radix > crate::MAX_TUNED_LEN && is_prime(radix) {
-            if largest_factor(radix - 1) <= crate::MAX_TUNED_LEN {
-                best = Self::rader(radix, Large, radix - 1, model);
-            }
-            let len = padded_len(radix);
-            if len <= MAX_PADDED_LEN
-                && let Some(padded) = Self::rader(radix, Padded, len, model)
-            {
-                best = Some(padded.choose_cheaper(best));
-            }
+        best
+    }
+
+    const fn best_rader_pass(p: usize, model: CostModel) -> Option<Self> {
+        if !is_prime(p) {
+            return None;
+        }
+        // The in-place FFT cannot nest another large-prime convolution.
+        let mut best = None;
+        if largest_factor(p - 1) <= crate::MAX_TUNED_LEN {
+            best = Self::rader(p, FirstPass::Rader, p - 1, model);
+        }
+        let len = padded_len(p);
+        if len <= MAX_PADDED_LEN
+            && let Some(padded) = Self::rader(p, FirstPass::PaddedRader, len, model)
+        {
+            best = Some(padded.choose_cheaper(best));
         }
         best
     }
 
-    /// Rader's algorithm with a convolution of length `len`.
     const fn rader(
         radix: usize,
         strategy: FirstPass,
@@ -348,8 +358,16 @@ mod tests {
     #[test]
     fn fft_422_joins_two_blocks_of_211() {
         let plan = Plan::try_new(422, 4, 8).unwrap();
-        assert!(matches!(plan.first, FirstPass::Large));
+        assert!(matches!(plan.first, FirstPass::Rader));
         assert_eq!(plan.radices.as_slice(), &[211, 2]);
+    }
+
+    #[test]
+    fn fft_934_joins_two_padded_columns() {
+        // 467 - 1 = 2 * 233 would need another large-prime pass.
+        let plan = Plan::try_new(934, 4, 8).unwrap();
+        assert!(matches!(plan.first, FirstPass::PaddedRader));
+        assert_eq!(plan.radices.as_slice(), &[467, 2]);
     }
 
     #[test]

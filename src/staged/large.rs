@@ -1,4 +1,4 @@
-//! The first pass for primes P above `MAX_TUNED_LEN` if P - 1 is a fast length.
+//! In-place Rader for prime columns when P - 1 is a fast FFT length.
 use super::convolution::Convolution;
 use super::first_pass::{FirstInPlace, LanesPass, SoloPass};
 use super::lanes::StageVector;
@@ -9,7 +9,6 @@ use crate::with_const::with_const;
 use crate::{Complex, FftScalar};
 use core::marker::PhantomData;
 
-/// A pass over columns of a prime length P, as convolutions of length P - 1.
 pub(crate) struct LargePass<T, V, const W: usize, const N: usize, const INVERSE: bool>(
     PhantomData<(T, V)>,
 );
@@ -43,7 +42,6 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize, const I
         }
     }
 
-    /// Transforms columns whose samples are in the order of `Convolution::load`.
     // Called with one column, but without this loop some lengths were up to 7% slower.
     #[inline(never)]
     fn columns(data: &mut [Complex<T>]) {

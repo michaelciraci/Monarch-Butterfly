@@ -7,8 +7,7 @@ use crate::primes::Rader;
 use crate::primes::cyclic::CyclicRoots;
 use crate::roots::{from_f64_all, spread_all};
 use crate::staged::{
-    Convolution, LargePass, PaddedPass, PaddedTables, Powers, StageVector, StagedTables, Tables,
-    stage_roots,
+    Convolution, LargePass, Powers, RaderTables, StageVector, StagedTables, Tables, stage_roots,
 };
 use crate::{Complex, FftScalar};
 
@@ -29,10 +28,7 @@ pub trait Statics: Sized + 'static {
     fn rader_spectrum<const N: usize, const M: usize, const INVERSE: bool>()
     -> &'static [Complex<Self>; M];
 
-    fn padded<const N: usize, const M: usize, const INVERSE: bool>()
-    -> &'static PaddedTables<Self, M>
-    where
-        Self: FftScalar;
+    fn padded<const N: usize, const M: usize, const INVERSE: bool>() -> &'static RaderTables<Self, M>;
 
     fn tables<V: StageVector<Self, W>, const W: usize, const N: usize, const INNER: bool>()
     -> &'static Tables<Self, N>
@@ -78,8 +74,8 @@ macro_rules! implement {
 
             #[inline(always)]
             fn padded<const N: usize, const M: usize, const INVERSE: bool>()
-            -> &'static PaddedTables<Self, M> {
-                const { &PaddedPass::<$t, N, M, INVERSE>::TABLES }
+            -> &'static RaderTables<Self, M> {
+                const { &RaderTables::<$t, M>::new(crate::factors::largest_factor(N), M, INVERSE) }
             }
 
             #[inline(always)]

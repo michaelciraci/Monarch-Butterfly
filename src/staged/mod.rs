@@ -26,11 +26,9 @@ mod radix;
 mod spectrum;
 mod tables;
 
-pub use convolution::Convolution;
+pub use convolution::{Convolution, RaderTables};
 pub use lanes::StageVector;
 pub(crate) use large::LargePass;
-pub(crate) use padded::PaddedPass;
-pub use padded::PaddedTables;
 pub use plan::{FirstPass, Plan};
 pub(crate) use radix::{Powers, stage_roots};
 pub(crate) use tables::StagedTables;
@@ -79,8 +77,8 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> Whole<T
                 FirstPass::Solo => {
                     with_const!(const R = plan.first_radix(); SoloPass::<T, R>::run::<INVERSE, N>)
                 }
-                FirstPass::Large => LargePass::<T, V, W, N, INVERSE>::run,
-                FirstPass::Padded => padded::padded_pass::<T, N, INVERSE>(),
+                FirstPass::Rader => LargePass::<T, V, W, N, INVERSE>::run,
+                FirstPass::PaddedRader => padded::padded_pass::<T, N, INVERSE>(),
             }
         };
         let tables = T::tables::<V, W, N, false>();
@@ -134,7 +132,6 @@ mod tests {
         check::<74, false>();
         // Radix 59 leaves one pair in the last group on AArch64.
         check::<708, false>();
-        // Large primes, padded for 467.
         check::<211, true>();
         if !cfg!(miri) {
             check::<422, false>();

@@ -41,6 +41,8 @@ The Intel times use AVX2, which has to be [enabled when you compile](#enabling-a
 
 FFT lengths are limited by their prime factorization and the compiler’s constant evaluation limits.
 
+Very large FFTs may require additional stack space for temporary buffers. For Rust-spawned threads, this can be increased via [`RUST_MIN_STACK`](https://doc.rust-lang.org/std/thread/index.html#stack-size).
+
 If the compiler reports "constant evaluation is taking a long time", add `#![allow(long_running_const_eval)]` to your crate.
 
 ## Enabling AVX and FMA

@@ -62,7 +62,7 @@ fn matches_rustfft_on_a_small_stack() {
     if cfg!(target_family = "wasm") {
         return check_all();
     }
-    // Padded large primes need the most, 640 KiB for 9839 in f64.
+    // The two padded buffers for 9839 in f64 use 640 KiB.
     let thread = std::thread::Builder::new().stack_size(1024 * 1024);
     thread.spawn(check_all).unwrap().join().unwrap();
 }
