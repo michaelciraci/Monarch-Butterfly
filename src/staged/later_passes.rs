@@ -15,31 +15,15 @@ const CACHE_BYTES: usize = 16 * 1024;
 // Up to this buffer size, fixed pass lengths save more time than cache blocking.
 const FIXED_BYTES: usize = 64 * 1024;
 
-/// Both strategies plan the passes at compile time.
-#[allow(clippy::large_enum_variant)]
-pub(super) enum LaterPasses<T: FftScalar, const N: usize> {
-    /// Compile each pass for a specific input block length.
-    Fixed {
-        count: usize,
-        passes: [FixedPass<T, N>; MAX_FIXED],
-    },
-    /// Pass the input block length at runtime so different FFTs can share code.
-    /// For example, one radix-4 kernel can join four blocks of 256 or 512 samples.
-    Shared(SharedPasses<T>),
-}
+type PassFn<T> = fn(&mut [Complex<T>], usize, &[Complex<T>], &[Complex<T>]);
 
-const MAX_FIXED: usize = 4;
-
-type FixedPass<T, const N: usize> = fn(&mut [Complex<T>], &Tables<T, N>);
-
-pub(super) struct SharedPasses<T: FftScalar> {
+/// The plan, and a kernel for each of its passes.
+pub(super) struct LaterPasses<T: FftScalar> {
     count: usize,
-    /// Passes whose blocks fit in the cache, or 0 if all of the data does.
+    /// Passes that finish one block before the next, or 0 for short transforms.
     early: usize,
-    steps: [(SharedPass<T>, Step); MAX_PASSES],
+    steps: [(PassFn<T>, Step); MAX_PASSES],
 }
-
-type SharedPass<T> = fn(&mut [Complex<T>], usize, &[Complex<T>], &[Complex<T>]);
 
 #[derive(Copy, Clone)]
 struct Step {
@@ -53,31 +37,26 @@ struct Step {
 }
 
 impl Step {
-    /// Pass s of the plan. Pass 0 only fills unused entries.
-    const fn new<T: FftScalar, V: StageVector<T, W>, const W: usize>(
-        plan: &Plan,
-        s: usize,
-    ) -> Self {
-        let mut step = Self {
+    /// The first pass produces blocks without consuming any twiddles.
+    const fn first(plan: &Plan) -> Self {
+        Self {
             len: 1,
             joined: plan.first_radix(),
             twiddles: (0, 0),
             edges: (0, 0),
-        };
-        let mut i = 1;
-        while i <= s {
-            let radix = plan.radix(i);
-            let len = step.joined;
-            let (twiddles, edges) = root_counts(len, radix, W, V::ROWS);
-            step = Self {
-                len,
-                joined: len * radix,
-                twiddles: (step.twiddles.1, step.twiddles.1 + twiddles),
-                edges: (step.edges.1, step.edges.1 + edges),
-            };
-            i += 1;
         }
-        step
+    }
+
+    /// Join `radix` previous blocks. Each table continues where the last pass ended.
+    const fn next(self, radix: usize, width: usize, rows: usize) -> Self {
+        let len = self.joined;
+        let (twiddles, edges) = root_counts(len, radix, width, rows);
+        Self {
+            len,
+            joined: len * radix,
+            twiddles: (self.twiddles.1, self.twiddles.1 + twiddles),
+            edges: (self.edges.1, self.edges.1 + edges),
+        }
     }
 
     #[inline(always)]
@@ -113,65 +92,29 @@ macro_rules! with_pass {
     }};
 }
 
-impl<T: FftScalar, const N: usize> LaterPasses<T, N> {
+impl<T: FftScalar> LaterPasses<T> {
     pub(super) const fn new<
         V: StageVector<T, W>,
         const W: usize,
+        const N: usize,
         const INVERSE: bool,
         const LEVEL: usize,
     >() -> Self {
-        let len = StagedTables::<T, V, W, N, LEVEL>::LEN;
-        let plan = &Plan::new::<T>(len, W);
-        let fixed =
-            len * size_of::<Complex<T>>() <= FIXED_BYTES && plan.pass_count() <= MAX_FIXED + 1;
-        if fixed {
-            let unused: FixedPass<T, N> = |_, _| unreachable!();
-            let mut passes = [unused; MAX_FIXED];
-            let mut s = 1;
-            while s < plan.pass_count() {
-                passes[s - 1] = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
-                    Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::fixed::<N, LEVEL>(s));
-                s += 1;
-            }
-            Self::Fixed {
-                count: s - 1,
-                passes,
-            }
-        } else {
-            Self::Shared(SharedPasses::new::<V, W, INVERSE>(len))
-        }
-    }
-
-    /// Run in place, on samples in block order.
-    #[inline(always)]
-    pub(super) fn run(&self, tables: &Tables<T, N>, y: &mut [Complex<T>]) {
-        match self {
-            Self::Fixed { count, passes } => {
-                for pass in &passes[..*count] {
-                    pass(y, tables);
-                }
-            }
-            Self::Shared(passes) => passes.run(tables, y),
-        }
-    }
-}
-
-impl<T: FftScalar> SharedPasses<T> {
-    pub(super) const fn new<V: StageVector<T, W>, const W: usize, const INVERSE: bool>(
-        n: usize,
-    ) -> Self {
+        let n = StagedTables::<T, V, W, N, LEVEL>::LEN;
         let plan = &Plan::new::<T>(n, W);
-        let unused: SharedPass<T> = |_, _, _, _| unreachable!();
-        let mut steps = [(unused, Step::new::<T, V, W>(plan, 0)); MAX_PASSES];
+        let mut step = Step::first(plan);
+        let unused: PassFn<T> = |_, _, _, _| unreachable!();
+        let mut steps = [(unused, step); MAX_PASSES];
+        let fixed = n * size_of::<Complex<T>>() <= FIXED_BYTES;
         let limit = CACHE_BYTES / size_of::<Complex<T>>();
         let mut early = 0;
         let mut s = 1;
         while s < plan.pass_count() {
-            let step = Step::new::<T, V, W>(plan, s);
-            let pass: SharedPass<T> = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
-                Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::shared(step.len));
+            step = step.next(plan.radix(s), W, V::ROWS);
+            let pass = with_pass!(const R, SPLIT_IN, SPLIT_OUT, OVERLAP = plan, s;
+                Pass::<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>::kernel::<N, LEVEL>(s, step.len, fixed));
             steps[s - 1] = (pass, step);
-            if n > limit && step.joined <= limit {
+            if !fixed && step.joined <= limit {
                 early = s;
             }
             s += 1;
@@ -186,7 +129,7 @@ impl<T: FftScalar> SharedPasses<T> {
     /// Run in place, on samples in block order.
     #[inline(always)]
     pub(super) fn run<const N: usize>(&self, tables: &Tables<T, N>, y: &mut [Complex<T>]) {
-        let run = |(pass, step): &(SharedPass<T>, Step), data: &mut [Complex<T>]| {
+        let run = |(pass, step): &(PassFn<T>, Step), data: &mut [Complex<T>]| {
             let (twiddles, edges) = step.roots(tables);
             pass(data, step.len, twiddles, edges);
         };
@@ -311,48 +254,42 @@ impl<
     const OVERLAP: bool,
 > Pass<T, V, W, R, INVERSE, SPLIT_IN, SPLIT_OUT, OVERLAP>
 {
-    const fn fixed<const N: usize, const LEVEL: usize>(s: usize) -> FixedPass<T, N> {
+    /// The kernel for pass s. A constant length is faster, but takes more code.
+    const fn kernel<const N: usize, const LEVEL: usize>(
+        s: usize,
+        len: usize,
+        fixed: bool,
+    ) -> PassFn<T> {
         match s {
-            1 => Self::run_fixed::<N, LEVEL, 1>,
-            2 => Self::run_fixed::<N, LEVEL, 2>,
-            3 => Self::run_fixed::<N, LEVEL, 3>,
-            4 => Self::run_fixed::<N, LEVEL, 4>,
-            _ => panic!("too many passes for a short transform"),
+            _ if len < W => Self::short(len),
+            1 if fixed => Self::run_fixed::<N, LEVEL, 1>,
+            2 if fixed => Self::run_fixed::<N, LEVEL, 2>,
+            3 if fixed => Self::run_fixed::<N, LEVEL, 3>,
+            4 if fixed => Self::run_fixed::<N, LEVEL, 4>,
+            _ => Self::run_shared,
         }
     }
 
-    const fn shared(len: usize) -> SharedPass<T> {
-        // Blocks shorter than one vector still need a fixed length for padding.
-        if len < W {
-            Self::short(len)
-        } else {
-            Self::run_shared
-        }
-    }
-
-    const fn short(len: usize) -> SharedPass<T> {
+    const fn short(len: usize) -> PassFn<T> {
         with_const!(const LEN = len; Self::run_short::<LEN>)
     }
 
+    /// `run_shared` with the length of pass S as a constant.
     #[inline(never)]
     fn run_fixed<const N: usize, const LEVEL: usize, const S: usize>(
         data: &mut [Complex<T>],
-        tables: &Tables<T, N>,
+        _len: usize,
+        twiddles: &[Complex<T>],
+        edges: &[Complex<T>],
     ) {
-        let (len, step, run) = const {
-            let len = StagedTables::<T, V, W, N, LEVEL>::LEN;
-            let step = Step::new::<T, V, W>(&Plan::new::<T>(len, W), S);
-            let run: SharedPass<T> = if step.len < W {
-                Self::short(step.len)
-            } else {
-                Self::run::<true>
-            };
-            (len, step, run)
+        let (n, len) = const {
+            let n = StagedTables::<T, V, W, N, LEVEL>::LEN;
+            (n, Plan::new::<T>(n, W).length_before(S))
         };
-        let (twiddles, edges) = step.roots(tables);
-        run(&mut data[..len], step.len, twiddles, edges);
+        Self::run::<true>(&mut data[..n], len, twiddles, edges);
     }
 
+    /// Takes the block length at runtime, so that different FFTs can share code.
     #[inline(never)]
     fn run_shared(
         data: &mut [Complex<T>],
@@ -473,7 +410,7 @@ impl<
         }
     }
 
-    /// `run` for fewer than W columns, which are padded. Unused arguments match `SharedPass`.
+    /// `run` for fewer than W columns, which are padded. Unused arguments match `PassFn`.
     #[inline(never)]
     fn run_short<const LEN: usize>(
         data: &mut [Complex<T>],
@@ -510,23 +447,18 @@ impl<
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A deeper plan would silently switch to shared passes.
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn short_transforms_fit_the_fixed_passes() {
-        for bytes in [size_of::<Complex<f32>>(), size_of::<Complex<f64>>()] {
-            for lanes in [1, 2, 4, 8] {
-                for n in 2..=FIXED_BYTES / bytes {
-                    if let Some(plan) = Plan::try_new(n, lanes, bytes) {
-                        assert!(
-                            plan.pass_count() <= MAX_FIXED + 1,
-                            "{n} with {lanes} lanes of {bytes} bytes"
-                        );
-                    }
+/// A fifth join would silently use the shared kernel even below FIXED_BYTES.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn short_plans_need_at_most_four_joins() {
+    for bytes in [size_of::<Complex<f32>>(), size_of::<Complex<f64>>()] {
+        for width in [1, 2, 4, 8] {
+            for n in 2..=FIXED_BYTES / bytes {
+                if let Some(plan) = Plan::try_new(n, width, bytes) {
+                    assert!(
+                        plan.pass_count() - 1 <= 4,
+                        "N={n}, W={width}, bytes={bytes}"
+                    );
                 }
             }
         }

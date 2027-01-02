@@ -93,7 +93,7 @@ impl<
             }
         };
         first(data);
-        let later = const { &LaterPasses::<T, N>::new::<V, W, false, LEVEL>() };
+        let later = const { &LaterPasses::<T>::new::<V, W, N, false, LEVEL>() };
         later.run(T::tables::<V, W, N, LEVEL>(), data);
     }
 

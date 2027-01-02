@@ -1,7 +1,10 @@
 //! Each pass builds larger FFTs until one covers the whole input.
 //!
-//! With radices [3, 5], the first pass transforms five columns of three samples.
-//! The next pass joins those five blocks into one 15-point FFT.
+//! For example, a 15-point plan with radices [3, 5] reads the input as three
+//! rows of five samples. Column c contains samples c, c + 5 and c + 10.
+//! The first pass writes each column FFT as a contiguous block of three bins.
+//! The next pass takes bin k from all five blocks, applies the twiddles and
+//! runs a five-point FFT. Its outputs go to k, k + 3, ..., k + 12.
 use crate::simd::{Interleaved, Split};
 use crate::with_const::with_const;
 use crate::{Complex, FftScalar, Vector};
@@ -77,7 +80,7 @@ impl<T: FftScalar, V: StageVector<T, W>, const W: usize, const N: usize> Whole<T
             }
         };
         let tables = T::tables::<V, W, N, 0>();
-        let later = const { &LaterPasses::<T, N>::new::<V, W, INVERSE, 0>() };
+        let later = const { &LaterPasses::<T>::new::<V, W, N, INVERSE, 0>() };
         first(x, y, &tables.blocks);
         later.run(tables, y);
     }
